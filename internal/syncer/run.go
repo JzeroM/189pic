@@ -19,9 +19,10 @@ import (
 )
 
 type sourceFile struct {
-	entry  quark.Entry
-	relDir string
-	src    string
+	entry    quark.Entry
+	parentID string
+	relDir   string
+	src      string
 }
 
 type runState struct {
@@ -122,6 +123,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
 		return
 	}
+	e.cleanStaleTemps(72 * time.Hour)
 	ar.setTotal(len(files))
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "扫描完成，共 %d 个待处理视频", len(files))
@@ -183,9 +185,10 @@ func (e *Engine) scan(ctx context.Context, q *quark.Client, rootFID string, job 
 				continue
 			}
 			out = append(out, sourceFile{
-				entry:  en,
-				relDir: rel,
-				src:    "/" + strings.TrimPrefix(path.Join(job.SourcePath, rel, en.Name), "/"),
+				entry:    en,
+				parentID: fid,
+				relDir:   rel,
+				src:      "/" + strings.TrimPrefix(path.Join(job.SourcePath, rel, en.Name), "/"),
 			})
 		}
 		return nil
@@ -347,7 +350,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 		return fail("下载失败: " + shortErr(err))
 	}
-	defer os.Remove(tmpPath)
+	defer discardPartial(tmpPath) // removes the temp file and its manifest
 	ar.setProgress(62)
 
 	src, err := os.Open(tmpPath)
@@ -459,31 +462,83 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return "", "", "", nil, err
 	}
+	// Deterministic temp name: a failed attempt leaves a resumable partial
+	// behind and the next attempt (or the next process run) continues it.
+	tmpPath := e.partPath(f)
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if ctx.Err() != nil {
 			return "", "", "", nil, ctx.Err()
 		}
 		if attempt > 1 {
-			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s（上次失败: %s）", attempt, f.entry.Name, shortErr(lastErr))
+			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s（上次失败: %s，已下载部分将续传）", attempt, f.entry.Name, shortErr(lastErr))
 			select {
 			case <-ctx.Done():
 				return "", "", "", nil, ctx.Err()
 			case <-time.After(time.Duration(attempt) * 3 * time.Second):
 			}
 		}
-		tmpPath := filepath.Join(tmpDir, fmt.Sprintf("q2t-%d-%d.part", ar.RunID, time.Now().UnixNano()))
 		md5Hex, sliceMD5, b64s, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath, onProgress)
 		if err == nil {
 			return tmpPath, md5Hex, sliceMD5, b64s, nil
 		}
-		os.Remove(tmpPath)
-		if ctx.Err() != nil && ctx.Err() != context.Canceled {
+		if ctx.Err() != nil {
 			return "", "", "", nil, ctx.Err()
 		}
 		lastErr = err
 	}
+	// Keep the partial file and manifest so a later run resumes instead of
+	// downloading the whole file again.
 	return "", "", "", nil, lastErr
+}
+
+// partPath names the temp file after the source identity (fid/size/mtime),
+// so partial downloads survive retries and process restarts.
+func (e *Engine) partPath(f sourceFile) string {
+	fid := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, f.entry.FID)
+	return filepath.Join(e.tempDir(),
+		fmt.Sprintf("dl-%s-%d-%d.part", fid, f.entry.Size, f.entry.Modified.UnixMilli()))
+}
+
+// sourceUnchanged re-checks the quark source still has the scanned size and
+// mtime. It guards resuming into a file that changed in the meantime.
+func (e *Engine) sourceUnchanged(ctx context.Context, q *quark.Client, f sourceFile) bool {
+	entries, err := q.List(ctx, f.parentID)
+	if err != nil {
+		return false
+	}
+	for _, en := range entries {
+		if en.FID == f.entry.FID {
+			return en.Size == f.entry.Size && en.Modified.Equal(f.entry.Modified)
+		}
+	}
+	return false
+}
+
+// cleanStaleTemps removes orphaned partial downloads (e.g. after sources
+// disappeared) so they cannot fill the disk forever.
+func (e *Engine) cleanStaleTemps(olderThan time.Duration) {
+	dir := e.tempDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, en := range entries {
+		if en.IsDir() || !strings.HasPrefix(en.Name(), "dl-") {
+			continue
+		}
+		info, err := en.Info()
+		if err != nil || time.Since(info.ModTime()) < olderThan {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, en.Name()))
+		removeResume(filepath.Join(dir, en.Name()))
+	}
 }
 
 func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
@@ -495,6 +550,13 @@ func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Clien
 		return "", "", nil, fmt.Errorf("获取下载地址失败: %w", err)
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
+
+	// Reuse a partial download only while the source is unchanged.
+	if st, err := os.Stat(tmpPath); err == nil && st.Size() == f.entry.Size {
+		if !e.sourceUnchanged(ctx, q, f) {
+			discardPartial(tmpPath)
+		}
+	}
 
 	cfg := e.st.Config()
 	partSize := dlPartSize(cfg.DownloadPartMB)
@@ -514,11 +576,19 @@ func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark
 	openRange := func(rctx context.Context, start, end int64) (io.ReadCloser, error) {
 		return q.OpenRange(rctx, info, start, end)
 	}
+	resume := loadResume(tmpPath, f.entry.Size)
+	if resume == nil {
+		resume = newResume(tmpPath, f.entry.Size)
+	} else {
+		e.logs.Info(ar.RunID, "续传：%s 已完成 %s，继续下载剩余部分",
+			f.entry.Name, humanBytes(resume.completedBytes()))
+	}
 	err := downloadRanged(ctx, tmpPath, f.entry.Size, partSize, concurrency, openRange,
 		onProgress,
 		func(reason string) {
 			e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
-		})
+		},
+		resume)
 	if err != nil {
 		return "", "", nil, err
 	}

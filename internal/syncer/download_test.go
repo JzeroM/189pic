@@ -225,6 +225,7 @@ func TestDownloadRangedParallel(t *testing.T) {
 			lastRead = read
 			mu.Unlock()
 		},
+		nil,
 		nil)
 	if err != nil {
 		t.Fatalf("downloadRanged: %v", err)
@@ -256,7 +257,7 @@ func TestDownloadRangedError(t *testing.T) {
 	err := downloadRanged(context.Background(), tmp, 1024, 512, 2,
 		func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
 			return nil, fmt.Errorf("boom")
-		}, nil, nil)
+		}, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v", err)
 	}
@@ -280,7 +281,7 @@ func TestDownloadRangedStall(t *testing.T) {
 	tmp := filepath.Join(t.TempDir(), "out.bin")
 	start := time.Now()
 	err := downloadRanged(context.Background(), tmp, 4096, 2048, 1,
-		testOpenRange(srv), nil, nil)
+		testOpenRange(srv), nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "停滞") {
 		t.Fatalf("err = %v, want stall", err)
 	}
@@ -346,5 +347,174 @@ func TestDlConfigPriority(t *testing.T) {
 	t.Setenv("Q2T_DL_CONCURRENCY", "")
 	if dlConcurrency(999) != 16 || dlConcurrency(-3) != 4 {
 		t.Fatalf("preferred clamp = %d / %d", dlConcurrency(999), dlConcurrency(-3))
+	}
+}
+
+// ---- resume (断点续传) ----
+
+func TestResumeStateBasics(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "dl-x.part")
+	if err := os.WriteFile(tmp, make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := loadResume(tmp, 100)
+	if rs != nil {
+		t.Fatal("no manifest yet, want nil")
+	}
+
+	fresh := newResume(tmp, 100)
+	if fresh.covers(0, 49) {
+		t.Fatal("fresh state covers nothing")
+	}
+	if err := fresh.mark(0, 49); err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.covers(0, 49) || fresh.covers(0, 50) {
+		t.Fatal("covers wrong")
+	}
+	if fresh.completedBytes() != 50 {
+		t.Fatalf("completedBytes = %d", fresh.completedBytes())
+	}
+
+	loaded := loadResume(tmp, 100)
+	if loaded == nil || !loaded.covers(0, 49) {
+		t.Fatalf("reload failed: %+v", loaded)
+	}
+
+	// Wrong size must not resume.
+	if loadResume(tmp, 200) != nil {
+		t.Fatal("size mismatch must not resume")
+	}
+
+	discardPartial(tmp)
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatal("temp file not removed")
+	}
+	if _, err := os.Stat(resumeManifest(tmp)); !os.IsNotExist(err) {
+		t.Fatal("manifest not removed")
+	}
+}
+
+// TestDownloadRangedResume: a failed run leaves resumable ranges and the next
+// run only fetches the missing ones.
+func TestDownloadRangedResume(t *testing.T) {
+	payload := make([]byte, 6*1024*1024)
+	for i := range payload {
+		payload[i] = byte(i*13 + 5)
+	}
+	srv := rangeTestServer(t, payload)
+
+	tmp := filepath.Join(t.TempDir(), "dl-r.part")
+	const partSize = int64(1024 * 1024)
+
+	// Round 1: succeed for two parts, then fail.
+	var mu sync.Mutex
+	var round1Ranges []string
+	calls := 0
+	failing := func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n > 2 {
+			return nil, fmt.Errorf("network down")
+		}
+		mu.Lock()
+		round1Ranges = append(round1Ranges, fmt.Sprintf("%d-%d", start, end))
+		mu.Unlock()
+		return testOpenRange(srv)(ctx, start, end)
+	}
+	rs := newResume(tmp, int64(len(payload)))
+	err := downloadRanged(context.Background(), tmp, int64(len(payload)), partSize, 1,
+		failing, nil, nil, rs)
+	if err == nil {
+		t.Fatal("round 1 should fail")
+	}
+	if rs.completedBytes() != 2*partSize {
+		t.Fatalf("completed after failure = %d", rs.completedBytes())
+	}
+
+	// Round 2: resume and only request the missing ranges.
+	resumed := loadResume(tmp, int64(len(payload)))
+	if resumed == nil {
+		t.Fatal("resume state lost")
+	}
+	var round2Ranges []string
+	ok := func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
+		mu.Lock()
+		round2Ranges = append(round2Ranges, fmt.Sprintf("%d-%d", start, end))
+		mu.Unlock()
+		return testOpenRange(srv)(ctx, start, end)
+	}
+	if err := downloadRanged(context.Background(), tmp, int64(len(payload)), partSize, 1,
+		ok, nil, nil, resumed); err != nil {
+		t.Fatalf("round 2: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(round2Ranges) != 4 {
+		t.Fatalf("round 2 fetched %v, want only the 4 missing parts", round2Ranges)
+	}
+	for _, r := range round2Ranges {
+		if r == "0-1048575" || r == "1048576-2097151" {
+			t.Fatalf("re-fetched completed range %s", r)
+		}
+	}
+
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("resumed file content differs")
+	}
+	// Content correctness implies the hashes of a resumed download are the
+	// same as a single-pass download.
+	md5Hex, sliceMD5, _, err := hashFile(tmp, cas.DefaultSliceSize, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := cas.NewHasher(cas.DefaultSliceSize)
+	if _, err := h.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	wantMD5, wantSlice, _ := h.Sum()
+	if md5Hex != wantMD5 || sliceMD5 != wantSlice {
+		t.Fatal("resumed download hashes differ")
+	}
+}
+
+// TestDownloadRangedResumeAllDone: a fully downloaded file is not re-fetched.
+func TestDownloadRangedResumeAllDone(t *testing.T) {
+	payload := bytes.Repeat([]byte("ab"), 512*1024)
+	srv := rangeTestServer(t, payload)
+	tmp := filepath.Join(t.TempDir(), "dl-full.part")
+
+	rs := newResume(tmp, int64(len(payload)))
+	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.mark(0, int64(len(payload))-1); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	requests := 0
+	counting := func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		return testOpenRange(srv)(ctx, start, end)
+	}
+	if err := downloadRanged(context.Background(), tmp, int64(len(payload)), 256*1024, 2,
+		counting, nil, nil, rs); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 0 {
+		t.Fatalf("re-downloaded %d ranges of a complete file", requests)
 	}
 }

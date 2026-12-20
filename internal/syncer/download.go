@@ -140,10 +140,14 @@ func (w *offsetWriter) Write(p []byte) (int, error) {
 // downloadRanged downloads size bytes with parallel range requests and writes
 // them into tmpPath. Quark's CDN throttles per connection, so a single stream
 // is far slower than N concurrent ranges.
+//
+// When resume is non-nil, ranges already on disk are skipped and newly
+// finished ranges are recorded so a later retry continues from the断点.
 func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, concurrency int,
 	openRange func(ctx context.Context, start, end int64) (io.ReadCloser, error),
 	onProgress func(read, total int64, speed float64),
-	onStall func(string)) error {
+	onStall func(string),
+	resume *resumeState) error {
 	if size <= 0 {
 		return fmt.Errorf("无效的文件大小: %d", size)
 	}
@@ -153,19 +157,24 @@ func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, c
 	if concurrency < 1 {
 		concurrency = 4
 	}
-	f, err := os.Create(tmpPath)
+	f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := f.Truncate(size); err != nil {
-		return err
+	if st, serr := f.Stat(); serr != nil || st.Size() != size {
+		if err := f.Truncate(size); err != nil {
+			return err
+		}
 	}
 
 	dlCtx, guard := newStallGuard(ctx, stallTimeout(), onStall)
 	defer guard.close()
 
 	agg := newProgressAgg(size, onProgress)
+	if resume != nil {
+		agg.add(resume.completedBytes())
+	}
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(500 * time.Millisecond)
@@ -216,14 +225,25 @@ func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, c
 					fail(fmt.Errorf("分段 %d-%d: %w", p.start, p.end, err))
 					return
 				}
+				if resume != nil {
+					if err := resume.mark(p.start, p.end); err != nil {
+						fail(fmt.Errorf("记录断点失败: %w", err))
+						return
+					}
+				}
 			}
 		}()
 	}
 
+	skipped := 0
 	for off := int64(0); off < size; off += partSize {
 		end := off + partSize - 1
 		if end >= size {
 			end = size - 1
+		}
+		if resume != nil && resume.covers(off, end) {
+			skipped++
+			continue
 		}
 		select {
 		case parts <- part{off, end}:
