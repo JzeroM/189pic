@@ -287,6 +287,18 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .browse-item .ic { width: 20px; text-align: center; color: #96a3b2; }
 .browse-empty { padding: 30px; text-align: center; color: var(--muted); font-size: 13px; }
 
+/* qr login */
+.qr-card { width: min(380px, 100%); }
+.qr-body { text-align: center; }
+.qr-body img {
+  width: 260px; height: 260px; display: block; margin: 6px auto 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  image-rendering: pixelated;
+}
+.qr-status { font-weight: 650; color: var(--primary-dark); margin: 0 0 4px; }
+.qr-status.error { color: var(--danger); }
+.qr-status.done { color: var(--ok); }
+
 /* toast */
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);

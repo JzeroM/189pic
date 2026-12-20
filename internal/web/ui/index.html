@@ -147,7 +147,8 @@
           </div>
           <div class="row">
             <button id="saveTianyiBtn" class="btn primary">保存</button>
-            <button id="loginTianyiBtn" class="btn ghost">登录测试</button>
+            <button id="loginTianyiBtn" class="btn ghost">密码登录</button>
+            <button id="qrLoginBtn" class="btn ghost">扫码登录</button>
           </div>
           <p class="muted small" id="tianyiAccountLine"></p>
         </div>
@@ -273,6 +274,24 @@
     <div class="modal-foot">
       <button type="button" class="btn ghost" data-close="browseModal">取消</button>
       <button type="button" class="btn primary" id="browsePick">选择当前目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="qrModal" class="modal hidden">
+  <div class="modal-card qr-card">
+    <div class="modal-head">
+      <h3>天翼云盘扫码登录</h3>
+      <button type="button" class="icon-btn" data-close="qrModal">×</button>
+    </div>
+    <div class="modal-body qr-body">
+      <img id="qrImg" alt="登录二维码">
+      <p id="qrStatus" class="qr-status">请使用天翼云盘 App 扫码</p>
+      <p class="muted small">扫码后在手机上确认登录；二维码约 2 分钟有效。</p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="qrRefreshBtn">刷新二维码</button>
+      <button type="button" class="btn primary" data-close="qrModal">关闭</button>
     </div>
   </div>
 </div>

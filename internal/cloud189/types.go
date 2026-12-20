@@ -160,6 +160,12 @@ type baseLoginParam struct {
 	CaptchaToken string
 }
 
+type QRLoginParam struct {
+	UUID       string `json:"uuid"`
+	EncodeUUID string `json:"encodeuuid"`
+	EncryUUID  string `json:"encryuuid"`
+}
+
 type loginResp struct {
 	Msg    string `json:"msg"`
 	Result int    `json:"result"`

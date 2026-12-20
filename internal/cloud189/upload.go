@@ -49,7 +49,7 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 	if opts.Threads > 8 {
 		opts.Threads = 8
 	}
-	fileURL := uploadURLBase() + "/person"
+	fileURL := c.uploadBase + "/person"
 	params := Params{
 		"parentFolderId": opts.ParentID,
 		"fileName":       url.QueryEscape(opts.Name),
@@ -270,8 +270,6 @@ func parseHTTPHeader(s string) map[string]string {
 	}
 	return out
 }
-
-func uploadURLBase() string { return uploadURL }
 
 // UploadBytes is a helper for small in-memory payloads such as .cas files.
 func UploadBytes(ctx context.Context, c *Client, parentID, name string, data []byte, md5Hex, sliceMD5Hex string, sliceB64 string, threads int) (*Entry, error) {

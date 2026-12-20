@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cloud189"
@@ -36,6 +37,16 @@ type Server struct {
 	engine *syncer.Engine
 	secret []byte
 	mux    *http.ServeMux
+
+	authMu  sync.Mutex
+	pwdAuth *passwordAuth
+	qrAuth  *cloud189.Client
+}
+
+type passwordAuth struct {
+	client   *cloud189.Client
+	username string
+	password string
 }
 
 // New creates a server.
@@ -94,6 +105,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/password", s.auth(s.changePassword))
 	s.mux.HandleFunc("POST /api/quark/test", s.auth(s.testQuark))
 	s.mux.HandleFunc("POST /api/tianyi/login", s.auth(s.loginTianyi))
+	s.mux.HandleFunc("POST /api/tianyi/qr/start", s.auth(s.startTianyiQR))
+	s.mux.HandleFunc("POST /api/tianyi/qr/poll", s.auth(s.pollTianyiQR))
 
 	s.mux.HandleFunc("GET /api/browse", s.auth(s.browse))
 
@@ -632,40 +645,46 @@ func (s *Server) loginTianyi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if req.Username == "" || req.Password == "" {
-		cfg := s.st.Config()
-		if req.Username == "" {
-			req.Username = cfg.TianyiUsername
-		}
-		if req.Password == "" {
-			req.Password = cfg.TianyiPassword
-		}
+	cfg := s.st.Config()
+	if req.Username == "" {
+		req.Username = cfg.TianyiUsername
+	}
+	if req.Password == "" {
+		req.Password = cfg.TianyiPassword
 	}
 	if req.Username == "" || req.Password == "" {
 		writeErr(w, http.StatusBadRequest, "请输入天翼账号和密码")
 		return
 	}
-	client := cloud189.New(cloud189.Options{
-		Username: req.Username,
-		Password: req.Password,
-		OnToken: func(t cloud189.Token) {
-			_ = s.st.SetTianyiToken(t)
-		},
-	})
+
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.pwdAuth == nil || s.pwdAuth.username != req.Username || s.pwdAuth.password != req.Password {
+		s.pwdAuth = &passwordAuth{
+			client:   s.newAuthClient(req.Username, req.Password),
+			username: req.Username,
+			password: req.Password,
+		}
+	}
+	client := s.pwdAuth.client
+
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	if err := client.Login(ctx, strings.TrimSpace(req.Captcha)); err != nil {
 		var capErr *cloud189.CaptchaRequired
 		if errors.As(err, &capErr) {
+			// Keep the same login session so the code shown now stays valid.
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{
 				"error":   "请输入验证码",
 				"captcha": capErr.Image,
 			})
 			return
 		}
+		s.pwdAuth = nil
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.pwdAuth = nil
 	if err := s.st.UpdateConfig(func(c *store.Config) {
 		c.TianyiUsername = req.Username
 		c.TianyiPassword = req.Password
@@ -680,6 +699,68 @@ func (s *Server) loginTianyi(w http.ResponseWriter, r *http.Request) {
 		name = token.LoginName
 	}
 	writeJSON(w, map[string]any{"ok": true, "account": name})
+}
+
+func (s *Server) startTianyiQR(w http.ResponseWriter, r *http.Request) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	client := s.newAuthClient("", "")
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	image, err := client.StartQRLogin(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.qrAuth = client
+	writeJSON(w, map[string]any{"image": image})
+}
+
+func (s *Server) pollTianyiQR(w http.ResponseWriter, r *http.Request) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.qrAuth == nil {
+		writeErr(w, http.StatusBadRequest, "二维码已失效，请重新获取")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	state, err := s.qrAuth.PollQRLogin(ctx)
+	if err != nil {
+		s.qrAuth = nil
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{
+			"status":  state.Status,
+			"message": state.Message,
+			"error":   err.Error(),
+		})
+		return
+	}
+	switch state.Status {
+	case "success":
+		account := state.Account
+		if account != "" {
+			_ = s.st.UpdateConfig(func(c *store.Config) {
+				if strings.TrimSpace(c.TianyiUsername) == "" {
+					c.TianyiUsername = account
+				}
+			})
+		}
+		s.qrAuth = nil
+		s.engine.ReloadClients()
+	case "expired":
+		s.qrAuth = nil
+	}
+	writeJSON(w, state)
+}
+
+func (s *Server) newAuthClient(username, password string) *cloud189.Client {
+	return cloud189.New(cloud189.Options{
+		Username: username,
+		Password: password,
+		OnToken: func(t cloud189.Token) {
+			_ = s.st.SetTianyiToken(t)
+		},
+	})
 }
 
 // --- browse ---

@@ -11,6 +11,7 @@
     stats: null,
     runId: null,
     runTimer: null,
+    qrTimer: null,
     logSince: 0,
     overviewTimer: null,
     statsAt: 0,
@@ -562,13 +563,6 @@
     $('#tianyiBadge').textContent = '登录中…';
     $('#tianyiBadge').className = 'badge running';
     try {
-      await api('/api/settings', {
-        method: 'PUT',
-        body: {
-          tianyiUsername: $('#tianyiUsername').value,
-          tianyiPassword: $('#tianyiPassword').value,
-        },
-      });
       const res = await fetch('/api/tianyi/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -580,6 +574,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        $('#tianyiCaptcha').value = '';
         if (data.captcha) {
           $('#captchaWrap').classList.remove('hidden');
           $('#captchaImg').src = data.captcha;
@@ -601,6 +596,67 @@
   }
 
   $('#loginTianyiBtn').addEventListener('click', doTianyiLogin);
+
+  let qrPolling = false;
+
+  async function startTianyiQR() {
+    try {
+      $('#qrStatus').textContent = '正在获取二维码…';
+      $('#qrStatus').className = 'qr-status';
+      showModal('qrModal');
+      const data = await api('/api/tianyi/qr/start', { method: 'POST' });
+      $('#qrImg').src = data.image;
+      $('#qrStatus').textContent = '请使用天翼云盘 App 扫码';
+      startQRPolling();
+    } catch (err) {
+      $('#qrStatus').textContent = err.message;
+      $('#qrStatus').className = 'qr-status error';
+      stopQRPolling();
+    }
+  }
+
+  function startQRPolling() {
+    stopQRPolling();
+    qrPolling = true;
+    state.qrTimer = setInterval(pollTianyiQR, 2000);
+  }
+
+  function stopQRPolling() {
+    qrPolling = false;
+    if (state.qrTimer) clearInterval(state.qrTimer);
+    state.qrTimer = null;
+  }
+
+  async function pollTianyiQR() {
+    if (!qrPolling) return;
+    try {
+      const data = await api('/api/tianyi/qr/poll', { method: 'POST' });
+      const status = data.status || '';
+      if (status === 'success') {
+        stopQRPolling();
+        $('#qrStatus').textContent = '登录成功' + (data.account ? '：' + data.account : '');
+        $('#qrStatus').className = 'qr-status done';
+        toast('天翼扫码登录成功');
+        setTimeout(() => hideModal('qrModal'), 900);
+        loadSettings();
+        refreshOverview(true);
+      } else if (status === 'expired' || status === 'error') {
+        stopQRPolling();
+        $('#qrStatus').textContent = data.message || '二维码已失效，请刷新';
+        $('#qrStatus').className = 'qr-status error';
+      } else {
+        $('#qrStatus').textContent = data.message || '等待扫码…';
+        $('#qrStatus').className = 'qr-status';
+      }
+    } catch (err) {
+      stopQRPolling();
+      $('#qrStatus').textContent = err.message || '二维码已失效，请刷新';
+      $('#qrStatus').className = 'qr-status error';
+    }
+  }
+
+  $('#qrLoginBtn').addEventListener('click', startTianyiQR);
+  $('#qrRefreshBtn').addEventListener('click', startTianyiQR);
 
   $('#saveTianyiBtn').addEventListener('click', async () => {
     try {
@@ -720,6 +776,9 @@
       clearInterval(state.runTimer);
       state.runTimer = null;
       state.runId = null;
+    }
+    if (id === 'qrModal') {
+      stopQRPolling();
     }
   }
   document.addEventListener('click', e => {

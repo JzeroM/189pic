@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skip2/go-qrcode"
 )
 
 const (
@@ -34,10 +36,10 @@ const (
 	clientType  = "10020"
 	version     = "6.2"
 
-	webURL    = "https://cloud.189.cn"
-	authURL   = "https://open.e.189.cn"
-	apiURL    = "https://api.cloud.189.cn"
-	uploadURL = "https://upload.cloud.189.cn"
+	defaultWebURL    = "https://cloud.189.cn"
+	defaultAuthURL   = "https://open.e.189.cn"
+	defaultAPIURL    = "https://api.cloud.189.cn"
+	defaultUploadURL = "https://upload.cloud.189.cn"
 
 	returnURL  = "https://m.cloud.189.cn/zhuanti/2020/loginErrorPc/index.html"
 	clientPC   = "TELEPC"
@@ -86,16 +88,56 @@ type Client struct {
 	http  *http.Client
 	token *Token
 
+	// Base URLs are fields so tests can point them at a local server.
+	webBase    string
+	authBase   string
+	apiBase    string
+	uploadBase string
+
+	// loginMu serialises all interactive login flows (password + QR).
+	loginMu      sync.Mutex
+	loginAttempt *passwordAttempt
+	qrLogin      *qrLoginParam
+
 	onToken func(Token)
+}
+
+// passwordAttempt keeps the login-page parameters between the captcha prompt
+// and the follow-up submit. Reusing them is required: lt/reqId/captchaToken are
+// bound to the captcha image, recreating them invalidates the code the user saw.
+type passwordAttempt struct {
+	base         *baseLoginParam
+	encUser      string
+	encPass      string
+	captchaImage string
+}
+
+// qrLoginParam is the state of an in-progress QR code login.
+type qrLoginParam struct {
+	base       *baseLoginParam
+	uuid       string
+	encodeUUID string
+	encryUUID  string
+}
+
+// QRLoginState is a poll result of the QR login flow.
+type QRLoginState struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	Account string `json:"account,omitempty"`
 }
 
 // New creates a client. Call Init before use.
 func New(opts Options) *Client {
 	jar, _ := cookiejar.New(nil)
 	c := &Client{
-		username: opts.Username,
-		password: opts.Password,
-		onToken:  opts.OnToken,
+		username:   opts.Username,
+		password:   opts.Password,
+		webBase:    defaultWebURL,
+		authBase:   defaultAuthURL,
+		apiBase:    defaultAPIURL,
+		uploadBase: defaultUploadURL,
+		onToken:    opts.OnToken,
 		http: &http.Client{
 			Jar:     jar,
 			Timeout: 0, // large uploads/downloads need no global timeout
@@ -148,80 +190,119 @@ func (c *Client) Init(ctx context.Context) error {
 
 // Login performs the password login flow. An empty captcha is fine when the
 // account does not require one; otherwise a *CaptchaRequired is returned.
+//
+// The login-page parameters are kept between calls so the captcha the user is
+// looking at remains valid for the follow-up submit.
 func (c *Client) Login(ctx context.Context, captcha string) error {
-	base, err := c.initBaseParams(ctx)
-	if err != nil {
-		return fmt.Errorf("获取登录参数失败: %w", err)
-	}
-	var conf encryptConfResp
-	if err := c.authRequest(ctx, http.MethodPost, authURL+"/api/logbox/config/encryptConf.do",
-		url.Values{"appId": {appID}}, nil, &conf); err != nil {
-		return fmt.Errorf("获取加密配置失败: %w", err)
-	}
-	pubKey := "-----BEGIN PUBLIC KEY-----\n" + conf.Data.PubKey + "\n-----END PUBLIC KEY-----"
-	encUser, err := rsaEncrypt(pubKey, c.username)
-	if err != nil {
-		return fmt.Errorf("加密账号失败: %w", err)
-	}
-	encPass, err := rsaEncrypt(pubKey, c.password)
-	if err != nil {
-		return fmt.Errorf("加密密码失败: %w", err)
-	}
-	encUser = conf.Data.Pre + encUser
-	encPass = conf.Data.Pre + encPass
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 
-	// Probe whether a captcha is needed.
-	needResp, err := c.authRaw(ctx, http.MethodPost, authURL+"/api/logbox/oauth2/needcaptcha.do",
-		url.Values{"appKey": {appID}, "accountType": {accountType}, "userName": {encUser}},
-		map[string]string{"REQID": base.ReqID})
+	fresh := c.loginAttempt == nil
+	att, err := c.ensureLoginAttempt(ctx)
 	if err != nil {
-		return fmt.Errorf("验证码检测失败: %w", err)
+		return err
 	}
-	needCaptcha := strings.TrimSpace(string(needResp)) != "0"
-	if needCaptcha && captcha == "" {
-		img, ierr := c.fetchCaptcha(ctx, base)
-		if ierr != nil {
-			return fmt.Errorf("账号需要验证码，且获取验证码失败: %w", ierr)
+	need, err := c.needCaptcha(ctx, att)
+	if err != nil {
+		c.loginAttempt = nil
+		return err
+	}
+	if need && (fresh || strings.TrimSpace(captcha) == "") {
+		if att.captchaImage == "" {
+			img, ierr := c.fetchCaptcha(ctx, att.base)
+			if ierr != nil {
+				c.loginAttempt = nil
+				return fmt.Errorf("账号需要验证码，且获取验证码失败: %w", ierr)
+			}
+			att.captchaImage = img
 		}
-		return &CaptchaRequired{Image: img}
+		return &CaptchaRequired{Image: att.captchaImage}
 	}
 
 	var login loginResp
-	err = c.authRequest(ctx, http.MethodPost, authURL+"/api/logbox/oauth2/loginSubmit.do",
+	err = c.authRequest(ctx, http.MethodPost, c.authBase+"/api/logbox/oauth2/loginSubmit.do",
 		url.Values{
 			"appKey":       {appID},
 			"accountType":  {accountType},
-			"userName":     {encUser},
-			"password":     {encPass},
-			"validateCode": {captcha},
-			"captchaToken": {base.CaptchaToken},
+			"userName":     {att.encUser},
+			"password":     {att.encPass},
+			"validateCode": {strings.TrimSpace(captcha)},
+			"captchaToken": {att.base.CaptchaToken},
 			"returnUrl":    {returnURL},
 			"dynamicCheck": {"FALSE"},
 			"clientType":   {clientType},
 			"cb_SaveName":  {"1"},
 			"isOauth2":     {"false"},
 			"state":        {""},
-			"paramId":      {base.ParamID},
+			"paramId":      {att.base.ParamID},
 		},
-		map[string]string{"REQID": base.ReqID, "lt": base.Lt},
+		map[string]string{"REQID": att.base.ReqID, "lt": att.base.Lt},
 		&login)
 	if err != nil {
+		c.loginAttempt = nil
 		return fmt.Errorf("登录请求失败: %w", err)
 	}
 	if login.ToURL == "" {
-		msg := login.Msg
+		c.loginAttempt = nil
+		msg := strings.TrimSpace(login.Msg)
 		if msg == "" {
-			msg = "未获取到登录跳转地址，账号或密码可能错误"
+			msg = "登录失败：账号或密码错误，或验证码已过期"
 		}
 		return errors.New(msg)
 	}
+	c.loginAttempt = nil
+	return c.getSessionForPC(ctx, login.ToURL)
+}
 
+// ensureLoginAttempt creates (or reuses) the login page state.
+func (c *Client) ensureLoginAttempt(ctx context.Context) (*passwordAttempt, error) {
+	if c.loginAttempt != nil {
+		return c.loginAttempt, nil
+	}
+	base, err := c.initBaseParams(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("获取登录参数失败: %w", err)
+	}
+	var conf encryptConfResp
+	if err := c.authRequest(ctx, http.MethodPost, c.authBase+"/api/logbox/config/encryptConf.do",
+		url.Values{"appId": {appID}}, nil, &conf); err != nil {
+		return nil, fmt.Errorf("获取加密配置失败: %w", err)
+	}
+	pubKey := "-----BEGIN PUBLIC KEY-----\n" + conf.Data.PubKey + "\n-----END PUBLIC KEY-----"
+	encUser, err := rsaEncrypt(pubKey, c.username)
+	if err != nil {
+		return nil, fmt.Errorf("加密账号失败: %w", err)
+	}
+	encPass, err := rsaEncrypt(pubKey, c.password)
+	if err != nil {
+		return nil, fmt.Errorf("加密密码失败: %w", err)
+	}
+	c.loginAttempt = &passwordAttempt{
+		base:    base,
+		encUser: conf.Data.Pre + encUser,
+		encPass: conf.Data.Pre + encPass,
+	}
+	return c.loginAttempt, nil
+}
+
+func (c *Client) needCaptcha(ctx context.Context, att *passwordAttempt) (bool, error) {
+	resp, err := c.authRaw(ctx, http.MethodPost, c.authBase+"/api/logbox/oauth2/needcaptcha.do",
+		url.Values{"appKey": {appID}, "accountType": {accountType}, "userName": {att.encUser}},
+		map[string]string{"REQID": att.base.ReqID})
+	if err != nil {
+		return false, fmt.Errorf("验证码检测失败: %w", err)
+	}
+	return strings.TrimSpace(string(resp)) != "0", nil
+}
+
+// getSessionForPC exchanges a login redirect URL for an API session.
+func (c *Client) getSessionForPC(ctx context.Context, redirectURL string) error {
 	var token appSessionResp
-	reqURL := apiURL + "/getSessionForPC.action?" + clientSuffix().Encode() + "&redirectURL=" + url.QueryEscape(login.ToURL)
+	reqURL := c.apiBase + "/getSessionForPC.action?" + clientSuffix().Encode() + "&redirectURL=" + url.QueryEscape(redirectURL)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
 	req.Header.Set("X-Request-ID", randomID())
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", webURL)
+	req.Header.Set("Referer", c.webBase)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("获取会话失败: %w", err)
@@ -234,7 +315,7 @@ func (c *Client) Login(ctx context.Context, captcha string) error {
 		return &erron
 	}
 	if err := json.Unmarshal(body, &token); err != nil {
-		return fmt.Errorf("解析会话失败: %w", err)
+		return fmt.Errorf("解析会话失败: %w (body: %.200s)", err, string(body))
 	}
 	if token.SessionKey == "" {
 		return fmt.Errorf("登录失败: %s", token.ResMessage)
@@ -249,10 +330,102 @@ func (c *Client) Login(ctx context.Context, captcha string) error {
 	return nil
 }
 
+// StartQRLogin begins a QR code login and returns a PNG data URL.
+func (c *Client) StartQRLogin(ctx context.Context) (string, error) {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+
+	base, err := c.initBaseParams(ctx)
+	if err != nil {
+		return "", fmt.Errorf("获取登录参数失败: %w", err)
+	}
+	var resp QRLoginParam
+	if err := c.authRequest(ctx, http.MethodPost, c.authBase+"/api/logbox/oauth2/getUUID.do",
+		url.Values{"appId": {appID}}, nil, &resp); err != nil {
+		return "", fmt.Errorf("获取二维码失败: %w", err)
+	}
+	if resp.UUID == "" {
+		return "", fmt.Errorf("获取二维码失败：未返回 uuid")
+	}
+	png, err := qrcode.Encode(resp.UUID, qrcode.Medium, 320)
+	if err != nil {
+		return "", fmt.Errorf("生成二维码图片失败: %w", err)
+	}
+	c.qrLogin = &qrLoginParam{
+		base:       base,
+		uuid:       resp.UUID,
+		encodeUUID: resp.EncodeUUID,
+		encryUUID:  resp.EncryUUID,
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), nil
+}
+
+// PollQRLogin checks the state of the current QR login.
+func (c *Client) PollQRLogin(ctx context.Context) (QRLoginState, error) {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	if c.qrLogin == nil {
+		return QRLoginState{Status: "expired", Message: "二维码已失效，请刷新"}, nil
+	}
+	q := c.qrLogin
+	now := time.Now()
+	var state struct {
+		Status      int    `json:"status"`
+		RedirectURL string `json:"redirectUrl"`
+		Msg         string `json:"msg"`
+	}
+	err := c.authRequest(ctx, http.MethodPost, c.authBase+"/api/logbox/oauth2/qrcodeLoginState.do",
+		url.Values{
+			"appId":      {appID},
+			"clientType": {clientType},
+			"returnUrl":  {returnURL},
+			"paramId":    {q.base.ParamID},
+			"uuid":       {q.uuid},
+			"encryuuid":  {q.encryUUID},
+			"date":       {formatDate(now)},
+			"timeStamp":  {fmt.Sprint(now.UTC().UnixNano() / 1e6)},
+		},
+		map[string]string{"Referer": c.authBase, "Reqid": q.base.ReqID, "lt": q.base.Lt},
+		&state)
+	if err != nil {
+		return QRLoginState{Status: "error", Message: err.Error()}, err
+	}
+	switch state.Status {
+	case 0:
+		if err := c.getSessionForPC(ctx, state.RedirectURL); err != nil {
+			return QRLoginState{Status: "error", Message: err.Error()}, err
+		}
+		account := ""
+		if tok := c.Token(); tok != nil {
+			account = tok.LoginName
+		}
+		c.qrLogin = nil
+		return QRLoginState{Status: "success", Message: "登录成功", Account: account}, nil
+	case -106:
+		return QRLoginState{Status: "waiting", Message: "等待扫码"}, nil
+	case -11002:
+		return QRLoginState{Status: "scanned", Message: "已扫码，请在手机上确认"}, nil
+	case -11001:
+		c.qrLogin = nil
+		return QRLoginState{Status: "expired", Message: "二维码已过期，请刷新"}, nil
+	default:
+		c.qrLogin = nil
+		msg := state.Msg
+		if msg == "" {
+			msg = fmt.Sprintf("扫码登录失败（状态码 %d）", state.Status)
+		}
+		return QRLoginState{Status: "error", Message: msg}, errors.New(msg)
+	}
+}
+
+func formatDate(t time.Time) string {
+	return t.Format("2006-01-0215:04:05.000")
+}
+
 func (c *Client) initBaseParams(ctx context.Context) (*baseLoginParam, error) {
 	jar, _ := cookiejar.New(nil)
 	c.http.Jar = jar
-	u := webURL + "/api/portal/unifyLoginForPC.action?" + url.Values{
+	u := c.webBase + "/api/portal/unifyLoginForPC.action?" + url.Values{
 		"appId":      {appID},
 		"clientType": {clientType},
 		"returnURL":  {returnURL},
@@ -287,7 +460,7 @@ func (c *Client) initBaseParams(ctx context.Context) (*baseLoginParam, error) {
 }
 
 func (c *Client) fetchCaptcha(ctx context.Context, base *baseLoginParam) (string, error) {
-	u := authURL + "/api/logbox/oauth2/picCaptcha.do?" + url.Values{
+	u := c.authBase + "/api/logbox/oauth2/picCaptcha.do?" + url.Values{
 		"token": {base.CaptchaToken},
 		"REQID": {base.ReqID},
 		"rnd":   {fmt.Sprint(time.Now().UnixMilli())},
@@ -319,7 +492,7 @@ func (c *Client) authRaw(ctx context.Context, method, rawURL string, form url.Va
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", webURL)
+	req.Header.Set("Referer", c.webBase)
 	req.Header.Set("Accept", "application/json;charset=UTF-8")
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -356,11 +529,11 @@ func (c *Client) refreshSession(ctx context.Context) error {
 	if tok == nil || tok.AccessToken == "" {
 		return errors.New("no access token")
 	}
-	u := apiURL + "/getSessionForPC.action?" + clientSuffix().Encode() + "&appId=" + appID + "&accessToken=" + url.QueryEscape(tok.AccessToken)
+	u := c.apiBase + "/getSessionForPC.action?" + clientSuffix().Encode() + "&appId=" + appID + "&accessToken=" + url.QueryEscape(tok.AccessToken)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	req.Header.Set("X-Request-ID", randomID())
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", webURL)
+	req.Header.Set("Referer", c.webBase)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -395,7 +568,7 @@ func (c *Client) refreshToken(ctx context.Context) error {
 	if tok == nil || tok.RefreshToken == "" {
 		return errors.New("refresh token is empty")
 	}
-	data, err := c.authRaw(ctx, http.MethodPost, authURL+"/api/oauth2/refreshToken.do",
+	data, err := c.authRaw(ctx, http.MethodPost, c.authBase+"/api/oauth2/refreshToken.do",
 		url.Values{
 			"clientId":     {appID},
 			"refreshToken": {tok.RefreshToken},
@@ -477,7 +650,7 @@ func (c *Client) requestRetry(ctx context.Context, method, rawURL string, params
 	req.Header.Set("X-Request-ID", randomID())
 	req.Header.Set("Signature", sign(tok.SessionSecret, tok.SessionKey, method, rawURL, date, paramsData))
 	req.Header.Set("Accept", "application/json;charset=UTF-8")
-	req.Header.Set("Referer", webURL)
+	req.Header.Set("Referer", c.webBase)
 	req.Header.Set("User-Agent", userAgent)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

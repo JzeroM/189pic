@@ -16,7 +16,7 @@ const RootID = defaultFID
 // List returns one page of entries in a folder.
 func (c *Client) listPage(ctx context.Context, folderID string, page int) (*filesResp, error) {
 	var resp filesResp
-	u := apiURL + "/listFiles.action"
+	u := c.apiBase + "/listFiles.action"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -91,7 +91,7 @@ func (c *Client) Find(ctx context.Context, folderID, name string) (*Entry, error
 func (c *Client) Mkdir(ctx context.Context, parentID, name string) (string, error) {
 	var resp Folder
 	// createFolder expects plain query parameters (not encrypted params).
-	rawURL := apiURL + "/createFolder.action?" + url.Values{
+	rawURL := c.apiBase + "/createFolder.action?" + url.Values{
 		"folderName":     {name},
 		"relativePath":   {""},
 		"parentFolderId": {parentID},
@@ -150,7 +150,7 @@ func (c *Client) DeleteFile(ctx context.Context, id, name string) error {
 		"taskInfos": {string(taskInfo)},
 	}
 	var task batchTaskResp
-	if _, err := c.request(ctx, http.MethodPost, apiURL+"/batch/createBatchTask.action", nil, form, &task); err != nil {
+	if _, err := c.request(ctx, http.MethodPost, c.apiBase+"/batch/createBatchTask.action", nil, form, &task); err != nil {
 		return fmt.Errorf("删除文件失败: %w", err)
 	}
 	if task.TaskID == "" {
@@ -165,7 +165,7 @@ func (c *Client) DeleteFile(ctx context.Context, id, name string) error {
 		"taskInfos": {string(taskInfo)},
 	}
 	var clearTask batchTaskResp
-	if _, err := c.request(ctx, http.MethodPost, apiURL+"/batch/createBatchTask.action", nil, clearForm, &clearTask); err == nil && clearTask.TaskID != "" {
+	if _, err := c.request(ctx, http.MethodPost, c.apiBase+"/batch/createBatchTask.action", nil, clearForm, &clearTask); err == nil && clearTask.TaskID != "" {
 		_ = c.waitBatchTask(ctx, "CLEAR_RECYCLE", clearTask.TaskID, time.Second)
 	}
 	return nil
@@ -180,7 +180,7 @@ func (c *Client) waitBatchTask(ctx context.Context, taskType, taskID string, int
 		}
 		var state batchTaskState
 		form := url.Values{"type": {taskType}, "taskId": {taskID}}
-		if _, err := c.request(ctx, http.MethodPost, apiURL+"/batch/checkBatchTask.action", nil, form, &state); err != nil {
+		if _, err := c.request(ctx, http.MethodPost, c.apiBase+"/batch/checkBatchTask.action", nil, form, &state); err != nil {
 			return err
 		}
 		switch state.TaskStatus {
@@ -199,7 +199,7 @@ func (c *Client) waitBatchTask(ctx context.Context, taskType, taskID string, int
 // Capacity returns the personal cloud quota.
 func (c *Client) Capacity(ctx context.Context) (*Capacity, error) {
 	var resp Capacity
-	if _, err := c.request(ctx, http.MethodGet, apiURL+"/portal/getUserSizeInfo.action", nil, nil, &resp); err != nil {
+	if _, err := c.request(ctx, http.MethodGet, c.apiBase+"/portal/getUserSizeInfo.action", nil, nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -207,7 +207,7 @@ func (c *Client) Capacity(ctx context.Context) (*Capacity, error) {
 
 // KeepAlive extends the session lifetime.
 func (c *Client) KeepAlive(ctx context.Context) error {
-	u := apiURL + "/keepUserSession.action"
+	u := c.apiBase + "/keepUserSession.action"
 	_, err := c.request(ctx, http.MethodGet, u, nil, nil, nil)
 	return err
 }
