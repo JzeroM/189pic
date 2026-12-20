@@ -91,17 +91,17 @@ func TestActiveRunSnapshot(t *testing.T) {
 		t.Fatalf("progress not clamped")
 	}
 
-	ar.setSpeed(8 * 1024 * 1024)
+	ar.setSpeed(8*1024*1024, 3*1024*1024)
 	ar.setRapid(true)
 	snap = ar.Snapshot()
-	if snap.Speed != 8*1024*1024 || !snap.Rapid {
-		t.Fatalf("speed/rapid = %d/%v", snap.Speed, snap.Rapid)
+	if snap.DownSpeed != 8*1024*1024 || snap.UpSpeed != 3*1024*1024 || !snap.Rapid {
+		t.Fatalf("speed/rapid = %v/%v/%v", snap.DownSpeed, snap.UpSpeed, snap.Rapid)
 	}
-	ar.setSpeed(-1)
+	ar.setSpeed(0, 0)
 	ar.setRapid(false)
 	snap = ar.Snapshot()
-	if snap.Speed != -1 || snap.Rapid {
-		t.Fatalf("reset speed/rapid = %d/%v", snap.Speed, snap.Rapid)
+	if snap.DownSpeed != 0 || snap.UpSpeed != 0 || snap.Rapid {
+		t.Fatalf("reset = %v/%v/%v", snap.DownSpeed, snap.UpSpeed, snap.Rapid)
 	}
 }
 

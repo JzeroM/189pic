@@ -280,10 +280,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 
 type jobView struct {
 	store.Job
-	Running   bool                  `json:"running"`
-	LastRun   *store.Run            `json:"lastRun,omitempty"`
-	Live      *syncer.Snapshot      `json:"live,omitempty"`
-	Resumable syncer.PartialSummary `json:"resumable"`
+	Running bool             `json:"running"`
+	LastRun *store.Run       `json:"lastRun,omitempty"`
+	Live    *syncer.Snapshot `json:"live,omitempty"`
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +297,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]jobView, 0, len(jobs))
 	for _, j := range jobs {
-		v := jobView{Job: j, Resumable: s.engine.PartialSummary(j.ID)}
+		v := jobView{Job: j}
 		runs, _ := s.st.Runs(j.ID, 1)
 		if len(runs) > 0 {
 			v.LastRun = &runs[0]
@@ -459,8 +458,6 @@ func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// The job is gone: its resumable downloads must go with it.
-	s.engine.DeletePartials(id)
 	s.engine.ReloadScheduler()
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -479,11 +476,11 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = "run"
 	}
-	if req.Mode != "run" && req.Mode != "resume" {
-		writeErr(w, http.StatusBadRequest, "mode 仅支持 run / resume")
+	if req.Mode != "run" {
+		writeErr(w, http.StatusBadRequest, "mode 仅支持 run")
 		return
 	}
-	runID, err := s.engine.StartRun(id, req.Mode)
+	runID, err := s.engine.StartRun(id, "run")
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

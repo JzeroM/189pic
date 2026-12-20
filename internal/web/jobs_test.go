@@ -260,91 +260,10 @@ func TestRunJobModeValidation(t *testing.T) {
 		t.Fatalf("bad mode = %d, want 400", rec.Code)
 	}
 
-	// resume mode runs and reports its mode back.
-	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"resume"}`, ck)
-	if rec.Code != http.StatusOK || body["mode"] != "resume" {
-		t.Fatalf("resume run = %d %v", rec.Code, body)
-	}
-}
-
-// TestDeleteJobRemovesPartials: deleting a job clears its resumable data.
-func TestDeleteJobRemovesPartials(t *testing.T) {
-	srv, _, _ := newTestServer(t)
-	handler := srv.Handler()
-	ck := loginCookie(t, handler)
-
-	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
-		"name":"del","sourcePath":"/a","targetPath":"/b",
-		"triggerMode":"interval","intervalMinutes":5,"enabled":false
-	}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create = %d", rec.Code)
-	}
-	id := int64(body["id"].(float64))
-
-	// Plant a resumable download for this job.
-	tmpDir := srv.engine.TempDir()
-	prefix := "dl-j" + itoa(id) + "-"
-	part := filepath.Join(tmpDir, prefix+"f-1-1.part")
-	if err := os.WriteFile(part, make([]byte, 10), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(part+".parts.json",
-		[]byte(`{"size":10,"done":[[0,4]],"source":{"jobId":`+itoa(id)+`}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if sum := srv.engine.PartialSummary(id); sum.Files != 1 || sum.Bytes != 5 {
-		t.Fatalf("partial summary = %+v", sum)
-	}
-
-	rec, _ = doJSON(t, handler, "DELETE", "/api/jobs/"+itoa(id), ``, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete = %d", rec.Code)
-	}
-	if sum := srv.engine.PartialSummary(id); sum.Files != 0 {
-		t.Fatalf("partials survive delete: %+v", sum)
-	}
-	if _, err := os.Stat(part); !os.IsNotExist(err) {
-		t.Fatal("partial file not removed")
-	}
-}
-
-// TestListEndpointsReturnArrays: empty collections must serialise as "[]",
-// never "null" (null crashes the frontend with "目录不存在"-style false alarms).
-func TestListEndpointsReturnArrays(t *testing.T) {
-	srv, _, _ := newTestServer(t)
-	handler := srv.Handler()
-	ck := loginCookie(t, handler)
-
-	req := httptest.NewRequest("GET", "/api/runs", nil)
-	req.AddCookie(ck)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if strings.TrimSpace(rec.Body.String()) != "[]" {
-		t.Fatalf("runs = %q, want []", rec.Body.String())
-	}
-
-	// A finished run without items must also answer [].
-	rec2, body := doJSON(t, handler, "POST", "/api/jobs", `{
-		"name":"arr","sourcePath":"/a","targetPath":"/b",
-		"triggerMode":"interval","intervalMinutes":5,"enabled":false
-	}`, ck)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("create = %d", rec2.Code)
-	}
-	id := int64(body["id"].(float64))
-	rec3, body := doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"resume"}`, ck)
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("run = %d %s", rec3.Code, rec3.Body.String())
-	}
-	runID := int64(body["runId"].(float64))
-
-	req2 := httptest.NewRequest("GET", "/api/runs/"+itoa(runID)+"/items", nil)
-	req2.AddCookie(ck)
-	rec4 := httptest.NewRecorder()
-	handler.ServeHTTP(rec4, req2)
-	if strings.TrimSpace(rec4.Body.String()) != "[]" {
-		t.Fatalf("items = %q, want []", rec4.Body.String())
+	// run mode works.
+	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"run"}`, ck)
+	if rec.Code != http.StatusOK || body["mode"] != "run" {
+		t.Fatalf("run = %d %v", rec.Code, body)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -36,29 +35,31 @@ type ActiveRun struct {
 	done       bool
 	phase      string
 	eta        int64
-	speed      int64
+	downSpeed  float64
+	upSpeed    float64
 	rapid      bool
 	resumeOnly bool
 }
 
 // Snapshot is a JSON friendly view of an ActiveRun.
 type Snapshot struct {
-	RunID    int64  `json:"runId"`
-	JobID    int64  `json:"jobId"`
-	JobName  string `json:"jobName"`
-	Trigger  string `json:"trigger"`
-	Started  int64  `json:"started"`
-	Total    int    `json:"total"`
-	OK       int    `json:"ok"`
-	Skipped  int    `json:"skipped"`
-	Failed   int    `json:"failed"`
-	Bytes    int64  `json:"bytes"`
-	Current  string `json:"current"`
-	Progress int    `json:"progress"`
-	Phase    string `json:"phase"`
-	ETA      int64  `json:"eta"`   // seconds, -1 when unknown
-	Speed    int64  `json:"speed"` // combined bytes/sec, -1 when idle
-	Rapid    bool   `json:"rapid"` // current file hit 秒传
+	RunID     int64   `json:"runId"`
+	JobID     int64   `json:"jobId"`
+	JobName   string  `json:"jobName"`
+	Trigger   string  `json:"trigger"`
+	Started   int64   `json:"started"`
+	Total     int     `json:"total"`
+	OK        int     `json:"ok"`
+	Skipped   int     `json:"skipped"`
+	Failed    int     `json:"failed"`
+	Bytes     int64   `json:"bytes"`
+	Current   string  `json:"current"`
+	Progress  int     `json:"progress"`
+	Phase     string  `json:"phase"`
+	ETA       int64   `json:"eta"`       // seconds, -1 when unknown
+	DownSpeed float64 `json:"downSpeed"` // download bytes/sec
+	UpSpeed   float64 `json:"upSpeed"`   // upload bytes/sec
+	Rapid     bool    `json:"rapid"`     // current file hit 秒传
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -237,16 +238,9 @@ func (e *Engine) Start(jobID int64, trigger string, resumeOnly bool) (int64, err
 	return runID, nil
 }
 
-// StartRun is the web entry point.
-//
-//   - mode "run":    full scan of new files AND unfinished downloads; clears
-//     a pause and restores the schedule;
-//   - mode "resume": only finishes unfinished downloads (续传); the pause and
-//     the schedule stay untouched.
-func (e *Engine) StartRun(jobID int64, mode string) (int64, error) {
-	if mode == "resume" {
-		return e.Start(jobID, "resume", true)
-	}
+// StartRun is the web entry point: a full streaming scan that clears a pause
+// and restores the schedule.
+func (e *Engine) StartRun(jobID int64, _ string) (int64, error) {
 	job, err := e.st.Job(jobID)
 	if err != nil {
 		return 0, fmt.Errorf("任务不存在")
@@ -481,33 +475,31 @@ func (a *ActiveRun) Snapshot() Snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Snapshot{
-		RunID:    a.RunID,
-		JobID:    a.JobID,
-		JobName:  a.JobName,
-		Trigger:  a.Trigger,
-		Started:  a.Started.Unix(),
-		Total:    a.total,
-		OK:       a.ok,
-		Skipped:  a.skipped,
-		Failed:   a.failed,
-		Bytes:    a.bytes,
-		Current:  a.current,
-		Progress: a.progress,
-		Phase:    a.phase,
-		ETA:      a.eta,
-		Speed:    a.speed,
-		Rapid:    a.rapid,
+		RunID:     a.RunID,
+		JobID:     a.JobID,
+		JobName:   a.JobName,
+		Trigger:   a.Trigger,
+		Started:   a.Started.Unix(),
+		Total:     a.total,
+		OK:        a.ok,
+		Skipped:   a.skipped,
+		Failed:    a.failed,
+		Bytes:     a.bytes,
+		Current:   a.current,
+		Progress:  a.progress,
+		Phase:     a.phase,
+		ETA:       a.eta,
+		DownSpeed: a.downSpeed,
+		UpSpeed:   a.upSpeed,
+		Rapid:     a.rapid,
 	}
 }
 
-// setSpeed stores the current combined transfer speed in bytes/sec (-1 idle).
-func (a *ActiveRun) setSpeed(bps float64) {
+// setSpeed stores the current download/upload speeds in bytes/sec.
+func (a *ActiveRun) setSpeed(down, up float64) {
 	a.mu.Lock()
-	if bps < 0 {
-		a.speed = -1
-	} else {
-		a.speed = int64(bps)
-	}
+	a.downSpeed = down
+	a.upSpeed = up
 	a.mu.Unlock()
 }
 
@@ -587,47 +579,4 @@ func (a *ActiveRun) addResult(status string, size int64) {
 		a.failed++
 	}
 	a.mu.Unlock()
-}
-
-// defaultVideoExts is used when a job leaves the extension list empty.
-const defaultVideoExts = "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso,m3u8"
-
-func allowedExt(name, exts string) bool {
-	exts = strings.TrimSpace(exts)
-	if exts == "" {
-		exts = defaultVideoExts
-	}
-	if exts == "*" {
-		return true
-	}
-	lower := strings.ToLower(name)
-	dot := strings.LastIndex(lower, ".")
-	if dot < 0 {
-		return false
-	}
-	ext := lower[dot+1:]
-	for _, item := range strings.FieldsFunc(exts, func(r rune) bool {
-		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t'
-	}) {
-		if strings.TrimPrefix(strings.ToLower(item), ".") == ext {
-			return true
-		}
-	}
-	return false
-}
-
-func isIgnorable(name string) bool {
-	lower := strings.ToLower(name)
-	if cas.IsName(lower) {
-		return true
-	}
-	if strings.HasPrefix(lower, ".") {
-		return true
-	}
-	for _, suffix := range []string{".part", ".tmp", ".downloading", ".!qb", ".aria2"} {
-		if strings.HasSuffix(lower, suffix) {
-			return true
-		}
-	}
-	return false
 }

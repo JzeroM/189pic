@@ -76,18 +76,22 @@ type Run struct {
 
 // RunItem is one file processed by a run.
 type RunItem struct {
-	ID         int64      `json:"id"`
-	RunID      int64      `json:"runId"`
-	Name       string     `json:"name"`
-	SourcePath string     `json:"sourcePath"`
-	TargetPath string     `json:"targetPath"`
-	Size       int64      `json:"size"`
-	Status     string     `json:"status"`
-	Progress   int        `json:"progress"`
-	Rapid      bool       `json:"rapid"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  time.Time  `json:"startedAt"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	ID         int64  `json:"id"`
+	RunID      int64  `json:"runId"`
+	Name       string `json:"name"`
+	SourcePath string `json:"sourcePath"`
+	TargetPath string `json:"targetPath"`
+	Size       int64  `json:"size"`
+	Status     string `json:"status"`
+	Progress   int    `json:"progress"`
+	Rapid      bool   `json:"rapid"`
+	// DownloadSpeed / UploadSpeed are the file's average transfer speeds
+	// in bytes/sec (streamed pipeline), recorded at completion.
+	DownloadSpeed int64      `json:"downloadSpeed"`
+	UploadSpeed   int64      `json:"uploadSpeed"`
+	Error         string     `json:"error,omitempty"`
+	StartedAt     time.Time  `json:"startedAt"`
+	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
 }
 
 // Done records a successful transfer so later runs can skip it.
@@ -180,6 +184,8 @@ CREATE TABLE IF NOT EXISTS run_items (
   status TEXT NOT NULL,
   progress INTEGER NOT NULL DEFAULT 0,
   rapid INTEGER NOT NULL DEFAULT 0,
+  download_speed INTEGER NOT NULL DEFAULT 0,
+  upload_speed INTEGER NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '',
   started_at INTEGER NOT NULL,
   finished_at INTEGER
@@ -192,6 +198,8 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -458,6 +466,18 @@ func (s *Store) UpdateRunItemEx(id int64, status string, progress int, errMsg st
 	return err
 }
 
+// FinishRunItem closes an item and records its transfer summary.
+func (s *Store) FinishRunItem(id int64, status, errMsg string, rapid bool, downSpeed, upSpeed int64) error {
+	rapidInt := 0
+	if rapid {
+		rapidInt = 1
+	}
+	_, err := s.db.Exec(`UPDATE run_items SET status=?, progress=?, error=?, rapid=?,
+		download_speed=?, upload_speed=?, finished_at=? WHERE id=?`,
+		status, 100, errMsg, rapidInt, downSpeed, upSpeed, time.Now().Unix(), id)
+	return err
+}
+
 // Runs returns the latest runs.
 func (s *Store) Runs(jobID int64, limit int) ([]Run, error) {
 	if limit <= 0 {
@@ -522,7 +542,7 @@ func (s *Store) Run(id int64) (*Run, error) {
 // RunItems returns the items of a run.
 func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 	rows, err := s.db.Query(`SELECT id, run_id, name, source_path, target_path, size, status, progress,
-		rapid, error, started_at, finished_at FROM run_items WHERE run_id=? ORDER BY id`, runID)
+		rapid, download_speed, upload_speed, error, started_at, finished_at FROM run_items WHERE run_id=? ORDER BY id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -534,7 +554,7 @@ func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 		var finished sql.NullInt64
 		var rapid int
 		if err := rows.Scan(&it.ID, &it.RunID, &it.Name, &it.SourcePath, &it.TargetPath, &it.Size,
-			&it.Status, &it.Progress, &rapid, &it.Error, &started, &finished); err != nil {
+			&it.Status, &it.Progress, &rapid, &it.DownloadSpeed, &it.UploadSpeed, &it.Error, &started, &finished); err != nil {
 			return nil, err
 		}
 		it.Rapid = rapid == 1

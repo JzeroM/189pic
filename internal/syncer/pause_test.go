@@ -1,7 +1,6 @@
 package syncer
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,101 +82,4 @@ func TestSchedulerSkipsPausedJobs(t *testing.T) {
 	if job.Paused {
 		t.Fatal("StartRun(run) must clear the pause")
 	}
-}
-
-// TestStartRunResumeDoesNotUnpause: 续传 must not touch the pause state.
-func TestStartRunResumeDoesNotUnpause(t *testing.T) {
-	e, st, _ := newPauseEngine(t)
-	id, _ := st.SaveJob(&store.Job{
-		Name: "p", SourcePath: "/a", TargetPath: "/b",
-		Enabled: true, TriggerMode: "interval", Paused: true, Threads: 3,
-	})
-	if _, err := e.StartRun(id, "resume"); err != nil {
-		t.Fatal(err)
-	}
-	job, _ := st.Job(id)
-	if !job.Paused {
-		t.Fatal("resume must keep the pause")
-	}
-}
-
-// TestPartialLifecycle: per-job attribution, summary and delete cleanup.
-func TestPartialLifecycle(t *testing.T) {
-	e, _, tmpDir := newPauseEngine(t)
-
-	mk := func(jobID int64, fid string, size int64, doneEnd int64) string {
-		src := partialSource{JobID: jobID, FID: fid, Name: fid + ".bin", Size: size}
-		tmpPath := filepath.Join(tmpDir, partialPrefix(jobID)+fid+"-1-1.part")
-		if err := writeTestFile(tmpPath, size); err != nil {
-			t.Fatal(err)
-		}
-		rs := newResume(tmpPath, size, src)
-		if doneEnd >= 0 {
-			if err := rs.mark(0, doneEnd); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return tmpPath
-	}
-	p1 := mk(1, "aaa", 1000, 499) // 500 bytes done
-	mk(1, "bbb", 2000, -1)        // nothing done
-	mk(2, "ccc", 3000, 999)       // another job
-
-	if sum := e.PartialSummary(1); sum.Files != 2 || sum.Bytes != 500 {
-		t.Fatalf("summary job1 = %+v", sum)
-	}
-	if sum := e.PartialSummary(2); sum.Files != 1 || sum.Bytes != 1000 {
-		t.Fatalf("summary job2 = %+v", sum)
-	}
-
-	partials := e.listPartials(1)
-	if len(partials) != 2 {
-		t.Fatalf("partials job1 = %d", len(partials))
-	}
-	for _, p := range partials {
-		if p.Source.JobID != 1 {
-			t.Fatalf("wrong attribution: %+v", p.Source)
-		}
-	}
-
-	e.DeletePartials(1)
-	if sum := e.PartialSummary(1); sum.Files != 0 {
-		t.Fatalf("job1 partials not cleaned: %+v", sum)
-	}
-	if sum := e.PartialSummary(2); sum.Files != 1 {
-		t.Fatalf("job2 partials must survive: %+v", sum)
-	}
-	if loadResume(p1, 1000) != nil {
-		t.Fatal("expected manifest removed")
-	}
-}
-
-// TestPartialsAsFilesDropsInvalidSource: a partial whose source cannot be
-// verified is discarded, never resumed into a CAS.
-func TestPartialsAsFilesDropsInvalidSource(t *testing.T) {
-	e, _, tmpDir := newPauseEngine(t)
-	tmpPath := filepath.Join(tmpDir, partialPrefix(7)+"bad-1-1.part")
-	if err := writeTestFile(tmpPath, 10); err != nil {
-		t.Fatal(err)
-	}
-	newResume(tmpPath, 10, partialSource{JobID: 7, Name: "bad.bin", Size: 10}) // empty FID
-
-	files, err := e.partialsAsFiles(context.Background(), nil, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 0 {
-		t.Fatalf("invalid partial must be dropped, got %+v", files)
-	}
-	if sum := e.PartialSummary(7); sum.Files != 0 {
-		t.Fatalf("dropped partial must be discarded: %+v", sum)
-	}
-}
-
-func writeTestFile(path string, size int64) error {
-	data := make([]byte, size)
-	for i := range data {
-		data[i] = byte(i)
-	}
-	return os.WriteFile(path, data, 0o644)
 }

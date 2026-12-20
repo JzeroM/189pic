@@ -72,6 +72,27 @@ func New(opts Options) *Client {
 	}
 }
 
+// SetTestBase rewrites all quark API calls to a local test server.
+// Not used outside tests.
+func (c *Client) SetTestBase(base string) {
+	c.http.Transport = &testRewriteTransport{base: base, original: c.http.Transport}
+}
+
+type testRewriteTransport struct {
+	base     string
+	original http.RoundTripper
+}
+
+func (t *testRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	u, err := url.Parse(t.base)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.Scheme = u.Scheme
+	req.URL.Host = u.Host
+	return t.original.RoundTrip(req)
+}
+
 // Cookie returns the current cookie string.
 func (c *Client) Cookie() string {
 	c.mu.Lock()

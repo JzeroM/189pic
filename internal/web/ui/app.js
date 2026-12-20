@@ -290,18 +290,30 @@
     return fmtBytes(bps) + '/s';
   }
 
-  // Constant speed strip next to the progress bar.
+  // Constant speed strip next to the progress bar (both directions at once
+  // in the streamed pipeline).
   function speedBadge(a) {
     if (!a) return '';
-    if (a.rapid) return '<span class="speed-badge rapid">⚡ 秒传</span>';
-    if (a.speed > 0 && a.phase === 'download') return `<span class="speed-badge">⬇ ${fmtSpeed(a.speed)}</span>`;
-    if (a.speed > 0 && a.phase === 'upload') return `<span class="speed-badge">⬆ ${fmtSpeed(a.speed)}</span>`;
-    return '';
+    const parts = [];
+    if (a.downSpeed > 0) parts.push(`<span class="speed-badge">⬇ ${fmtSpeed(a.downSpeed)}</span>`);
+    if (a.upSpeed > 0) parts.push(`<span class="speed-badge">⬆ ${fmtSpeed(a.upSpeed)}</span>`);
+    if (a.rapid) parts.push('<span class="speed-badge rapid">⚡ 秒传</span>');
+    return parts.join(' ');
+  }
+
+  // Historical per-file transfer summary for the run detail table.
+  function transferCell(it) {
+    if (it.rapid) return '<span class="speed-badge rapid">⚡ 秒传</span>';
+    const bits = [];
+    if (it.downloadSpeed > 0) bits.push('⬇ ' + fmtSpeed(it.downloadSpeed));
+    if (it.uploadSpeed > 0) bits.push('⬆ ' + fmtSpeed(it.uploadSpeed));
+    return bits.length ? `<span class="mono small">${bits.join(' → ')}</span>` : '';
   }
 
   function phaseLabel(phase) {
     return {
-      download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中', cas: '📝 生成 CAS',
+      download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中',
+      stream: '⬇/⬆ 流式传输中', cas: '📝 生成 CAS',
     }[phase] || '';
   }
 
@@ -344,8 +356,6 @@
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
-            ${j.resumable && j.resumable.files > 0
-              ? `<span class="resume-hint">已传 ${fmtBytes(j.resumable.bytes)} · ${j.resumable.files} 个文件可续传</span>` : ''}
           </div>
           ${j.running && j.live ? `<div class="live-row">
               <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
@@ -356,10 +366,7 @@
         <div class="job-actions">
           ${j.running
             ? `<button class="btn small danger" data-action="stop" data-id="${j.id}">停止</button>`
-            : (j.resumable && j.resumable.files > 0
-              ? `<button class="btn small primary" data-action="resume" data-id="${j.id}">续传</button>
-                 <button class="btn small ghost" data-action="run" data-id="${j.id}" title="完整扫描并恢复调度">立即运行</button>`
-              : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`)}
+            : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`}
           <button class="btn small ghost" data-action="edit" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可编辑，请先停止"' : ''}>编辑</button>
           <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描" ${j.running ? 'disabled title="运行中不可操作，请先停止"' : ''}>重置记录</button>
           <button class="btn small danger" data-action="delete" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可删除，请先停止"' : ''}>删除</button>
@@ -377,10 +384,6 @@
       if (btn.dataset.action === 'run') {
         await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'run' } });
         toast('任务已启动（恢复调度）');
-        loadJobs();
-      } else if (btn.dataset.action === 'resume') {
-        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'resume' } });
-        toast('续传已启动（只处理未完成文件）');
         loadJobs();
       } else if (btn.dataset.action === 'stop') {
         await api(`/api/jobs/${id}/stop`, { method: 'POST' });
@@ -555,12 +558,13 @@
       return;
     }
     $('#runItems').innerHTML = `<table>
-      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>说明</th></tr></thead>
+      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>传输</th><th>说明</th></tr></thead>
       <tbody>${items.map(it => `<tr>
         <td class="mono">${esc(it.name)}<div class="muted small">${esc(it.sourcePath)}</div></td>
-        <td>${badge(it.status)}${it.rapid ? ' <span class="speed-badge rapid">⚡ 秒传</span>' : ''}</td>
+        <td>${badge(it.status)}</td>
         <td class="num">${fmtBytes(it.size)}</td>
         <td class="num">${it.progress || 0}%</td>
+        <td>${transferCell(it)}</td>
         <td class="muted small">${esc(it.error || '')}</td>
       </tr>`).join('')}</tbody></table>`;
   }

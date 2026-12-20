@@ -5,12 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
@@ -113,30 +110,19 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		casNames:     map[string]map[string]bool{},
 	}
 
-	var files []sourceFile
-	if ar.resumeOnly {
-		files, err = e.partialsAsFiles(ctx, q, job.ID)
-		if err != nil {
-			fatal = fmt.Errorf("读取续传数据失败: %w", err)
-			return
-		}
-		e.logs.Info(ar.RunID, "续传模式：%d 个未完成文件", len(files))
-	} else {
-		rootFID, rerr := q.ResolvePath(ctx, job.SourcePath)
-		if rerr != nil {
-			fatal = fmt.Errorf("夸克源目录不存在: %w", rerr)
-			return
-		}
-		files, err = e.scan(ctx, q, rootFID, job)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
-			return
-		}
+	rootFID, err := q.ResolvePath(ctx, job.SourcePath)
+	if err != nil {
+		fatal = fmt.Errorf("夸克源目录不存在: %w", err)
+		return
 	}
-	e.cleanStaleTemps(72 * time.Hour)
+	files, err := e.scan(ctx, q, rootFID, job)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
+		return
+	}
 	ar.setTotal(len(files))
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
@@ -259,6 +245,8 @@ func (st *runState) markCAS(relDir, casName string) {
 	st.casNames[relDir][casName] = true
 }
 
+// processFile streams one video to 189 (download and upload overlap), then
+// writes its .cas and cleans up the real files on both sides.
 func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) string {
 	job := st.job
 	ar := st.ar
@@ -283,8 +271,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 		st.casNames[f.relDir] = set
 	}
-	targetPath := path.Join(job.TargetPath, f.relDir, casName)
-	targetPath = "/" + strings.TrimPrefix(targetPath, "/")
+	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 
 	done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
 	if err != nil {
@@ -309,7 +296,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 
 	itemID, err := e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
 	if err != nil {
-		e.logs.Error(ar.RunID, "写入运行记录失败: %v", err)
+		e.logs.Warn(ar.RunID, "写入运行记录失败: %v", err)
 	}
 	fail := func(msg string) string {
 		e.logs.Error(ar.RunID, "%s: %s", f.entry.Name, msg)
@@ -320,7 +307,6 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 
 	e.logs.Info(ar.RunID, "开始处理：%s（%s）", f.src, humanBytes(f.entry.Size))
-	ar.setPhase("download")
 	sliceSize := cas.SliceSize(f.entry.Size)
 	if v := os.Getenv("Q2T_SLICE_SIZE"); v != "" {
 		var custom int64
@@ -329,33 +315,27 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			e.logs.Warn(ar.RunID, "使用环境变量覆盖分片大小: %s", humanBytes(sliceSize))
 		}
 	}
-	ar.setProgress(1)
+	ar.setPhase("stream")
 
-	// Progress: 1%..60% is download, 62%..95% upload, rest is CAS + cleanup.
-	itemIDPtr := &itemID
-	lastDb := time.Now()
-	lastLog := time.Now()
-	onProgress := func(read, total int64, speed float64) {
-		if total > 0 {
-			ar.setProgress(1 + int(read*54/total))
+	var lastLog time.Time
+	onProgress := func(down, up int64, downSpeed, upSpeed float64) {
+		if f.entry.Size > 0 {
+			ar.setProgress(1 + int((down+up)*94/(2*f.entry.Size)))
 		}
-		ar.setETA(etaSeconds(total-read, speed))
-		ar.setCurrentDetail(fmt.Sprintf("%s（已下载 %s / %s · %s）", f.entry.Name,
-			humanBytes(read), humanBytes(total), humanSpeed(speed)))
-		if *itemIDPtr > 0 && time.Since(lastDb) > 3*time.Second {
-			lastDb = time.Now()
-			pct := 0
-			if total > 0 {
-				pct = int(read * 100 / total)
-			}
-			_ = e.st.UpdateRunItem(*itemIDPtr, "running", pct, "", false)
-		}
-		if time.Since(lastLog) > 15*time.Second {
+		ar.setSpeed(downSpeed, upSpeed)
+		ar.setETA(streamETA(f.entry.Size, down, up, downSpeed, upSpeed))
+		ar.setCurrentDetail(fmt.Sprintf("%s（⬇ %s / %s · %s　⬆ %s · %s）", f.entry.Name,
+			humanBytes(down), humanBytes(f.entry.Size), humanSpeed(downSpeed),
+			humanBytes(up), humanSpeed(upSpeed)))
+		if time.Since(lastLog) >= uploadLogInterval() {
 			lastLog = time.Now()
-			e.logs.Info(ar.RunID, "下载进度：%s / %s · %s", humanBytes(read), humanBytes(total), humanSpeed(speed))
+			e.logs.Info(ar.RunID, "传输进度：⬇ %s / %s · %s　⬆ %s · %s",
+				humanBytes(down), humanBytes(f.entry.Size), humanSpeed(downSpeed),
+				humanBytes(up), humanSpeed(upSpeed))
 		}
 	}
-	tmpPath, hashes, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize, onProgress)
+
+	res, err := e.streamTransfer(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {
@@ -363,78 +343,14 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			}
 			return "failed"
 		}
-		return fail("下载失败: " + shortErr(err))
+		return fail("传输失败: " + shortErr(err))
 	}
-	defer discardPartial(tmpPath) // removes the temp file and its manifest
-	ar.setProgress(62)
-
-	var upMu sync.Mutex
-	upLast := int64(0)
-	upStart := time.Now()
-	upAt := upStart
-
-	ar.setPhase("upload")
-	ar.setETA(-1)
-	src, err := os.Open(tmpPath)
-	if err != nil {
-		return fail("打开临时文件失败: " + shortErr(err))
-	}
-	var upLog time.Time
-	uploaded, rapid, err := st.c.UploadEx(ctx, cloud189.UploadOptions{
-		ParentID:  dirID,
-		Name:      f.entry.Name,
-		Size:      f.entry.Size,
-		SliceSize: sliceSize,
-		MD5:       hashes.MD5,
-		SliceMD5:  hashes.SliceMD5,
-		SliceB64s: hashes.SliceB64s,
-		Source:    src,
-		Threads:   job.Threads,
-		Overwrite: true,
-		Progress: func(done int64) {
-			if f.entry.Size > 0 {
-				ar.setProgress(62 + int(done*33/f.entry.Size))
-			}
-			// Combined upload speed across all part connections.
-			upMu.Lock()
-			now := time.Now()
-			elapsed := now.Sub(upAt).Seconds()
-			delta := done - upLast
-			speed := 0.0
-			if elapsed >= 0.05 {
-				speed = float64(delta) / elapsed
-				upLast, upAt = done, now
-			} else if since := now.Sub(upStart).Seconds(); since >= 0.05 {
-				speed = float64(done) / since
-			}
-			upMu.Unlock()
-			ar.setSpeed(speed)
-			ar.setETA(etaSeconds(f.entry.Size-done, speed))
-			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s · %s）", f.entry.Name,
-				humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed)))
-			if time.Since(upLog) >= uploadLogInterval() {
-				upLog = now
-				e.logs.Info(ar.RunID, "上传进度：%s / %s · %s", humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed))
-			}
-		},
-	})
-	src.Close()
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			if itemID > 0 {
-				_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, "已停止", true)
-			}
-			return "failed"
-		}
-		return fail("上传天翼失败: " + shortErr(err))
-	}
-	if uploaded.ID == "" {
+	if res.UploadedID == "" {
 		return fail("提交上传成功但未返回文件 ID")
 	}
-	ar.setSpeed(-1)
-	if rapid {
+	ar.setSpeed(0, 0)
+	if res.Rapid {
 		ar.setRapid(true)
-		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，无上传流量）", f.entry.Name)
 	}
 	ar.setPhase("cas")
 	ar.setETA(-1)
@@ -443,15 +359,15 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	info := &cas.Info{
 		Name:      f.entry.Name,
 		Size:      f.entry.Size,
-		MD5:       strings.ToUpper(hashes.MD5),
-		SliceMD5:  strings.ToUpper(hashes.SliceMD5),
-		SliceMD5s: hashes.SliceMD5s,
+		MD5:       strings.ToUpper(res.Hashes.MD5),
+		SliceMD5:  strings.ToUpper(res.Hashes.SliceMD5),
+		SliceMD5s: res.Hashes.SliceMD5s,
 		SliceSize: sliceSize,
 	}
 	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
-		// The real file was uploaded but is unusable without its CAS; remove it
-		// so a failed run does not waste cloud space. The Quark source is kept.
-		if cleanupErr := st.c.DeleteFile(context.Background(), uploaded.ID, f.entry.Name); cleanupErr != nil {
+		// The real file was uploaded but is unusable without its CAS; remove
+		// it so a failed run does not waste cloud space. The Quark source is kept.
+		if cleanupErr := st.c.DeleteFile(context.Background(), res.UploadedID, f.entry.Name); cleanupErr != nil {
 			e.logs.Warn(ar.RunID, "生成 CAS 失败后清理天翼实体文件也失败: %v", cleanupErr)
 		}
 		return fail("生成 CAS 失败: " + shortErr(err))
@@ -460,7 +376,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	ar.setProgress(97)
 	e.logs.Info(ar.RunID, "已生成 CAS：%s", casName)
 
-	if err := st.c.DeleteFile(ctx, uploaded.ID, f.entry.Name); err != nil {
+	if err := st.c.DeleteFile(ctx, res.UploadedID, f.entry.Name); err != nil {
 		return fail("删除天翼源文件失败: " + shortErr(err))
 	}
 	e.logs.Info(ar.RunID, "已删除天翼源文件，仅保留 %s", casName)
@@ -478,13 +394,47 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 	ar.setProgress(100)
 	if itemID > 0 {
-		_ = e.st.UpdateRunItemEx(itemID, "success", 100, "", true, rapid)
+		_ = e.st.FinishRunItem(itemID, "success", "", res.Rapid, res.DownSpeed, res.UpSpeed)
 	}
 	return "success"
 }
 
-// uploadLogInterval is how often the upload phase writes a progress line to
-// the run log (a variable so tests can shrink it).
+// streamETA estimates the longer of the remaining download / upload times.
+func streamETA(size, down, up int64, downSpeed, upSpeed float64) int64 {
+	remDown := size - down
+	remUp := size - up
+	if remDown < 0 {
+		remDown = 0
+	}
+	if remUp < 0 {
+		remUp = 0
+	}
+	if remDown == 0 && remUp == 0 {
+		return 0
+	}
+	var etaD, etaU int64 = -1, -1
+	if downSpeed >= 1 {
+		etaD = int64(float64(remDown)/downSpeed) + 1
+	}
+	if upSpeed >= 1 {
+		etaU = int64(float64(remUp)/upSpeed) + 1
+	}
+	switch {
+	case etaD < 0 && etaU < 0:
+		return -1
+	case etaD < 0:
+		return etaU
+	case etaU < 0:
+		return etaD
+	case etaD > etaU:
+		return etaD
+	default:
+		return etaU
+	}
+}
+
+// uploadLogInterval is how often the transfer phase writes a progress line
+// to the run log (a variable so tests can shrink it).
 func uploadLogInterval() time.Duration {
 	if v := os.Getenv("Q2T_UPLOAD_LOG_INTERVAL"); v != "" {
 		var sec int
@@ -519,232 +469,45 @@ func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, so
 	})
 }
 
-func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, onProgress func(read, total int64, speed float64)) (string, *cas.Hashes, error) {
-	tmpDir := e.tempDir()
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return "", nil, err
-	}
-	// Deterministic temp name: a failed attempt leaves a resumable partial
-	// behind and the next attempt (or the next process run) continues it.
-	tmpPath := e.partPath(ar.JobID, f)
-	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		if attempt > 1 {
-			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s（上次失败: %s，已下载部分将续传）", attempt, f.entry.Name, shortErr(lastErr))
-			select {
-			case <-ctx.Done():
-				return "", nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * 3 * time.Second):
-			}
-		}
-		hashes, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath, onProgress)
-		if err == nil {
-			return tmpPath, hashes, nil
-		}
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		lastErr = err
-	}
-	// Keep the partial file and manifest so a later run resumes instead of
-	// downloading the whole file again.
-	return "", nil, lastErr
-}
+// defaultVideoExts is used when a job leaves the extension list empty.
+const defaultVideoExts = "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso,m3u8"
 
-// partPath names the temp file after the job and source identity
-// (jobID/fid/size/mtime), so partial downloads survive retries and process
-// restarts and can be attributed to a job for resume/cleanup.
-func (e *Engine) partPath(jobID int64, f sourceFile) string {
-	fid := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, f.entry.FID)
-	return filepath.Join(e.tempDir(), fmt.Sprintf("%s%s-%d-%d.part", partialPrefix(jobID), fid, f.entry.Size, f.entry.Modified.UnixMilli()))
-}
-
-// partialSourceOf builds the resume manifest source record of a file.
-func partialSourceOf(jobID int64, f sourceFile) partialSource {
-	return partialSource{
-		JobID:    jobID,
-		FID:      f.entry.FID,
-		ParentID: f.parentID,
-		Name:     f.entry.Name,
-		Size:     f.entry.Size,
-		MTimeMs:  f.entry.Modified.UnixMilli(),
-		RelDir:   f.relDir,
-		SrcPath:  f.src,
+func allowedExt(name, exts string) bool {
+	exts = strings.TrimSpace(exts)
+	if exts == "" {
+		exts = defaultVideoExts
 	}
-}
-
-// sourceUnchanged re-checks the quark source still has the scanned size and
-// mtime. It guards resuming into a file that changed in the meantime.
-func (e *Engine) sourceUnchanged(ctx context.Context, q *quark.Client, f sourceFile) bool {
-	entries, err := q.List(ctx, f.parentID)
-	if err != nil {
+	if exts == "*" {
+		return true
+	}
+	lower := strings.ToLower(name)
+	dot := strings.LastIndex(lower, ".")
+	if dot < 0 {
 		return false
 	}
-	for _, en := range entries {
-		if en.FID == f.entry.FID {
-			return en.Size == f.entry.Size && en.Modified.Equal(f.entry.Modified)
+	ext := lower[dot+1:]
+	for _, item := range strings.FieldsFunc(exts, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t'
+	}) {
+		if strings.TrimPrefix(strings.ToLower(item), ".") == ext {
+			return true
 		}
 	}
 	return false
 }
 
-// cleanStaleTemps removes orphaned partial downloads (e.g. after sources
-// disappeared) so they cannot fill the disk forever.
-func (e *Engine) cleanStaleTemps(olderThan time.Duration) {
-	dir := e.tempDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+func isIgnorable(name string) bool {
+	lower := strings.ToLower(name)
+	if cas.IsName(lower) {
+		return true
 	}
-	for _, en := range entries {
-		if en.IsDir() || !strings.HasPrefix(en.Name(), "dl-") {
-			continue
-		}
-		info, err := en.Info()
-		if err != nil || time.Since(info.ModTime()) < olderThan {
-			continue
-		}
-		_ = os.Remove(filepath.Join(dir, en.Name()))
-		removeResume(filepath.Join(dir, en.Name()))
+	if strings.HasPrefix(lower, ".") {
+		return true
 	}
-}
-
-func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
-	// Bound the metadata calls: a wedged API request must not hang the run.
-	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
-	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
-	linkCancel()
-	if err != nil {
-		return nil, fmt.Errorf("获取下载地址失败: %w", err)
-	}
-	info := quark.DownloadInfo{URL: link, Header: headers}
-
-	// Reuse a partial download only while the source is unchanged.
-	if st, err := os.Stat(tmpPath); err == nil && st.Size() == f.entry.Size {
-		if !e.sourceUnchanged(ctx, q, f) {
-			discardPartial(tmpPath)
+	for _, suffix := range []string{".part", ".tmp", ".downloading", ".!qb", ".aria2"} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
 		}
 	}
-
-	cfg := e.st.Config()
-	partSize := dlPartSize(cfg.DownloadPartMB)
-	concurrency := dlConcurrency(cfg.DownloadConcurrency)
-
-	// Large files go through parallel range connections: the CDN throttles
-	// per connection, so N streams are several times faster than one.
-	if f.entry.Size >= 2*partSize && q.SupportsRange(ctx, info) {
-		return e.downloadRangedOnce(ctx, ar, q, f, info, sliceSize, tmpPath, partSize, concurrency, onProgress)
-	}
-	return e.downloadSingleOnce(ctx, ar, q, f, info, sliceSize, tmpPath, onProgress)
-}
-
-// downloadRangedOnce fetches the file with concurrent ranges and hashes it in
-// a fast second pass over the temp file.
-func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, partSize int64, concurrency int, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
-	openRange := func(rctx context.Context, start, end int64) (io.ReadCloser, error) {
-		return q.OpenRange(rctx, info, start, end)
-	}
-	resume := loadResume(tmpPath, f.entry.Size)
-	if resume == nil {
-		resume = newResume(tmpPath, f.entry.Size, partialSourceOf(ar.JobID, f))
-	} else {
-		e.logs.Info(ar.RunID, "续传：%s 已完成 %s，继续下载剩余部分",
-			f.entry.Name, humanBytes(resume.completedBytes()))
-	}
-	err := downloadRanged(ctx, tmpPath, f.entry.Size, partSize, concurrency, openRange,
-		onProgress,
-		func(reason string) {
-			e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
-		},
-		resume)
-	if err != nil {
-		return nil, err
-	}
-	if onProgress != nil {
-		onProgress(f.entry.Size, f.entry.Size, 0)
-	}
-	ar.setPhase("hash")
-	hashes, err := hashFile(tmpPath, sliceSize, func(read, total int64) {
-		ar.setProgress(55 + int(read*7/total))
-		ar.setCurrentDetail(fmt.Sprintf("%s（计算哈希 %d%%）", f.entry.Name, int(read*100/total)))
-	})
-	if err != nil {
-		return nil, fmt.Errorf("计算文件哈希失败: %w", err)
-	}
-	return hashes, nil
-}
-
-func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
-	dlCtx, guard := newStallGuard(ctx, stallTimeout(), func(reason string) {
-		e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
-	})
-	defer guard.close()
-
-	body, _, err := q.OpenDownload(dlCtx, info, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer body.Close()
-
-	out, err := os.Create(tmpPath)
-	if err != nil {
-		return nil, err
-	}
-	defer out.Close()
-
-	hasher := cas.NewHasher(sliceSize)
-	counter := newSpeedReader(body, f.entry.Size, guard, onProgress)
-	buf := make([]byte, 1024*1024)
-	written, err := io.CopyBuffer(io.MultiWriter(out, hasher), counter, buf)
-	if serr := guard.stalledErr(); serr != nil {
-		return nil, serr
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
-	}
-	if f.entry.Size > 0 && written != f.entry.Size {
-		return nil, fmt.Errorf("下载大小不一致: 期望 %d，实际 %d", f.entry.Size, written)
-	}
-	if onProgress != nil {
-		onProgress(written, f.entry.Size, 0)
-	}
-	return hasher.Hashes(), nil
-}
-
-// partialsAsFiles converts the job's resumable downloads into source files,
-// dropping partials whose source disappeared or changed (their temp data is
-// discarded: a changed source must never feed a CAS).
-func (e *Engine) partialsAsFiles(ctx context.Context, q *quark.Client, jobID int64) ([]sourceFile, error) {
-	var out []sourceFile
-	for _, p := range e.listPartials(jobID) {
-		f := sourceFile{
-			entry: quark.Entry{
-				FID:      p.Source.FID,
-				Name:     p.Source.Name,
-				Size:     p.Source.Size,
-				Modified: time.UnixMilli(p.Source.MTimeMs),
-			},
-			parentID: p.Source.ParentID,
-			relDir:   p.Source.RelDir,
-			src:      p.Source.SrcPath,
-		}
-		if f.entry.FID == "" || f.src == "" || !e.sourceUnchanged(ctx, q, f) {
-			e.logs.Warn(0, "续传跳过：%s（源文件已变化或不存在）", p.Source.Name)
-			discardPartial(p.TmpPath)
-			continue
-		}
-		out = append(out, f)
-	}
-	return out, nil
+	return false
 }
