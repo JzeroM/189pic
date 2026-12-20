@@ -890,7 +890,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		IsDir bool   `json:"isDir"`
 		Size  int64  `json:"size"`
 	}
-	var out []entry
+	out := make([]entry, 0, 32) // never nil: JSON must be [] not null
 	switch cloud {
 	case "quark":
 		if fid == "" {

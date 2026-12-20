@@ -469,7 +469,7 @@ func (s *Store) Runs(jobID int64, limit int) ([]Run, error) {
 }
 
 func scanRuns(rows *sql.Rows) ([]Run, error) {
-	var out []Run
+	out := make([]Run, 0, 8) // never nil: JSON must be [] not null
 	for rows.Next() {
 		var r Run
 		var started int64
@@ -515,7 +515,7 @@ func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []RunItem
+	out := make([]RunItem, 0, 8) // never nil: JSON must be [] not null
 	for rows.Next() {
 		var it RunItem
 		var started int64

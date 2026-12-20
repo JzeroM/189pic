@@ -62,4 +62,18 @@ func TestResolveDir(t *testing.T) {
 	if _, err := c.ResolveDir(ctx, "/影视/x.bin"); err == nil {
 		t.Fatal("a file must not resolve as a directory")
 	}
+
+	// Empty folder: List must return a non-nil empty slice so JSON is "[]"
+	// (a nil slice serialises to null and breaks the frontend picker).
+	entries, err := c.List(ctx, "F3")
+	if err != nil {
+		t.Fatalf("list empty dir: %v", err)
+	}
+	if entries == nil || len(entries) != 0 {
+		t.Fatalf("empty dir entries = %#v, want non-nil empty", entries)
+	}
+	raw, _ := json.Marshal(entries)
+	if string(raw) != "[]" {
+		t.Fatalf("empty dir JSON = %s, want []", raw)
+	}
 }

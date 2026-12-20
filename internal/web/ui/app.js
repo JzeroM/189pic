@@ -465,7 +465,7 @@
   async function loadRuns() {
     const jobId = Number($('#runFilter').value) || 0;
     try {
-      state.runs = await api(`/api/runs?jobId=${jobId}&limit=100`);
+      state.runs = (await api(`/api/runs?jobId=${jobId}&limit=100`)) || [];
       $('#runsList').innerHTML = runTable(state.runs);
     } catch (err) {
       toast(err.message, true);
@@ -512,7 +512,7 @@
           <div class="progress"><i style="width:${live.progress}%"></i></div></div>` : ''}
         ${run.error ? `<div style="flex-basis:100%"><b class="error-text">${esc(run.error)}</b></div>` : ''}`;
 
-      const items = await api(`/api/runs/${id}/items`);
+      const items = (await api(`/api/runs/${id}/items`)) || [];
       renderRunItems(items);
       const logs = await api(`/api/logs?runId=${id}&since=${state.logSince}`);
       state.logSince = logs.last;
@@ -825,7 +825,7 @@
     const b = state.browse;
     if (!b) return;
     try {
-      const entries = await api(`/api/browse?cloud=${encodeURIComponent(b.cloud)}&fid=${encodeURIComponent(fid || '')}`);
+      const entries = (await api(`/api/browse?cloud=${encodeURIComponent(b.cloud)}&fid=${encodeURIComponent(fid || '')}`)) || [];
       b.currentFid = fid || null;
       const dirs = entries.filter(x => x.isDir);
       renderBrowseCrumb();

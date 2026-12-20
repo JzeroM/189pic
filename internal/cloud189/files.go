@@ -40,7 +40,7 @@ func (c *Client) listPage(ctx context.Context, folderID string, page int) (*file
 
 // List returns all entries of a folder.
 func (c *Client) List(ctx context.Context, folderID string) ([]Entry, error) {
-	var out []Entry
+	out := make([]Entry, 0, 32) // never nil: JSON must be [] not null
 	for page := 1; ; page++ {
 		resp, err := c.listPage(ctx, folderID, page)
 		if err != nil {

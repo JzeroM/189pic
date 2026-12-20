@@ -65,7 +65,10 @@ func New(opts Options) *Client {
 	return &Client{
 		cookie:   strings.TrimSpace(opts.Cookie),
 		onCookie: opts.OnCookie,
-		http:     &http.Client{Timeout: 0},
+		http: &http.Client{
+			Timeout:   0, // streaming bodies need no overall timeout
+			Transport: newTransport(60 * time.Second),
+		},
 	}
 }
 
@@ -209,7 +212,7 @@ type sortResp struct {
 
 // List returns all entries of a folder.
 func (c *Client) List(ctx context.Context, fid string) ([]Entry, error) {
-	var out []Entry
+	out := make([]Entry, 0, 32) // never nil: JSON must be [] not null
 	for page := 1; ; page++ {
 		q := url.Values{}
 		q.Set("pdir_fid", fid)

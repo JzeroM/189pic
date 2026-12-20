@@ -309,6 +309,45 @@ func TestDeleteJobRemovesPartials(t *testing.T) {
 	}
 }
 
+// TestListEndpointsReturnArrays: empty collections must serialise as "[]",
+// never "null" (null crashes the frontend with "目录不存在"-style false alarms).
+func TestListEndpointsReturnArrays(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	req := httptest.NewRequest("GET", "/api/runs", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("runs = %q, want []", rec.Body.String())
+	}
+
+	// A finished run without items must also answer [].
+	rec2, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"arr","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec2.Code)
+	}
+	id := int64(body["id"].(float64))
+	rec3, body := doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"resume"}`, ck)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("run = %d %s", rec3.Code, rec3.Body.String())
+	}
+	runID := int64(body["runId"].(float64))
+
+	req2 := httptest.NewRequest("GET", "/api/runs/"+itoa(runID)+"/items", nil)
+	req2.AddCookie(ck)
+	rec4 := httptest.NewRecorder()
+	handler.ServeHTTP(rec4, req2)
+	if strings.TrimSpace(rec4.Body.String()) != "[]" {
+		t.Fatalf("items = %q, want []", rec4.Body.String())
+	}
+}
+
 // TestSettingsDownloadConfig: the download tuning values round-trip through
 // the web settings API and are clamped.
 func TestSettingsDownloadConfig(t *testing.T) {

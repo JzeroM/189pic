@@ -180,6 +180,24 @@ func TestRunsAndItems(t *testing.T) {
 	}
 }
 
+func TestEmptyListsAreNotNull(t *testing.T) {
+	st := newTestStore(t)
+	runs, err := st.Runs(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs == nil {
+		t.Fatal("Runs must be non-nil so JSON is [] not null")
+	}
+	items, err := st.RunItems(12345)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items == nil {
+		t.Fatal("RunItems must be non-nil so JSON is [] not null")
+	}
+}
+
 func TestFailRunningRuns(t *testing.T) {
 	st := newTestStore(t)
 	jobID, _ := st.SaveJob(&Job{Name: "x", SourcePath: "/a", TargetPath: "/b", Threads: 3})
