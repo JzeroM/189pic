@@ -22,6 +22,19 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  // on() binds only when the element exists: one missing element must never
+  // kill the whole script again (that froze the entire UI once).
+  function on(sel, ev, fn, opts) {
+    const el = $(sel);
+    if (el && el.addEventListener) el.addEventListener(ev, fn, opts);
+    return el;
+  }
+
+  // Surface script errors instead of failing silently.
+  window.addEventListener('error', ev => {
+    try { toast('界面脚本错误：' + (ev.message || '未知错误'), true); } catch (_) {}
+  });
+
   // ---------- helpers ----------
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -108,7 +121,7 @@
     startOverviewTimers();
   }
 
-  $('#loginForm').addEventListener('submit', async e => {
+  on('#loginForm', 'submit', async e => {
     e.preventDefault();
     $('#loginError').textContent = '';
     try {
@@ -120,7 +133,7 @@
     }
   });
 
-  $('#speedTestBtn').addEventListener('click', async () => {
+  on('#speedTestBtn', 'click', async () => {
     const btn = $('#speedTestBtn');
     btn.disabled = true;
     btn.textContent = '测速中…（约 20 秒）';
@@ -139,7 +152,7 @@
     }
   });
 
-  $('#logoutBtn').addEventListener('click', async () => {
+  on('#logoutBtn', 'click', async () => {
     try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
     showLogin();
   });
@@ -269,7 +282,7 @@
     $('#recentRuns').innerHTML = runTable(runs.slice(0, 6), true);
   }
 
-  $('#recentRuns').addEventListener('click', e => {
+  on('#recentRuns', 'click', e => {
     const tr = e.target.closest('[data-run]');
     if (tr) openRun(Number(tr.dataset.run));
   });
@@ -395,7 +408,7 @@
     }).join('');
   }
 
-  $('#jobsList').addEventListener('click', async e => {
+  on('#jobsList', 'click', async e => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const id = Number(btn.dataset.id);
@@ -446,26 +459,26 @@
     showModal('jobModal');
   }
 
-  $('#addJobBtn').addEventListener('click', () => openJobModal(null));
+  on('#addJobBtn', 'click', () => openJobModal(null));
 
   function toggleJobMode() {
     const intervalMode = $('#jobMode').value === 'interval';
     $('#jobIntervalField').classList.toggle('hidden', !intervalMode);
     $('#jobCronField').classList.toggle('hidden', intervalMode);
   }
-  $('#jobMode').addEventListener('change', toggleJobMode);
+  on('#jobMode', 'change', toggleJobMode);
 
   function syncCronPreset() {
     const val = $('#jobCron').value.trim();
     const opt = $$('#cronPreset option').find(o => o.value === val);
     $('#cronPreset').value = opt ? val : '';
   }
-  $('#jobCron').addEventListener('input', syncCronPreset);
-  $('#cronPreset').addEventListener('change', e => {
+  on('#jobCron', 'input', syncCronPreset);
+  on('#cronPreset', 'change', e => {
     if (e.target.value) $('#jobCron').value = e.target.value;
   });
 
-  $('#jobForm').addEventListener('submit', async e => {
+  on('#jobForm', 'submit', async e => {
     e.preventDefault();
     const id = $('#jobId').value;
     const mode = $('#jobMode').value;
@@ -502,7 +515,7 @@
     sel.value = state.jobs.some(j => String(j.id) === cur) ? cur : '0';
   }
 
-  $('#runFilter').addEventListener('change', loadRuns);
+  on('#runFilter', 'change', loadRuns);
 
   async function loadRuns() {
     const jobId = Number($('#runFilter').value) || 0;
@@ -514,7 +527,7 @@
     }
   }
 
-  $('#runsList').addEventListener('click', e => {
+  on('#runsList', 'click', e => {
     const tr = e.target.closest('[data-run]');
     if (tr) openRun(Number(tr.dataset.run));
   });
@@ -630,7 +643,7 @@
     }
   }
 
-  $('#saveQuarkBtn').addEventListener('click', async () => {
+  on('#saveQuarkBtn', 'click', async () => {
     try {
       await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } });
       toast('夸克 Cookie 已保存');
@@ -638,7 +651,7 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  $('#testQuarkBtn').addEventListener('click', async () => {
+  on('#testQuarkBtn', 'click', async () => {
     const btn = $('#testQuarkBtn');
     btn.disabled = true;
     btn.textContent = '测试中…';
@@ -712,14 +725,14 @@
     setTimeout(() => $('#tianyiCaptcha').focus(), 250);
   }
 
-  $('#tianyiCaptcha').addEventListener('keydown', e => {
+  on('#tianyiCaptcha', 'keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();
       $('#loginTianyiBtn').click();
     }
   });
 
-  $('#loginTianyiBtn').addEventListener('click', doTianyiLogin);
+  on('#loginTianyiBtn', 'click', doTianyiLogin);
 
   let qrPolling = false;
 
@@ -779,10 +792,10 @@
     }
   }
 
-  $('#qrLoginBtn').addEventListener('click', startTianyiQR);
-  $('#qrRefreshBtn').addEventListener('click', startTianyiQR);
+  on('#qrLoginBtn', 'click', startTianyiQR);
+  on('#qrRefreshBtn', 'click', startTianyiQR);
 
-  $('#saveTianyiBtn').addEventListener('click', async () => {
+  on('#saveTianyiBtn', 'click', async () => {
     try {
       await api('/api/settings', {
         method: 'PUT',
@@ -796,7 +809,7 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  $('#saveGeneralBtn').addEventListener('click', async () => {
+  on('#saveGeneralBtn', 'click', async () => {
     try {
       await api('/api/settings', {
         method: 'PUT',
@@ -813,7 +826,7 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  $('#changePwdBtn').addEventListener('click', async () => {
+  on('#changePwdBtn', 'click', async () => {
     try {
       await api('/api/password', {
         method: 'POST',
@@ -850,8 +863,8 @@
     }
   }
 
-  $('#jobSource').addEventListener('blur', () => validateDirField('jobSource', 'quark'));
-  $('#jobTarget').addEventListener('blur', () => validateDirField('jobTarget', 'tianyi'));
+  on('#jobSource', 'blur', () => validateDirField('jobSource', 'quark'));
+  on('#jobTarget', 'blur', () => validateDirField('jobTarget', 'tianyi'));
 
   document.addEventListener('click', async e => {
     const btn = e.target.closest('[data-browse]');
@@ -907,7 +920,7 @@
     $('#browseCrumb').innerHTML = parts.join(' ');
   }
 
-  $('#browseList').addEventListener('click', e => {
+  on('#browseList', 'click', e => {
     const item = e.target.closest('[data-dir]');
     if (!item) return;
     const b = state.browse;
@@ -915,7 +928,7 @@
     loadBrowse(item.dataset.dir);
   });
 
-  $('#browseCrumb').addEventListener('click', e => {
+  on('#browseCrumb', 'click', e => {
     const btn = e.target.closest('[data-crumb]');
     if (!btn) return;
     const b = state.browse;
@@ -929,7 +942,7 @@
     loadBrowse(b.stack[idx].fid);
   });
 
-  $('#browsePick').addEventListener('click', () => {
+  on('#browsePick', 'click', () => {
     const b = state.browse;
     if (!b) return;
     const value = '/' + b.stack.map(s => s.name).join('/');

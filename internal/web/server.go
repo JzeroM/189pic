@@ -75,6 +75,12 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 func (s *Server) routes() {
 	sub, _ := fs.Sub(uiFS, "ui")
 	static := http.FileServer(http.FS(sub))
+	// Never cache the UI: a stale app.js + new index.html (or vice versa)
+	// breaks the page in ways users experience as "无法点击".
+	noStore := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, must-revalidate")
+		static.ServeHTTP(w, r)
+	})
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -117,18 +123,17 @@ func (s *Server) routes() {
 			return
 		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			w.Header().Set("Cache-Control", "no-store")
-			static.ServeHTTP(w, r)
+			noStore.ServeHTTP(w, r)
 			return
 		}
 		// Serve static files when they exist, otherwise fall back to the SPA.
 		if f, err := sub.Open(strings.TrimPrefix(r.URL.Path, "/")); err == nil {
 			f.Close()
-			static.ServeHTTP(w, r)
+			noStore.ServeHTTP(w, r)
 			return
 		}
 		r.URL.Path = "/"
-		static.ServeHTTP(w, r)
+		noStore.ServeHTTP(w, r)
 	})
 }
 

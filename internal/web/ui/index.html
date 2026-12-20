@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quark2Tianyi · CAS 同步</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=20261221">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -67,6 +67,14 @@
             <div><b id="statRuns">0</b><span>运行次数</span></div>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head between">
+          <span>网络测速</span>
+          <button id="speedTestBtn" class="btn ghost small">开始测速</button>
+        </div>
+        <div id="speedTestResult" class="muted small">测量到夸克（下载）与天翼（上传）的单连接/并发吞吐，直接定位瓶颈侧。</div>
       </div>
 
       <div class="card">
@@ -334,6 +342,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js"></script>
+<script src="/app.js?v=20261221"></script>
 </body>
 </html>
