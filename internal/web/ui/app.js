@@ -103,6 +103,7 @@
     $('#loginPage').classList.add('hidden');
     $('#app').classList.remove('hidden');
     refreshOverview();
+    loadJobs();
     startOverviewTimers();
   }
 
