@@ -49,12 +49,7 @@ func New(opts Options) *Client {
 	return &Client{
 		cookie:   strings.TrimSpace(opts.Cookie),
 		onCookie: opts.OnCookie,
-		http: &http.Client{
-			Timeout: 0,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		http:     &http.Client{Timeout: 0},
 	}
 }
 
@@ -194,9 +189,6 @@ type sortResp struct {
 			LCreatedAt int64  `json:"l_created_at"`
 		} `json:"list"`
 	} `json:"data"`
-	Metadata struct {
-		Total int `json:"_total"`
-	} `json:"metadata"`
 }
 
 // List returns all entries of a folder.
@@ -225,7 +217,7 @@ func (c *Client) List(ctx context.Context, fid string) ([]Entry, error) {
 				Modified: time.UnixMilli(f.UpdatedAt),
 			})
 		}
-		if len(resp.Data.List) == 0 || page*100 >= resp.Metadata.Total {
+		if len(resp.Data.List) < 100 {
 			break
 		}
 	}
