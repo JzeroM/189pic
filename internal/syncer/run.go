@@ -314,7 +314,30 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 	ar.setProgress(1)
 
-	tmpPath, md5Hex, sliceMD5, sliceB64s, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize)
+	// Progress: 1%..60% is download, 62%..95% upload, rest is CAS + cleanup.
+	itemIDPtr := &itemID
+	lastDb := time.Now()
+	lastLog := time.Now()
+	onProgress := func(read, total int64, speed float64) {
+		if total > 0 {
+			ar.setProgress(1 + int(read*59/total))
+		}
+		ar.setCurrentDetail(fmt.Sprintf("%s（已下载 %s / %s · %s）", f.entry.Name,
+			humanBytes(read), humanBytes(total), humanSpeed(speed)))
+		if *itemIDPtr > 0 && time.Since(lastDb) > 3*time.Second {
+			lastDb = time.Now()
+			pct := 0
+			if total > 0 {
+				pct = int(read * 100 / total)
+			}
+			_ = e.st.UpdateRunItem(*itemIDPtr, "running", pct, "", false)
+		}
+		if time.Since(lastLog) > 15*time.Second {
+			lastLog = time.Now()
+			e.logs.Info(ar.RunID, "下载进度：%s / %s · %s", humanBytes(read), humanBytes(total), humanSpeed(speed))
+		}
+	}
+	tmpPath, md5Hex, sliceMD5, sliceB64s, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {
@@ -346,6 +369,8 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			if f.entry.Size > 0 {
 				ar.setProgress(62 + int(done*33/f.entry.Size))
 			}
+			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s）", f.entry.Name,
+				humanBytes(done), humanBytes(f.entry.Size)))
 		},
 	})
 	src.Close()
@@ -429,7 +454,7 @@ func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, so
 	})
 }
 
-func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64) (string, string, string, []string, error) {
+func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, onProgress func(read, total int64, speed float64)) (string, string, string, []string, error) {
 	tmpDir := e.tempDir()
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return "", "", "", nil, err
@@ -440,7 +465,7 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 			return "", "", "", nil, ctx.Err()
 		}
 		if attempt > 1 {
-			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s", attempt, f.entry.Name)
+			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s（上次失败: %s）", attempt, f.entry.Name, shortErr(lastErr))
 			select {
 			case <-ctx.Done():
 				return "", "", "", nil, ctx.Err()
@@ -448,12 +473,12 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 			}
 		}
 		tmpPath := filepath.Join(tmpDir, fmt.Sprintf("q2t-%d-%d.part", ar.RunID, time.Now().UnixNano()))
-		md5Hex, sliceMD5, b64s, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath)
+		md5Hex, sliceMD5, b64s, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath, onProgress)
 		if err == nil {
 			return tmpPath, md5Hex, sliceMD5, b64s, nil
 		}
 		os.Remove(tmpPath)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && ctx.Err() != context.Canceled {
 			return "", "", "", nil, ctx.Err()
 		}
 		lastErr = err
@@ -461,12 +486,21 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	return "", "", "", nil, lastErr
 }
 
-func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string) (string, string, []string, error) {
-	link, headers, err := q.DownloadLink(ctx, f.entry.FID)
+func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+	// Bound the metadata calls: a wedged API request must not hang the run.
+	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
+	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
+	linkCancel()
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, fmt.Errorf("获取下载地址失败: %w", err)
 	}
-	body, _, err := q.OpenDownload(ctx, quark.DownloadInfo{URL: link, Header: headers}, 0)
+
+	dlCtx, guard := newStallGuard(ctx, stallTimeout(), func(reason string) {
+		e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
+	})
+	defer guard.close()
+
+	body, _, err := q.OpenDownload(dlCtx, quark.DownloadInfo{URL: link, Header: headers}, 0)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -479,72 +513,24 @@ func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Clien
 	defer out.Close()
 
 	hasher := cas.NewHasher(sliceSize)
-	counter := &progressReader{
-		r:      body,
-		total:  f.entry.Size,
-		last:   time.Now(),
-		update: func(p int) { ar.setProgress(p * 60 / 100) },
-	}
+	counter := newSpeedReader(body, f.entry.Size, guard, onProgress)
 	buf := make([]byte, 1024*1024)
 	written, err := io.CopyBuffer(io.MultiWriter(out, hasher), counter, buf)
+	if serr := guard.stalledErr(); serr != nil {
+		return "", "", nil, serr
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", nil, ctx.Err()
+		}
 		return "", "", nil, err
 	}
 	if f.entry.Size > 0 && written != f.entry.Size {
 		return "", "", nil, fmt.Errorf("下载大小不一致: 期望 %d，实际 %d", f.entry.Size, written)
 	}
+	if onProgress != nil {
+		onProgress(written, f.entry.Size, 0)
+	}
 	md5Hex, sliceMD5, _ := hasher.Sum()
 	return md5Hex, sliceMD5, hasher.SliceB64s(), nil
-}
-
-func (e *Engine) tempDir() string {
-	cfg := e.st.Config()
-	if strings.TrimSpace(cfg.TempDir) != "" {
-		return cfg.TempDir
-	}
-	return filepath.Join("data", "tmp")
-}
-
-type progressReader struct {
-	r      io.Reader
-	read   int64
-	total  int64
-	last   time.Time
-	update func(int)
-}
-
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.r.Read(b)
-	p.read += int64(n)
-	if p.update != nil && time.Since(p.last) > 500*time.Millisecond {
-		p.last = time.Now()
-		if p.total > 0 {
-			p.update(int(p.read * 100 / p.total))
-		}
-	}
-	return n, err
-}
-
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.2f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
-func shortErr(err error) string {
-	if err == nil {
-		return ""
-	}
-	s := err.Error()
-	if len(s) > 300 {
-		s = s[:300] + "..."
-	}
-	return s
 }

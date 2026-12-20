@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	mrand "math/rand"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -141,6 +142,16 @@ func New(opts Options) *Client {
 		http: &http.Client{
 			Jar:     jar,
 			Timeout: 0, // large uploads/downloads need no global timeout
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				ForceAttemptHTTP2:     true,
+				MaxIdleConns:          64,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 120 * time.Second, // large part PUTs may take a while to ack
+				ExpectContinueTimeout: 2 * time.Second,
+			},
 		},
 	}
 	if opts.Token != nil && opts.Token.SessionKey != "" {

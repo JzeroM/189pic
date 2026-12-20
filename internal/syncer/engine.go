@@ -319,6 +319,13 @@ func (a *ActiveRun) setCurrent(name string) {
 	a.mu.Unlock()
 }
 
+// setCurrentDetail updates the descriptive line without resetting progress.
+func (a *ActiveRun) setCurrentDetail(detail string) {
+	a.mu.Lock()
+	a.current = detail
+	a.mu.Unlock()
+}
+
 func (a *ActiveRun) setProgress(p int) {
 	if p < 0 {
 		p = 0
