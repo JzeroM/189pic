@@ -41,18 +41,27 @@ type Info struct {
 	Size     int64  `json:"size"`
 	MD5      string `json:"md5"`
 	SliceMD5 string `json:"sliceMd5"`
-	// SliceSize is an extension over the legacy five-field payload.
-	SliceSize int64 `json:"slice_size,omitempty"`
+	// SliceSize and SliceMD5s are extensions over the legacy five-field
+	// payload, keyed exactly like upstream OpenList's x-cas extension
+	// ("slice_size" / "slice_md5s") so its DecodeCAS reads them.
+	SliceSize int64    `json:"slice_size,omitempty"`
+	SliceMD5s []string `json:"slice_md5s,omitempty"`
 }
 
 // Payload is the JSON structure stored inside a .cas file.
+//
+// Layout follows upstream OpenList: the five legacy fields are always
+// present (so any reference client can parse the file), and slice_size /
+// slice_md5s / cloud are optional extensions.
 type Payload struct {
-	Name       string `json:"name"`
-	Size       int64  `json:"size"`
-	MD5        string `json:"md5"`
-	SliceMD5   string `json:"sliceMd5"`
-	SliceSize  int64  `json:"slice_size,omitempty"`
-	CreateTime string `json:"create_time"`
+	Name       string   `json:"name"`
+	Size       int64    `json:"size"`
+	MD5        string   `json:"md5"`
+	SliceMD5   string   `json:"sliceMd5"`
+	SliceMD5s  []string `json:"slice_md5s,omitempty"`
+	SliceSize  int64    `json:"slice_size,omitempty"`
+	Cloud      string   `json:"cloud,omitempty"`
+	CreateTime string   `json:"create_time"`
 }
 
 // FileName returns the .cas file name for a source file name.
@@ -60,6 +69,10 @@ func FileName(sourceName string) string { return sourceName + ".cas" }
 
 // IsName reports whether name looks like a .cas metadata file.
 func IsName(name string) bool { return strings.HasSuffix(strings.ToLower(name), ".cas") }
+
+// Cloud189 identifies the 天翼云(189) slice rule, matching upstream
+// OpenList's "cloud" value.
+const Cloud189 = "189"
 
 // Encode serialises info as the base64 payload written to disk.
 func Encode(info *Info) ([]byte, error) {
@@ -75,7 +88,9 @@ func Encode(info *Info) ([]byte, error) {
 		Size:       info.Size,
 		MD5:        info.MD5,
 		SliceMD5:   sliceMD5,
+		SliceMD5s:  info.SliceMD5s,
 		SliceSize:  info.SliceSize,
+		Cloud:      Cloud189,
 		CreateTime: strconv.FormatInt(time.Now().Unix(), 10),
 	})
 	if err != nil {
@@ -109,6 +124,7 @@ func Decode(data []byte) (*Info, error) {
 		MD5:       p.MD5,
 		SliceMD5:  p.SliceMD5,
 		SliceSize: p.SliceSize,
+		SliceMD5s: p.SliceMD5s,
 	}, nil
 }
 
@@ -219,9 +235,53 @@ func (w *Hasher) Sum() (fileMD5, sliceMD5 string, size int64) {
 	return fileMD5, sliceMD5, w.written
 }
 
+// Hashes bundles every digest a CAS needs.
+type Hashes struct {
+	MD5       string   // whole-file MD5 (lower case)
+	SliceMD5  string   // 189 slice digest (lower case)
+	SliceMD5s []string // per-slice MD5s, upper case (upstream "slice_md5s")
+	SliceB64s []string // base64(raw md5) per slice, for the 189 partInfo
+}
+
+// Hashes returns all digests computed so far.
+func (w *Hasher) Hashes() *Hashes {
+	md5Hex, sliceMD5, _ := w.Sum()
+	return &Hashes{
+		MD5:       md5Hex,
+		SliceMD5:  sliceMD5,
+		SliceMD5s: w.SliceMD5s(),
+		SliceB64s: w.SliceB64s(),
+	}
+}
+
+// finalize flushes a pending tail slice (multi-slice files only).
+func (w *Hasher) finalize() {
+	if w.written > w.sliceSize && w.currentSliceSize > 0 {
+		w.finishSlice()
+	}
+}
+
+// SliceMD5s returns the upper-case MD5 of every slice in order, the
+// "slice_md5s" list of the upstream CAS payload. A file that fits in one
+// slice has a single entry: its whole-file digest (the slice digest rule).
+func (w *Hasher) SliceMD5s() []string {
+	w.finalize()
+	if len(w.sliceMD5s) == 0 && w.written > 0 {
+		return []string{strings.ToUpper(hex.EncodeToString(w.fileHash.Sum(nil)))}
+	}
+	out := make([]string, len(w.sliceMD5s))
+	copy(out, w.sliceMD5s)
+	return out
+}
+
 // SliceB64s returns the base64(raw md5) of every slice in order, as required
-// by the 189 partInfo parameter. Only complete slices are included.
+// by the 189 partInfo parameter. Single-slice files return their whole-file
+// digest (there is exactly one part, and its digest is the file digest).
 func (w *Hasher) SliceB64s() []string {
+	w.finalize()
+	if len(w.sliceB64s) == 0 && w.written > 0 {
+		return []string{base64.StdEncoding.EncodeToString(w.fileHash.Sum(nil))}
+	}
 	out := make([]string, len(w.sliceB64s))
 	copy(out, w.sliceB64s)
 	return out

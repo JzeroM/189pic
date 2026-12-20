@@ -36,6 +36,8 @@ type ActiveRun struct {
 	done       bool
 	phase      string
 	eta        int64
+	speed      int64
+	rapid      bool
 	resumeOnly bool
 }
 
@@ -54,7 +56,9 @@ type Snapshot struct {
 	Current  string `json:"current"`
 	Progress int    `json:"progress"`
 	Phase    string `json:"phase"`
-	ETA      int64  `json:"eta"` // seconds, -1 when unknown
+	ETA      int64  `json:"eta"`   // seconds, -1 when unknown
+	Speed    int64  `json:"speed"` // combined bytes/sec, -1 when idle
+	Rapid    bool   `json:"rapid"` // current file hit 秒传
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -491,7 +495,27 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		Progress: a.progress,
 		Phase:    a.phase,
 		ETA:      a.eta,
+		Speed:    a.speed,
+		Rapid:    a.rapid,
 	}
+}
+
+// setSpeed stores the current combined transfer speed in bytes/sec (-1 idle).
+func (a *ActiveRun) setSpeed(bps float64) {
+	a.mu.Lock()
+	if bps < 0 {
+		a.speed = -1
+	} else {
+		a.speed = int64(bps)
+	}
+	a.mu.Unlock()
+}
+
+// setRapid marks whether the current file hit 秒传.
+func (a *ActiveRun) setRapid(v bool) {
+	a.mu.Lock()
+	a.rapid = v
+	a.mu.Unlock()
 }
 
 // setPhase labels the current stage (download / hash / upload / cas).

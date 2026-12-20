@@ -57,6 +57,8 @@
 - **失败可控**：单文件失败不影响其他文件，源文件只在整条链路成功后删除；
 - **多线程分段下载**：大文件自动用 4 路并发 Range 下载（夸克 CDN 按连接限速，单连接会很慢），并发数与分段大小可在**网页设置**中调节，也支持环境变量强制覆盖；
 - **断点续传**：下载中断（停滞/网络故障/进程重启）后保留已下载分段，重试或下次运行只补缺失部分；CAS 仍从完整性校验后的文件计算，内容与一次下载完全一致；
+- **⚡ 秒传标记**：命中天翼秒传（云端已有相同内容）时明确显示「⚡ 秒传」徽标，与"速度为 0"区分开；日志记录与「已生成 CAS」成对出现——秒传只免传输，不免 CAS 生成；
+- **速度区**：进度条旁常驻显示 `⬇ 下载 x/s` / `⬆ 上传 x/s`（所有并发连接合计），运行日志每 15 秒输出下载/上传进度行；
 - **单二进制 + Docker**：SQLite 持久化，无需外部数据库。
 
 ---
@@ -87,7 +89,7 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
 
 同时，生成的 `.cas` 在标准五字段之外增加了 **`slice_size`** 字段，恢复时不需要再根据文件大小反推分片大小。测试覆盖了 9.759 GiB、9.8 GiB、200 GiB 等边界（见 `internal/cas/cas_test.go`）。仍可通过环境变量 `Q2T_SLICE_SIZE`（字节）临时覆盖分片大小，便于排查。
 
-`.cas` 内容示例（解码后）：
+`.cas` 内容示例（解码后，字段 key 与上游 OpenList 的 x-cas 扩展逐字一致）：
 
 ```json
 {
@@ -95,16 +97,41 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
   "size": 10478655095,
   "md5": "....",
   "sliceMd5": "....",
+  "slice_md5s": ["....", "...."],
   "slice_size": 52428800,
+  "cloud": "189",
   "create_time": "1766220000"
 }
 ```
 
+五字段（`name/size/md5/sliceMd5/create_time`）为兼容基底，任何旧解析器都能读；`slice_md5s`（逐片 MD5 列表）、`slice_size`、`cloud` 为扩展字段，上游 OpenList 新版的 `DecodeCAS` 会完整读取。
+
 文件本体是上述 JSON 的 base64（无换行）。标准五字段的旧 CAS 仍可被解析。
 
 > 注意：`.cas` 只保存秒传特征，不保存文件数据。云端数据被清理或风控后可能无法恢复；请勿把 `.cas` 当作唯一备份。
->
-> 另外，超过 9.7559 GiB 的文件使用 50 MiB 分片；未适配 `slice_size` 的旧版 OpenList-CAS 恢复时仍会按 20 MiB 反推，导致秒传不命中。需要恢复这类大文件时，请使用支持 `slice_size` 的实现或在 OpenList-CAS 侧同步该修复。
+
+### 用 OpenList-CAS / 上游 OpenList 恢复的兼容性
+
+上游（含 OpenList-CAS 魔改版）恢复时**不读** `slice_size`，按文件大小反推分片（`CASSliceSize`），且其 9.76~19.5 GiB 档用 20 MiB——服务端不接受（就是本项目修掉的 `InvalidPartSize`）。对照矩阵：
+
+| 文件大小 | 本项目生成 | 上游公式 | 用上游/魔改版恢复 |
+| --- | --- | --- | --- |
+| ≤ 9.76 GiB | 10 MiB | 10 MiB | ✅ 兼容 |
+| 9.76 ~ 19.5 GiB | 50 MiB | 20 MiB | ❌ 主路径失配（其旧式整文件 MD5 兜底可能救回） |
+| > 19.5 GiB | 50 MiB 起 | 50 MiB 起 | ✅ 兼容 |
+
+**一行补丁**（打在上游/OpenList-CAS 的 `drivers/189pc/seed_rapid.go`，让恢复优先使用载荷里的 `slice_size`，打上后三档全兼容）：
+
+```go
+// RapidUploadByHashes 内，把
+obj, err := d.rapidUploadByCAS(..., torrent.CASSliceSize(req.Size), overwrite)
+// 改为
+sliceSize := req.SliceSize
+if sliceSize <= 0 { sliceSize = torrent.CASSliceSize(req.Size) }
+obj, err := d.rapidUploadByCAS(..., sliceSize, overwrite)
+```
+
+（`rapidUploadByCAS` 本身就"优先使用传入的分片大小"，请求结构 `SeedRapidUploadRequest.SliceSize` 也已携带该值，只需别无视它。）
 
 ---
 

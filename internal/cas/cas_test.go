@@ -3,6 +3,7 @@ package cas
 import (
 	"bytes"
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -125,6 +126,46 @@ func TestHasherSingleSliceUsesFileDigest(t *testing.T) {
 	}
 }
 
+// TestHasherSingleSliceDigests is the regression test for the failed CAS
+// upload ("分片摘要数量不匹配: 0 != 1"): single-slice files must still
+// produce exactly one slice digest / partInfo entry.
+func TestHasherSingleSliceDigests(t *testing.T) {
+	data := []byte("the quick brown fox .cas payload")
+	h := NewHasher(DefaultSliceSize)
+	if _, err := h.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	hashes := h.Hashes()
+
+	if len(hashes.SliceB64s) != 1 {
+		t.Fatalf("SliceB64s = %d entries, want 1", len(hashes.SliceB64s))
+	}
+	wantRaw := md5.Sum(data)
+	if hashes.SliceB64s[0] != base64.StdEncoding.EncodeToString(wantRaw[:]) {
+		t.Fatalf("SliceB64s[0] = %q, want base64 of the file digest", hashes.SliceB64s[0])
+	}
+	if len(hashes.SliceMD5s) != 1 || hashes.SliceMD5s[0] != strings.ToUpper(hashes.MD5) {
+		t.Fatalf("SliceMD5s = %v, want [%s]", hashes.SliceMD5s, strings.ToUpper(hashes.MD5))
+	}
+	if hashes.SliceMD5 != hashes.MD5 {
+		t.Fatalf("single-slice digest rule broken: %s != %s", hashes.SliceMD5, hashes.MD5)
+	}
+
+	// Multi-slice keeps one entry per complete slice (existing behaviour).
+	big := make([]byte, 3*1024*1024+7)
+	for i := range big {
+		big[i] = byte(i)
+	}
+	h2 := NewHasher(1024 * 1024)
+	if _, err := h2.Write(big); err != nil {
+		t.Fatal(err)
+	}
+	hh := h2.Hashes()
+	if len(hh.SliceB64s) != 4 || len(hh.SliceMD5s) != 4 {
+		t.Fatalf("multi-slice entries = %d/%d, want 4/4", len(hh.SliceB64s), len(hh.SliceMD5s))
+	}
+}
+
 func TestEncodeDecodeRoundTrip(t *testing.T) {
 	info := &Info{
 		Name:      "电影.mkv",
@@ -141,7 +182,9 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *decoded != *info {
+	if decoded.Name != info.Name || decoded.Size != info.Size ||
+		decoded.MD5 != info.MD5 || decoded.SliceMD5 != info.SliceMD5 ||
+		decoded.SliceSize != info.SliceSize {
 		t.Fatalf("decoded = %+v, want %+v", decoded, info)
 	}
 	if !IsName("a.MKV.CAS") || IsName("a.mkv") {

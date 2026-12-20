@@ -238,7 +238,7 @@ func TestDownloadRangedParallel(t *testing.T) {
 		t.Fatalf("downloaded bytes differ: len=%d want=%d", len(got), len(payload))
 	}
 
-	md5Hex, sliceMD5, b64s, err := hashFile(tmp, cas.DefaultSliceSize, nil)
+	hashes, err := hashFile(tmp, cas.DefaultSliceSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +247,8 @@ func TestDownloadRangedParallel(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMD5, wantSlice, _ := h.Sum()
-	if md5Hex != wantMD5 || sliceMD5 != wantSlice || len(b64s) != len(h.SliceB64s()) {
-		t.Fatalf("hash mismatch: %s/%s vs %s/%s", md5Hex, sliceMD5, wantMD5, wantSlice)
+	if hashes.MD5 != wantMD5 || hashes.SliceMD5 != wantSlice || len(hashes.SliceB64s) != len(h.SliceB64s()) {
+		t.Fatalf("hash mismatch: %s/%s vs %s/%s", hashes.MD5, hashes.SliceMD5, wantMD5, wantSlice)
 	}
 }
 
@@ -300,7 +300,7 @@ func TestHashFileMatchesHasher(t *testing.T) {
 		t.Fatal(err)
 	}
 	var last int64
-	md5Hex, sliceMD5, b64s, err := hashFile(tmp, 1024*1024, func(read, total int64) {
+	hashes, err := hashFile(tmp, 1024*1024, func(read, total int64) {
 		last = read
 	})
 	if err != nil {
@@ -314,7 +314,7 @@ func TestHashFileMatchesHasher(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMD5, wantSlice, _ := h.Sum()
-	if md5Hex != wantMD5 || sliceMD5 != wantSlice || len(b64s) != len(h.SliceB64s()) {
+	if hashes.MD5 != wantMD5 || hashes.SliceMD5 != wantSlice || len(hashes.SliceB64s) != len(h.SliceB64s()) {
 		t.Fatalf("hash mismatch")
 	}
 }
@@ -472,7 +472,7 @@ func TestDownloadRangedResume(t *testing.T) {
 	}
 	// Content correctness implies the hashes of a resumed download are the
 	// same as a single-pass download.
-	md5Hex, sliceMD5, _, err := hashFile(tmp, cas.DefaultSliceSize, nil)
+	hashes, err := hashFile(tmp, cas.DefaultSliceSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestDownloadRangedResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMD5, wantSlice, _ := h.Sum()
-	if md5Hex != wantMD5 || sliceMD5 != wantSlice {
+	if hashes.MD5 != wantMD5 || hashes.SliceMD5 != wantSlice {
 		t.Fatal("resumed download hashes differ")
 	}
 }

@@ -285,15 +285,15 @@ func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, c
 }
 
 // hashFile computes the file MD5 and 189 slice MD5 over an existing file.
-func hashFile(path string, sliceSize int64, onProgress func(read, total int64)) (string, string, []string, error) {
+func hashFile(path string, sliceSize int64, onProgress func(read, total int64)) (*cas.Hashes, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	h := cas.NewHasher(sliceSize)
 	buf := make([]byte, 1024*1024)
@@ -302,7 +302,7 @@ func hashFile(path string, sliceSize int64, onProgress func(read, total int64)) 
 		n, err := f.Read(buf)
 		if n > 0 {
 			if _, werr := h.Write(buf[:n]); werr != nil {
-				return "", "", nil, werr
+				return nil, werr
 			}
 			read += int64(n)
 			if onProgress != nil {
@@ -313,11 +313,10 @@ func hashFile(path string, sliceSize int64, onProgress func(read, total int64)) 
 			break
 		}
 		if err != nil {
-			return "", "", nil, err
+			return nil, err
 		}
 	}
-	md5Hex, sliceMD5, _ := h.Sum()
-	return md5Hex, sliceMD5, h.SliceB64s(), nil
+	return h.Hashes(), nil
 }
 
 // stallGuard aborts a transfer when no bytes moved for stallTimeout().

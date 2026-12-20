@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"github.com/JzeroM/189pic/internal/cas"
 )
 
 // fakeUploadServer simulates the 189 multipart upload endpoints.
@@ -129,6 +131,44 @@ func TestUploadProgressBytes(t *testing.T) {
 	}
 	if last := progress[len(progress)-1]; last != int64(len(payload)) {
 		t.Fatalf("final progress = %d, want %d", last, len(payload))
+	}
+}
+
+// TestUploadSingleSliceSmallFile: the .cas file itself is tiny (one slice);
+// its upload must succeed with the digest list produced by cas.Hasher —
+// this is the regression test for "生成 CAS 失败: 分片摘要数量不匹配: 0 != 1".
+func TestUploadSingleSliceSmallFile(t *testing.T) {
+	c, fake, _ := newUploadFixture(t)
+	payload := []byte("base64(JSON cas payload) very small")
+	h := cas.NewHasher(cas.DefaultSliceSize)
+	if _, err := h.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	hashes := h.Hashes()
+
+	entry, err := c.Upload(context.Background(), UploadOptions{
+		ParentID:  "-11",
+		Name:      "x.mkv.cas",
+		Size:      int64(len(payload)),
+		SliceSize: cas.DefaultSliceSize,
+		MD5:       hashes.MD5,
+		SliceMD5:  hashes.SliceMD5,
+		SliceB64s: hashes.SliceB64s,
+		Source:    bytes.NewReader(payload),
+		Threads:   1,
+		Overwrite: true,
+	})
+	if err != nil {
+		t.Fatalf("small-file upload failed: %v", err)
+	}
+	if entry == nil {
+		t.Fatal("no entry")
+	}
+	fake.mu.Lock()
+	puts, sent := fake.puts, fake.putBytes
+	fake.mu.Unlock()
+	if puts != 1 || sent != int64(len(payload)) {
+		t.Fatalf("puts=%d bytes=%d", puts, sent)
 	}
 }
 

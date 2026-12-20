@@ -215,7 +215,10 @@
           <span class="pct">${a.progress || 0}%</span>
         </div>
         <div class="meta">${phaseLabel(a.phase)} ${esc(a.current || '准备中…')}</div>
-        <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
+        <div class="live-row">
+          <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
+          ${speedBadge(a)}
+        </div>
         <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}${etaText(a.eta)}</div>
       </div>`).join('');
   }
@@ -283,6 +286,19 @@
     return j.cron || '不定时';
   }
 
+  function fmtSpeed(bps) {
+    return fmtBytes(bps) + '/s';
+  }
+
+  // Constant speed strip next to the progress bar.
+  function speedBadge(a) {
+    if (!a) return '';
+    if (a.rapid) return '<span class="speed-badge rapid">⚡ 秒传</span>';
+    if (a.speed > 0 && a.phase === 'download') return `<span class="speed-badge">⬇ ${fmtSpeed(a.speed)}</span>`;
+    if (a.speed > 0 && a.phase === 'upload') return `<span class="speed-badge">⬆ ${fmtSpeed(a.speed)}</span>`;
+    return '';
+  }
+
   function phaseLabel(phase) {
     return {
       download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中', cas: '📝 生成 CAS',
@@ -331,7 +347,10 @@
             ${j.resumable && j.resumable.files > 0
               ? `<span class="resume-hint">已传 ${fmtBytes(j.resumable.bytes)} · ${j.resumable.files} 个文件可续传</span>` : ''}
           </div>
-          ${j.running && j.live ? `<div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
+          ${j.running && j.live ? `<div class="live-row">
+              <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
+              ${speedBadge(j.live)}
+            </div>
             <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>` : ''}
         </div>
         <div class="job-actions">
@@ -509,7 +528,10 @@
         <div><b>${run.failed}</b><span>失败</span></div>
         <div><b>${fmtBytes(run.bytes)}</b><span>流量</span></div>
         ${live ? `<div style="flex:1;min-width:180px"><b>${live.progress}%</b><span>${esc(live.current || '')}</span>
-          <div class="progress"><i style="width:${live.progress}%"></i></div></div>` : ''}
+          <div class="live-row">
+            <div class="progress"><i style="width:${live.progress}%"></i></div>
+            ${speedBadge(live)}
+          </div></div>` : ''}
         ${run.error ? `<div style="flex-basis:100%"><b class="error-text">${esc(run.error)}</b></div>` : ''}`;
 
       const items = (await api(`/api/runs/${id}/items`)) || [];
@@ -536,7 +558,7 @@
       <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>说明</th></tr></thead>
       <tbody>${items.map(it => `<tr>
         <td class="mono">${esc(it.name)}<div class="muted small">${esc(it.sourcePath)}</div></td>
-        <td>${badge(it.status)}</td>
+        <td>${badge(it.status)}${it.rapid ? ' <span class="speed-badge rapid">⚡ 秒传</span>' : ''}</td>
         <td class="num">${fmtBytes(it.size)}</td>
         <td class="num">${it.progress || 0}%</td>
         <td class="muted small">${esc(it.error || '')}</td>

@@ -161,6 +161,15 @@ func New(opts Options) *Client {
 	return c
 }
 
+// SetTestBase overrides the API base URLs so tests can point the client at a
+// local fake server. Not used outside tests.
+func (c *Client) SetTestBase(web, auth, api, upload string) {
+	c.webBase = web
+	c.authBase = auth
+	c.apiBase = api
+	c.uploadBase = upload
+}
+
 // LoggedIn reports whether a token is present.
 func (c *Client) LoggedIn() bool {
 	c.mu.Lock()

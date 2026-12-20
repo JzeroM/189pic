@@ -90,6 +90,30 @@ func TestActiveRunSnapshot(t *testing.T) {
 	if ar.Snapshot().Progress != 100 {
 		t.Fatalf("progress not clamped")
 	}
+
+	ar.setSpeed(8 * 1024 * 1024)
+	ar.setRapid(true)
+	snap = ar.Snapshot()
+	if snap.Speed != 8*1024*1024 || !snap.Rapid {
+		t.Fatalf("speed/rapid = %d/%v", snap.Speed, snap.Rapid)
+	}
+	ar.setSpeed(-1)
+	ar.setRapid(false)
+	snap = ar.Snapshot()
+	if snap.Speed != -1 || snap.Rapid {
+		t.Fatalf("reset speed/rapid = %d/%v", snap.Speed, snap.Rapid)
+	}
+}
+
+func TestUploadLogIntervalEnv(t *testing.T) {
+	t.Setenv("Q2T_UPLOAD_LOG_INTERVAL", "3")
+	if got := uploadLogInterval(); got != 3*time.Second {
+		t.Fatalf("interval = %s", got)
+	}
+	t.Setenv("Q2T_UPLOAD_LOG_INTERVAL", "")
+	if got := uploadLogInterval(); got != 15*time.Second {
+		t.Fatalf("default = %s", got)
+	}
 }
 
 func TestTriggerText(t *testing.T) {

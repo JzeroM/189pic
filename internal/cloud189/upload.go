@@ -40,9 +40,15 @@ type uploadURLEntry struct {
 	headers    map[string]string
 }
 
-// Upload creates a file through the 189 multipart upload API, using rapid
-// upload (秒传) when the server already has the file data.
+// Upload creates a file through the 189 multipart upload API.
 func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error) {
+	entry, _, err := c.UploadEx(ctx, opts)
+	return entry, err
+}
+
+// UploadEx is Upload plus the rapid flag: rapid is true when the upload hit
+// 秒传 (the cloud already had the identical content and no data moved).
+func (c *Client) UploadEx(ctx context.Context, opts UploadOptions) (*Entry, bool, error) {
 	if opts.Threads < 1 {
 		opts.Threads = 3
 	}
@@ -59,10 +65,10 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 	}
 	var init initUploadResp
 	if _, err := c.request(ctx, http.MethodGet, fileURL+"/initMultiUpload", params, nil, &init); err != nil {
-		return nil, fmt.Errorf("初始化上传失败: %w", err)
+		return nil, false, fmt.Errorf("初始化上传失败: %w", err)
 	}
 	if init.Data.UploadFileID == "" {
-		return nil, fmt.Errorf("初始化上传失败: 未返回 uploadFileId")
+		return nil, false, fmt.Errorf("初始化上传失败: 未返回 uploadFileId")
 	}
 
 	partCount := 0
@@ -77,7 +83,7 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 	if !rapid {
 		if partCount > 0 {
 			if err := c.uploadWithProgress(ctx, fileURL, init.Data.UploadFileID, opts, partCount); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
@@ -97,17 +103,18 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 	entry, err := c.commit(ctx, fileURL, commitParams)
 	if err != nil && rapid {
 		// Rapid upload matched but commit failed: upload the real data and retry.
+		rapid = false
 		if partCount > 0 {
 			if uerr := c.uploadWithProgress(ctx, fileURL, init.Data.UploadFileID, opts, partCount); uerr != nil {
-				return nil, uerr
+				return nil, false, uerr
 			}
-			return c.commit(ctx, fileURL, commitParams)
+			entry, err = c.commit(ctx, fileURL, commitParams)
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("提交上传失败: %w", err)
+		return nil, false, fmt.Errorf("提交上传失败: %w", err)
 	}
-	return entry, nil
+	return entry, rapid, nil
 }
 
 func (c *Client) commit(ctx context.Context, fileURL string, params Params) (*Entry, error) {

@@ -84,6 +84,7 @@ type RunItem struct {
 	Size       int64      `json:"size"`
 	Status     string     `json:"status"`
 	Progress   int        `json:"progress"`
+	Rapid      bool       `json:"rapid"`
 	Error      string     `json:"error,omitempty"`
 	StartedAt  time.Time  `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
@@ -178,6 +179,7 @@ CREATE TABLE IF NOT EXISTS run_items (
   size INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   progress INTEGER NOT NULL DEFAULT 0,
+  rapid INTEGER NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '',
   started_at INTEGER NOT NULL,
   finished_at INTEGER
@@ -189,6 +191,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'cron'`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -437,12 +440,21 @@ func (s *Store) AddRunItem(runID int64, name, src, dst string, size int64) (int6
 
 // UpdateRunItem updates status/progress/error of an item.
 func (s *Store) UpdateRunItem(id int64, status string, progress int, errMsg string, finished bool) error {
+	return s.UpdateRunItemEx(id, status, progress, errMsg, finished, false)
+}
+
+// UpdateRunItemEx also records whether the file hit 秒传.
+func (s *Store) UpdateRunItemEx(id int64, status string, progress int, errMsg string, finished, rapid bool) error {
 	var finishedAt any
 	if finished {
 		finishedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(`UPDATE run_items SET status=?, progress=?, error=?, finished_at=? WHERE id=?`,
-		status, progress, errMsg, finishedAt, id)
+	rapidInt := 0
+	if rapid {
+		rapidInt = 1
+	}
+	_, err := s.db.Exec(`UPDATE run_items SET status=?, progress=?, error=?, rapid=?, finished_at=? WHERE id=?`,
+		status, progress, errMsg, rapidInt, finishedAt, id)
 	return err
 }
 
@@ -510,7 +522,7 @@ func (s *Store) Run(id int64) (*Run, error) {
 // RunItems returns the items of a run.
 func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 	rows, err := s.db.Query(`SELECT id, run_id, name, source_path, target_path, size, status, progress,
-		error, started_at, finished_at FROM run_items WHERE run_id=? ORDER BY id`, runID)
+		rapid, error, started_at, finished_at FROM run_items WHERE run_id=? ORDER BY id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -520,10 +532,12 @@ func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 		var it RunItem
 		var started int64
 		var finished sql.NullInt64
+		var rapid int
 		if err := rows.Scan(&it.ID, &it.RunID, &it.Name, &it.SourcePath, &it.TargetPath, &it.Size,
-			&it.Status, &it.Progress, &it.Error, &started, &finished); err != nil {
+			&it.Status, &it.Progress, &rapid, &it.Error, &started, &finished); err != nil {
 			return nil, err
 		}
+		it.Rapid = rapid == 1
 		it.StartedAt = time.Unix(started, 0)
 		if finished.Valid {
 			t := time.Unix(finished.Int64, 0)

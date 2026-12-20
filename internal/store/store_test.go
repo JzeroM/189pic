@@ -145,7 +145,7 @@ func TestRunsAndItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateRunItem(itemID, "success", 100, "", true); err != nil {
+	if err := st.UpdateRunItemEx(itemID, "success", 100, "", true, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.UpdateRun(runID, 1, 1, 0, 0, 1024); err != nil {
@@ -167,6 +167,9 @@ func TestRunsAndItems(t *testing.T) {
 	}
 	if items[0].Status != "success" || items[0].Progress != 100 || items[0].FinishedAt == nil {
 		t.Fatalf("item mismatch: %+v", items[0])
+	}
+	if !items[0].Rapid {
+		t.Fatalf("rapid flag not persisted: %+v", items[0])
 	}
 	runs, err := st.Runs(jobID, 10)
 	if err != nil || len(runs) != 1 {

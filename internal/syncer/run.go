@@ -355,7 +355,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			e.logs.Info(ar.RunID, "下载进度：%s / %s · %s", humanBytes(read), humanBytes(total), humanSpeed(speed))
 		}
 	}
-	tmpPath, md5Hex, sliceMD5, sliceB64s, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize, onProgress)
+	tmpPath, hashes, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {
@@ -379,14 +379,15 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if err != nil {
 		return fail("打开临时文件失败: " + shortErr(err))
 	}
-	uploaded, err := st.c.Upload(ctx, cloud189.UploadOptions{
+	var upLog time.Time
+	uploaded, rapid, err := st.c.UploadEx(ctx, cloud189.UploadOptions{
 		ParentID:  dirID,
 		Name:      f.entry.Name,
 		Size:      f.entry.Size,
 		SliceSize: sliceSize,
-		MD5:       md5Hex,
-		SliceMD5:  sliceMD5,
-		SliceB64s: sliceB64s,
+		MD5:       hashes.MD5,
+		SliceMD5:  hashes.SliceMD5,
+		SliceB64s: hashes.SliceB64s,
 		Source:    src,
 		Threads:   job.Threads,
 		Overwrite: true,
@@ -407,9 +408,14 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 				speed = float64(done) / since
 			}
 			upMu.Unlock()
+			ar.setSpeed(speed)
 			ar.setETA(etaSeconds(f.entry.Size-done, speed))
 			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s · %s）", f.entry.Name,
 				humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed)))
+			if time.Since(upLog) >= uploadLogInterval() {
+				upLog = now
+				e.logs.Info(ar.RunID, "上传进度：%s / %s · %s", humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed))
+			}
 		},
 	})
 	src.Close()
@@ -425,6 +431,11 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if uploaded.ID == "" {
 		return fail("提交上传成功但未返回文件 ID")
 	}
+	ar.setSpeed(-1)
+	if rapid {
+		ar.setRapid(true)
+		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，无上传流量）", f.entry.Name)
+	}
 	ar.setPhase("cas")
 	ar.setETA(-1)
 	ar.setProgress(95)
@@ -432,8 +443,9 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	info := &cas.Info{
 		Name:      f.entry.Name,
 		Size:      f.entry.Size,
-		MD5:       strings.ToUpper(md5Hex),
-		SliceMD5:  strings.ToUpper(sliceMD5),
+		MD5:       strings.ToUpper(hashes.MD5),
+		SliceMD5:  strings.ToUpper(hashes.SliceMD5),
+		SliceMD5s: hashes.SliceMD5s,
 		SliceSize: sliceSize,
 	}
 	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
@@ -466,9 +478,21 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 	ar.setProgress(100)
 	if itemID > 0 {
-		_ = e.st.UpdateRunItem(itemID, "success", 100, "", true)
+		_ = e.st.UpdateRunItemEx(itemID, "success", 100, "", true, rapid)
 	}
 	return "success"
+}
+
+// uploadLogInterval is how often the upload phase writes a progress line to
+// the run log (a variable so tests can shrink it).
+func uploadLogInterval() time.Duration {
+	if v := os.Getenv("Q2T_UPLOAD_LOG_INTERVAL"); v != "" {
+		var sec int
+		if _, err := fmt.Sscan(v, &sec); err == nil && sec >= 0 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return 15 * time.Second
 }
 
 func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, sourceName string, info *cas.Info) (*cloud189.Entry, error) {
@@ -495,10 +519,10 @@ func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, so
 	})
 }
 
-func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, onProgress func(read, total int64, speed float64)) (string, string, string, []string, error) {
+func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, onProgress func(read, total int64, speed float64)) (string, *cas.Hashes, error) {
 	tmpDir := e.tempDir()
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return "", "", "", nil, err
+		return "", nil, err
 	}
 	// Deterministic temp name: a failed attempt leaves a resumable partial
 	// behind and the next attempt (or the next process run) continues it.
@@ -506,28 +530,28 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if ctx.Err() != nil {
-			return "", "", "", nil, ctx.Err()
+			return "", nil, ctx.Err()
 		}
 		if attempt > 1 {
 			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s（上次失败: %s，已下载部分将续传）", attempt, f.entry.Name, shortErr(lastErr))
 			select {
 			case <-ctx.Done():
-				return "", "", "", nil, ctx.Err()
+				return "", nil, ctx.Err()
 			case <-time.After(time.Duration(attempt) * 3 * time.Second):
 			}
 		}
-		md5Hex, sliceMD5, b64s, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath, onProgress)
+		hashes, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath, onProgress)
 		if err == nil {
-			return tmpPath, md5Hex, sliceMD5, b64s, nil
+			return tmpPath, hashes, nil
 		}
 		if ctx.Err() != nil {
-			return "", "", "", nil, ctx.Err()
+			return "", nil, ctx.Err()
 		}
 		lastErr = err
 	}
 	// Keep the partial file and manifest so a later run resumes instead of
 	// downloading the whole file again.
-	return "", "", "", nil, lastErr
+	return "", nil, lastErr
 }
 
 // partPath names the temp file after the job and source identity
@@ -593,13 +617,13 @@ func (e *Engine) cleanStaleTemps(olderThan time.Duration) {
 	}
 }
 
-func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
 	// Bound the metadata calls: a wedged API request must not hang the run.
 	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
 	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
 	linkCancel()
 	if err != nil {
-		return "", "", nil, fmt.Errorf("获取下载地址失败: %w", err)
+		return nil, fmt.Errorf("获取下载地址失败: %w", err)
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
@@ -624,7 +648,7 @@ func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Clien
 
 // downloadRangedOnce fetches the file with concurrent ranges and hashes it in
 // a fast second pass over the temp file.
-func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, partSize int64, concurrency int, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, partSize int64, concurrency int, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
 	openRange := func(rctx context.Context, start, end int64) (io.ReadCloser, error) {
 		return q.OpenRange(rctx, info, start, end)
 	}
@@ -642,23 +666,23 @@ func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark
 		},
 		resume)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	if onProgress != nil {
 		onProgress(f.entry.Size, f.entry.Size, 0)
 	}
 	ar.setPhase("hash")
-	md5Hex, sliceMD5, b64s, err := hashFile(tmpPath, sliceSize, func(read, total int64) {
+	hashes, err := hashFile(tmpPath, sliceSize, func(read, total int64) {
 		ar.setProgress(55 + int(read*7/total))
 		ar.setCurrentDetail(fmt.Sprintf("%s（计算哈希 %d%%）", f.entry.Name, int(read*100/total)))
 	})
 	if err != nil {
-		return "", "", nil, fmt.Errorf("计算文件哈希失败: %w", err)
+		return nil, fmt.Errorf("计算文件哈希失败: %w", err)
 	}
-	return md5Hex, sliceMD5, b64s, nil
+	return hashes, nil
 }
 
-func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (*cas.Hashes, error) {
 	dlCtx, guard := newStallGuard(ctx, stallTimeout(), func(reason string) {
 		e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
 	})
@@ -666,13 +690,13 @@ func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark
 
 	body, _, err := q.OpenDownload(dlCtx, info, 0)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	defer body.Close()
 
 	out, err := os.Create(tmpPath)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	defer out.Close()
 
@@ -681,22 +705,21 @@ func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark
 	buf := make([]byte, 1024*1024)
 	written, err := io.CopyBuffer(io.MultiWriter(out, hasher), counter, buf)
 	if serr := guard.stalledErr(); serr != nil {
-		return "", "", nil, serr
+		return nil, serr
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "", nil, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return "", "", nil, err
+		return nil, err
 	}
 	if f.entry.Size > 0 && written != f.entry.Size {
-		return "", "", nil, fmt.Errorf("下载大小不一致: 期望 %d，实际 %d", f.entry.Size, written)
+		return nil, fmt.Errorf("下载大小不一致: 期望 %d，实际 %d", f.entry.Size, written)
 	}
 	if onProgress != nil {
 		onProgress(written, f.entry.Size, 0)
 	}
-	md5Hex, sliceMD5, _ := hasher.Sum()
-	return md5Hex, sliceMD5, hasher.SliceB64s(), nil
+	return hasher.Hashes(), nil
 }
 
 // partialsAsFiles converts the job's resumable downloads into source files,

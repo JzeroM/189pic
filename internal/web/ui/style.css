@@ -315,6 +315,16 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 
 .skeleton { color: var(--muted); font-size: 13px; font-weight: 500; }
 .resume-hint { color: var(--primary-dark); font-weight: 650; }
+.live-row { display: flex; align-items: center; gap: 10px; }
+.live-row .progress { flex: 1; margin-top: 0; }
+.speed-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; font-weight: 700; white-space: nowrap;
+  padding: 2px 9px; border-radius: 20px;
+  background: var(--primary-soft); color: var(--primary-dark);
+  font-variant-numeric: tabular-nums;
+}
+.speed-badge.rapid { background: #fff3d6; color: #96620f; }
 .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
 @media (max-width: 900px) {
