@@ -1,6 +1,7 @@
 package cloud189
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"strings"
@@ -166,6 +167,31 @@ type QRLoginParam struct {
 	EncryUUID  string `json:"encryuuid"`
 }
 
+// decodeAny unmarshals an 189 response that may be JSON or XML.
+// getSessionForPC.action and friends answer with application/xml.
+func decodeAny(data []byte, out any) error {
+	trimmed := bytesTrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '<' {
+		return xml.Unmarshal(trimmed, out)
+	}
+	return json.Unmarshal(trimmed, out)
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\n' || b[0] == '\r' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 {
+		c := b[len(b)-1]
+		if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+			b = b[:len(b)-1]
+			continue
+		}
+		break
+	}
+	return b
+}
+
 type loginResp struct {
 	Msg    string `json:"msg"`
 	Result int    `json:"result"`
@@ -181,18 +207,18 @@ type encryptConfResp struct {
 }
 
 type userSessionResp struct {
-	ResCode    int    `json:"res_code"`
-	ResMessage string `json:"res_message"`
-	LoginName  string `json:"loginName"`
+	ResCode    int    `json:"res_code" xml:"res_code"`
+	ResMessage string `json:"res_message" xml:"res_message"`
+	LoginName  string `json:"loginName" xml:"loginName"`
 
-	SessionKey    string `json:"sessionKey"`
-	SessionSecret string `json:"sessionSecret"`
+	SessionKey    string `json:"sessionKey" xml:"sessionKey"`
+	SessionSecret string `json:"sessionSecret" xml:"sessionSecret"`
 }
 
 type appSessionResp struct {
 	userSessionResp
-	AccessToken  string `json:"accessToken"`
-	RefreshToken string `json:"refreshToken"`
+	AccessToken  string `json:"accessToken" xml:"accessToken"`
+	RefreshToken string `json:"refreshToken" xml:"refreshToken"`
 }
 
 type initUploadResp struct {

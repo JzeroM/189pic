@@ -575,12 +575,14 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         $('#tianyiCaptcha').value = '';
-        if (data.captcha) {
-          $('#captchaWrap').classList.remove('hidden');
-          $('#captchaImg').src = data.captcha;
-          throw new Error('请输入图片验证码后再次点击登录');
+        const msg = data.error || '登录失败';
+        if (data.captcha || /验证码|captcha/i.test(msg)) {
+          showCaptcha(data.captcha || '', data.captcha
+            ? '请输入图片验证码后再次点击「密码登录」'
+            : msg + '（再次点击「密码登录」以获取新的验证码图片）');
+          throw new Error(msg);
         }
-        throw new Error(data.error || '登录失败');
+        throw new Error(msg);
       }
       $('#captchaWrap').classList.add('hidden');
       $('#tianyiCaptcha').value = '';
@@ -594,6 +596,29 @@
       delete $('#tianyiBadge').dataset.busy;
     }
   }
+
+  function showCaptcha(image, hint) {
+    const img = $('#captchaImg');
+    if (image) {
+      img.src = image;
+      img.classList.remove('hidden');
+    } else {
+      img.removeAttribute('src');
+      img.classList.add('hidden');
+    }
+    $('#captchaHint').textContent = hint || '请输入图片验证码';
+    const wrap = $('#captchaWrap');
+    wrap.classList.remove('hidden');
+    wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => $('#tianyiCaptcha').focus(), 250);
+  }
+
+  $('#tianyiCaptcha').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('#loginTianyiBtn').click();
+    }
+  });
 
   $('#loginTianyiBtn').addEventListener('click', doTianyiLogin);
 

@@ -142,8 +142,11 @@
             <input id="tianyiPassword" type="password" autocomplete="current-password" placeholder="天翼云盘密码">
           </label>
           <div id="captchaWrap" class="captcha-wrap hidden">
-            <img id="captchaImg" alt="验证码">
-            <input id="tianyiCaptcha" class="input" placeholder="图片验证码">
+            <img id="captchaImg" alt="验证码" class="hidden">
+            <div class="captcha-side">
+              <div id="captchaHint" class="captcha-hint">请输入图片验证码</div>
+              <input id="tianyiCaptcha" class="input" placeholder="图片验证码" autocomplete="off">
+            </div>
           </div>
           <div class="row">
             <button id="saveTianyiBtn" class="btn primary">保存</button>

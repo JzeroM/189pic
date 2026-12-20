@@ -243,11 +243,23 @@ func (c *Client) Login(ctx context.Context, captcha string) error {
 		return fmt.Errorf("登录请求失败: %w", err)
 	}
 	if login.ToURL == "" {
-		c.loginAttempt = nil
 		msg := strings.TrimSpace(login.Msg)
 		if msg == "" {
 			msg = "登录失败：账号或密码错误，或验证码已过期"
 		}
+		if isCaptchaError(msg) {
+			// The server demands (or rejected) a captcha at submit time.
+			// Drop the used attempt and show a fresh image + input to the user.
+			c.loginAttempt = nil
+			fresh, ferr := c.ensureLoginAttempt(ctx)
+			if ferr == nil {
+				if img, ierr := c.fetchCaptcha(ctx, fresh.base); ierr == nil {
+					fresh.captchaImage = img
+					return &CaptchaRequired{Image: img, Message: msg + "，请重新输入验证码"}
+				}
+			}
+		}
+		c.loginAttempt = nil
 		return errors.New(msg)
 	}
 	c.loginAttempt = nil
@@ -285,6 +297,18 @@ func (c *Client) ensureLoginAttempt(ctx context.Context) (*passwordAttempt, erro
 	return c.loginAttempt, nil
 }
 
+// isCaptchaError reports whether a login error message asks for / complains
+// about the image verification code.
+func isCaptchaError(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, kw := range []string{"验证码", "captcha", "validatecode", "validate code", "vcode"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) needCaptcha(ctx context.Context, att *passwordAttempt) (bool, error) {
 	resp, err := c.authRaw(ctx, http.MethodPost, c.authBase+"/api/logbox/oauth2/needcaptcha.do",
 		url.Values{"appKey": {appID}, "accountType": {accountType}, "userName": {att.encUser}},
@@ -310,11 +334,11 @@ func (c *Client) getSessionForPC(ctx context.Context, redirectURL string) error 
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	var erron RespErr
-	_ = json.Unmarshal(body, &erron)
+	_ = decodeAny(body, &erron)
 	if erron.HasError() {
 		return &erron
 	}
-	if err := json.Unmarshal(body, &token); err != nil {
+	if err := decodeAny(body, &token); err != nil {
 		return fmt.Errorf("解析会话失败: %w (body: %.200s)", err, string(body))
 	}
 	if token.SessionKey == "" {
@@ -541,7 +565,7 @@ func (c *Client) refreshSession(ctx context.Context) error {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	var erron RespErr
-	_ = json.Unmarshal(body, &erron)
+	_ = decodeAny(body, &erron)
 	if erron.HasError() {
 		if fmt.Sprint(erron.ResCode) == "UserInvalidOpenToken" || strings.Contains(string(body), "UserInvalidOpenToken") {
 			return c.refreshToken(ctx)
@@ -549,8 +573,8 @@ func (c *Client) refreshSession(ctx context.Context) error {
 		return &erron
 	}
 	var session userSessionResp
-	if err := json.Unmarshal(body, &session); err != nil {
-		return err
+	if err := decodeAny(body, &session); err != nil {
+		return fmt.Errorf("解析会话失败: %w (body: %.200s)", err, string(body))
 	}
 	if session.SessionKey == "" {
 		return fmt.Errorf("刷新会话失败: %s", session.ResMessage)
@@ -579,12 +603,12 @@ func (c *Client) refreshToken(ctx context.Context) error {
 		return err
 	}
 	var erron RespErr
-	_ = json.Unmarshal(data, &erron)
+	_ = decodeAny(data, &erron)
 	if erron.HasError() {
 		return &erron
 	}
 	var token appSessionResp
-	if err := json.Unmarshal(data, &token); err != nil {
+	if err := decodeAny(data, &token); err != nil {
 		return err
 	}
 	if token.AccessToken == "" {
@@ -681,7 +705,7 @@ func (c *Client) requestRetry(ctx context.Context, method, rawURL string, params
 		return nil, &erron
 	}
 	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
+		if err := decodeAny(data, out); err != nil {
 			return nil, fmt.Errorf("解析响应失败: %w (body: %.300s)", err, string(data))
 		}
 	}
