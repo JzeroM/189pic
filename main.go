@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/JzeroM/q2tcas/internal/logx"
-	"github.com/JzeroM/q2tcas/internal/store"
-	"github.com/JzeroM/q2tcas/internal/syncer"
-	"github.com/JzeroM/q2tcas/internal/web"
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/syncer"
+	"github.com/JzeroM/189pic/internal/web"
 	"golang.org/x/crypto/bcrypt"
 )
 

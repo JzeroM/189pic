@@ -1,4 +1,4 @@
-module github.com/JzeroM/q2tcas
+module github.com/JzeroM/189pic
 
 go 1.26.0
 

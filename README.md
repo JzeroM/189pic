@@ -1,4 +1,11 @@
-# Quark2Tianyi CAS（q2tcas）
+# 189pic · Quark2Tianyi CAS
+
+[![CI](https://github.com/JzeroM/189pic/actions/workflows/ci.yml/badge.svg)](https://github.com/JzeroM/189pic/actions/workflows/ci.yml)
+[![Release](https://github.com/JzeroM/189pic/actions/workflows/release.yml/badge.svg)](https://github.com/JzeroM/189pic/actions/workflows/release.yml)
+[![Docker Pulls](https://img.shields.io/docker/pulls/miuior/189pic)](https://hub.docker.com/r/miuior/189pic)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+
+支持 **linux/amd64** 与 **linux/arm64**，镜像地址：`miuior/189pic`。
 
 把**夸克网盘**里的视频自动搬运到**天翼云盘（个人云）**，上传完成后生成 `.cas` 元数据文件，删除天翼侧上传的实体文件和夸克侧源文件，目标目录最终只保留 `.cas`。
 
@@ -97,9 +104,9 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
 ```yaml
 services:
   q2tcas:
-    image: q2tcas:latest       # 或自行构建
+    image: miuior/189pic:latest   # 双架构镜像，也可 build: . 本地构建
     build: .
-    container_name: q2tcas
+    container_name: 189pic
     restart: unless-stopped
     ports:
       - "8023:8023"
@@ -111,7 +118,19 @@ services:
 ```
 
 ```bash
-docker compose up -d --build
+docker compose up -d
+```
+
+或直接拉取运行：
+
+```bash
+docker run -d --restart unless-stopped \
+  -p 8023:8023 \
+  -v "$PWD/data:/data" \
+  -e TZ=Asia/Shanghai \
+  -e ADMIN_PASSWORD=admin \
+  --name 189pic \
+  miuior/189pic:latest
 ```
 
 打开 `http://服务器IP:8023`，默认账号无用户名，密码为 `ADMIN_PASSWORD`（默认 `admin`，首次登录后请立即修改）。
@@ -120,6 +139,8 @@ docker compose up -d --build
 
 ```bash
 # 需要 Go 1.26+
+git clone https://github.com/JzeroM/189pic.git
+cd 189pic
 CGO_ENABLED=0 go build -o q2tcas .
 DATA_DIR=./data PORT=8023 ./q2tcas
 ```
@@ -181,6 +202,17 @@ Cookie 会随请求自动更新 `__puus`。失效后重新粘贴即可。
 「重置记录」会清空该任务的完成清单（不删除云端文件），下次运行会重新扫描，目标已有 `.cas` 的文件仍会按选项跳过。
 
 ---
+
+## 发布与镜像
+
+- GitHub Actions 的 `Release` 工作流在推送 `v*` 标签时构建并推送多架构镜像；
+- 需要的仓库 Secrets：`DOCKERHUB_USERNAME=miuior`、`DOCKERHUB_TOKEN`（Docker Hub Read & Write PAT）；
+- 镜像标签：`latest`、`v0.1.0`、`sha-<短提交>`；
+- 未配置 Secrets 时发布步骤会自动跳过，配置后重新运行该工作流即可。
+
+```bash
+docker pull miuior/189pic:latest
+```
 
 ## 开发
 

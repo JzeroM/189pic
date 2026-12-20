@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JzeroM/q2tcas/internal/cloud189"
-	"github.com/JzeroM/q2tcas/internal/logx"
-	"github.com/JzeroM/q2tcas/internal/quark"
-	"github.com/JzeroM/q2tcas/internal/store"
-	"github.com/JzeroM/q2tcas/internal/syncer"
+	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/syncer"
 	"golang.org/x/crypto/bcrypt"
 )
 

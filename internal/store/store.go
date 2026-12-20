@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JzeroM/q2tcas/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/cloud189"
 
 	_ "modernc.org/sqlite"
 )

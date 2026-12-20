@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JzeroM/q2tcas/internal/cas"
-	"github.com/JzeroM/q2tcas/internal/cloud189"
-	"github.com/JzeroM/q2tcas/internal/quark"
-	"github.com/JzeroM/q2tcas/internal/store"
+	"github.com/JzeroM/189pic/internal/cas"
+	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/store"
 )
 
 type sourceFile struct {

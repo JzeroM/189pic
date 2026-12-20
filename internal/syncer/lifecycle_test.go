@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JzeroM/q2tcas/internal/logx"
-	"github.com/JzeroM/q2tcas/internal/store"
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/store"
 )
 
 // TestRunFailsWithoutAccounts verifies the run lifecycle end to end: a run is

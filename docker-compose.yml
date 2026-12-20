@@ -1,8 +1,8 @@
 services:
   q2tcas:
+    image: miuior/189pic:latest
     build: .
-    image: q2tcas:latest
-    container_name: q2tcas
+    container_name: 189pic
     restart: unless-stopped
     ports:
       - "8023:8023"

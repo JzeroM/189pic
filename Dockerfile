@@ -11,6 +11,13 @@ COPY . .
 RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/q2tcas .
 
 FROM alpine:3.20
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="Quark2Tianyi CAS" \
+      org.opencontainers.image.description="夸克视频同步到天翼云盘并生成 CAS 元数据" \
+      org.opencontainers.image.url="https://github.com/JzeroM/189pic" \
+      org.opencontainers.image.source="https://github.com/JzeroM/189pic" \
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      org.opencontainers.image.version="${VERSION}"
 RUN apk add --no-cache ca-certificates tzdata
 ENV DATA_DIR=/data \
     PORT=8023 \
