@@ -103,7 +103,7 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
 
 ```yaml
 services:
-  q2tcas:
+  189pic:
     image: miuior/189pic:latest   # 双架构镜像，也可 build: . 本地构建
     build: .
     container_name: 189pic
