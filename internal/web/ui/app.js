@@ -1,0 +1,742 @@
+/* Quark2Tianyi CAS - admin UI */
+(() => {
+  'use strict';
+
+  const state = {
+    view: 'overview',
+    jobs: [],
+    runs: [],
+    settings: null,
+    status: null,
+    stats: null,
+    runId: null,
+    runTimer: null,
+    logSince: 0,
+    overviewTimer: null,
+    statsAt: 0,
+    browse: null,
+    defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
+  };
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  // ---------- helpers ----------
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+    let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+    return n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2) + ' ' + units[i];
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    if (isNaN(d.getTime())) return '—';
+    const p = x => String(x).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor(sec % 86400 / 3600);
+    const m = Math.floor(sec % 3600 / 60);
+    if (d) return `${d} 天 ${h} 小时`;
+    if (h) return `${h} 小时 ${m} 分`;
+    if (m) return `${m} 分钟`;
+    return `${sec} 秒`;
+  }
+
+  function statusLabel(s) {
+    return ({
+      running: '运行中', success: '成功', partial: '部分失败', failed: '失败',
+      canceled: '已停止', skipped: '跳过', queued: '等待中',
+    }[s] || s || '—');
+  }
+
+  function badge(s) {
+    return `<span class="badge ${esc(s)}">${esc(statusLabel(s))}</span>`;
+  }
+
+  function toast(msg, isError = false) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.className = 'toast' + (isError ? ' error' : '');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+  }
+
+  async function api(path, opts = {}) {
+    const options = { headers: {}, ...opts };
+    if (options.body && typeof options.body !== 'string') {
+      options.body = JSON.stringify(options.body);
+      options.headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(path, options);
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* ignore */ }
+    if (res.status === 401) {
+      showLogin();
+      throw new Error('未登录');
+    }
+    if (!res.ok) throw new Error((data && data.error) || `请求失败 (${res.status})`);
+    return data;
+  }
+
+  // ---------- auth ----------
+  function showLogin() {
+    $('#loginPage').classList.remove('hidden');
+    $('#app').classList.add('hidden');
+    stopOverviewTimers();
+  }
+
+  function showApp() {
+    $('#loginPage').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    refreshOverview();
+    startOverviewTimers();
+  }
+
+  $('#loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    $('#loginError').textContent = '';
+    try {
+      await api('/api/login', { method: 'POST', body: { password: $('#loginPassword').value } });
+      $('#loginPassword').value = '';
+      showApp();
+    } catch (err) {
+      $('#loginError').textContent = err.message || '登录失败';
+    }
+  });
+
+  $('#logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+    showLogin();
+  });
+
+  // ---------- navigation ----------
+  function switchView(view) {
+    state.view = view;
+    $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
+    $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
+    if (view === 'jobs') loadJobs();
+    if (view === 'runs') loadRuns();
+    if (view === 'settings') loadSettings();
+    if (view === 'overview') refreshOverview();
+  }
+  $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
+  document.addEventListener('click', e => {
+    const go = e.target.closest('[data-goto]');
+    if (go) switchView(go.dataset.goto);
+  });
+
+  // ---------- overview ----------
+  async function refreshOverview(refreshStats = false) {
+    if (state.view !== 'overview') return;
+    try {
+      const status = await api('/api/status');
+      state.status = status;
+      $('#healthDot').className = 'dot ok';
+      $('#defaultPwdBanner').classList.toggle('hidden', !status.defaultPassword);
+      $('#statFiles').textContent = status.summary?.files ?? 0;
+      $('#statBytes').textContent = fmtBytes(status.summary?.bytes ?? 0);
+      $('#statRuns').textContent = status.summary?.runs ?? 0;
+      $('#uptime').textContent = '已运行 ' + fmtDuration(status.uptime);
+      renderActive(status.active || []);
+      renderRecentRuns(status.recentRuns || []);
+      updateReadyBadges(status);
+      if (refreshStats || !state.stats || Date.now() - state.statsAt > 60000) {
+        loadStats();
+      }
+    } catch (err) {
+      $('#healthDot').className = 'dot bad';
+    }
+  }
+
+  async function loadStats() {
+    state.statsAt = Date.now();
+    try {
+      const stats = await api('/api/stats');
+      state.stats = stats;
+      renderCapacity('quark', stats.quark);
+      renderCapacity('tianyi', stats.tianyi);
+    } catch (_) { /* keep previous */ }
+  }
+
+  function renderCapacity(cloud, cap) {
+    const box = $(`#${cloud}Capacity`);
+    if (!cap || (cap.error && !cap.total)) {
+      box.innerHTML = `<span class="skeleton">${esc(cap?.error || '不可用')}</span>`;
+      return;
+    }
+    const pct = cap.total > 0 ? Math.min(100, cap.used / cap.total * 100) : 0;
+    box.innerHTML = `${fmtBytes(cap.used)} <small>/ ${fmtBytes(cap.total)}</small>
+      <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+      <small>已用 ${pct.toFixed(1)}%</small>`;
+  }
+
+  function updateReadyBadges(status) {
+    if (!state.settings) {
+      $('#quarkBadge').textContent = status.quarkReady ? '已配置' : '未配置';
+      $('#quarkBadge').className = 'badge ' + (status.quarkReady ? 'success' : '');
+    }
+    if (status.tianyiReady) {
+      $('#tianyiBadge').textContent = '已登录';
+      $('#tianyiBadge').className = 'badge success';
+    } else if (!$('#tianyiBadge').dataset.busy) {
+      $('#tianyiBadge').textContent = '未登录';
+      $('#tianyiBadge').className = 'badge';
+    }
+  }
+
+  function renderActive(active) {
+    const box = $('#activeList');
+    if (!active.length) {
+      box.className = 'active-list empty';
+      box.textContent = '暂无运行中的任务';
+      return;
+    }
+    box.className = 'active-list';
+    box.innerHTML = active.map(a => `
+      <div class="active-run">
+        <div class="line1">
+          <span class="name">${esc(a.jobName)}</span>
+          <span class="pct">${a.progress || 0}%</span>
+        </div>
+        <div class="meta">${esc(a.current || '准备中…')}</div>
+        <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
+        <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}</div>
+      </div>`).join('');
+  }
+
+  function runTable(runs, compact = false) {
+    if (!runs.length) return `<div class="empty-state">还没有运行记录</div>`;
+    return `<table>
+      <thead><tr>
+        <th>任务</th><th>状态</th><th>开始时间</th>
+        ${compact ? '' : '<th>耗时</th>'}
+        <th>成功</th><th>跳过</th><th>失败</th><th>流量</th>
+      </tr></thead>
+      <tbody>${runs.map(r => {
+        const dur = r.finishedAt ? (r.finishedAt - r.startedAt) : (r.live ? (Math.floor(Date.now() / 1000) - r.startedAt) : 0);
+        return `<tr data-run="${r.id}" style="cursor:pointer">
+          <td>${esc(r.jobName || ('#' + r.jobId))}</td>
+          <td>${badge(r.live ? 'running' : r.status)}</td>
+          <td class="num">${fmtTime(r.startedAt)}</td>
+          ${compact ? '' : `<td class="num">${fmtDuration(dur)}</td>`}
+          <td class="num">${r.ok}</td>
+          <td class="num">${r.skipped}</td>
+          <td class="num">${r.failed}</td>
+          <td class="num">${fmtBytes(r.bytes)}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`;
+  }
+
+  function renderRecentRuns(runs) {
+    $('#recentRuns').innerHTML = runTable(runs.slice(0, 6), true);
+  }
+
+  $('#recentRuns').addEventListener('click', e => {
+    const tr = e.target.closest('[data-run]');
+    if (tr) openRun(Number(tr.dataset.run));
+  });
+
+  function startOverviewTimers() {
+    stopOverviewTimers();
+    state.overviewTimer = setInterval(() => {
+      if (state.view === 'overview') refreshOverview(false);
+      else if (state.view === 'jobs') loadJobs();
+      else if (state.view === 'runs') loadRuns();
+    }, 4000);
+  }
+  function stopOverviewTimers() {
+    if (state.overviewTimer) clearInterval(state.overviewTimer);
+    state.overviewTimer = null;
+  }
+
+  // ---------- jobs ----------
+  async function loadJobs() {
+    try {
+      state.jobs = await api('/api/jobs');
+      renderJobs();
+      syncRunFilter();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function renderJobs() {
+    const box = $('#jobsList');
+    if (!state.jobs.length) {
+      box.innerHTML = `<div class="card empty-state">还没有任务。点击右上角「新建任务」，把夸克目录同步到天翼。</div>`;
+      return;
+    }
+    box.innerHTML = state.jobs.map(j => {
+      const last = j.lastRun;
+      return `<div class="job-card">
+        <div>
+          <div class="job-title">
+            ${esc(j.name)}
+            ${badge(j.running ? 'running' : (last ? last.status : ''))}
+            ${j.enabled ? '<span class="badge">定时已启用</span>' : '<span class="badge">手动</span>'}
+          </div>
+          <div class="job-paths">
+            <div><b>夸克</b> ${esc(j.sourcePath)}</div>
+            <div><b>天翼</b> ${esc(j.targetPath)}</div>
+          </div>
+          <div class="job-meta">
+            <span>⏱ ${esc(j.cron || '不定时')}</span>
+            <span>🧵 ${j.threads} 线程</span>
+            <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
+            <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
+            ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
+          </div>
+          ${j.running && j.live ? `<div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
+            <div class="muted small">${esc(j.live.current || '')} · ${j.live.progress}%</div>` : ''}
+        </div>
+        <div class="job-actions">
+          ${j.running
+            ? `<button class="btn small danger" data-action="stop" data-id="${j.id}">停止</button>`
+            : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`}
+          <button class="btn small ghost" data-action="edit" data-id="${j.id}">编辑</button>
+          <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描">重置记录</button>
+          <button class="btn small danger" data-action="delete" data-id="${j.id}">删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  $('#jobsList').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const id = Number(btn.dataset.id);
+    const job = state.jobs.find(j => j.id === id);
+    try {
+      if (btn.dataset.action === 'run') {
+        await api(`/api/jobs/${id}/run`, { method: 'POST' });
+        toast('任务已启动');
+        loadJobs();
+      } else if (btn.dataset.action === 'stop') {
+        await api(`/api/jobs/${id}/stop`, { method: 'POST' });
+        toast('已发送停止信号');
+        loadJobs();
+      } else if (btn.dataset.action === 'edit') {
+        openJobModal(job);
+      } else if (btn.dataset.action === 'delete') {
+        if (!confirm(`确定删除任务「${job.name}」？运行记录会一并删除。`)) return;
+        await api(`/api/jobs/${id}`, { method: 'DELETE' });
+        toast('任务已删除');
+        loadJobs();
+      } else if (btn.dataset.action === 'forget') {
+        if (!confirm('清空已完成记录？下次运行会重新扫描目标目录已有的 .cas 并跳过。')) return;
+        await api(`/api/jobs/${id}/forget`, { method: 'POST' });
+        toast('记录已清空');
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  function openJobModal(job) {
+    $('#jobModalTitle').textContent = job ? '编辑任务' : '新建任务';
+    $('#jobId').value = job ? job.id : '';
+    $('#jobName').value = job ? job.name : '';
+    $('#jobSource').value = job ? job.sourcePath : '';
+    $('#jobTarget').value = job ? job.targetPath : '';
+    $('#jobExts').value = job ? job.exts : state.defaultExts;
+    $('#jobThreads').value = job ? job.threads : 3;
+    $('#jobCron').value = job ? job.cron : '0 */6 * * *';
+    $('#jobEnabled').checked = job ? job.enabled : true;
+    $('#jobDeleteSource').checked = job ? job.deleteSource : true;
+    $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
+    $('#jobFormError').textContent = '';
+    syncCronPreset();
+    showModal('jobModal');
+  }
+
+  $('#addJobBtn').addEventListener('click', () => openJobModal(null));
+
+  function syncCronPreset() {
+    const val = $('#jobCron').value.trim();
+    const opt = $$('#cronPreset option').find(o => o.value === val);
+    $('#cronPreset').value = opt ? val : '';
+  }
+  $('#jobCron').addEventListener('input', syncCronPreset);
+  $('#cronPreset').addEventListener('change', e => {
+    if (e.target.value) $('#jobCron').value = e.target.value;
+  });
+
+  $('#jobForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const id = $('#jobId').value;
+    const payload = {
+      name: $('#jobName').value,
+      sourcePath: $('#jobSource').value,
+      targetPath: $('#jobTarget').value,
+      exts: $('#jobExts').value,
+      threads: Number($('#jobThreads').value) || 3,
+      cron: $('#jobCron').value,
+      enabled: $('#jobEnabled').checked,
+      deleteSource: $('#jobDeleteSource').checked,
+      skipExistingCas: $('#jobSkipExisting').checked,
+    };
+    try {
+      if (id) await api(`/api/jobs/${id}`, { method: 'PUT', body: payload });
+      else await api('/api/jobs', { method: 'POST', body: payload });
+      hideModal('jobModal');
+      toast('已保存');
+      loadJobs();
+    } catch (err) {
+      $('#jobFormError').textContent = err.message;
+    }
+  });
+
+  // ---------- runs ----------
+  function syncRunFilter() {
+    const sel = $('#runFilter');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="0">全部任务</option>' +
+      state.jobs.map(j => `<option value="${j.id}">${esc(j.name)}</option>`).join('');
+    sel.value = state.jobs.some(j => String(j.id) === cur) ? cur : '0';
+  }
+
+  $('#runFilter').addEventListener('change', loadRuns);
+
+  async function loadRuns() {
+    const jobId = Number($('#runFilter').value) || 0;
+    try {
+      state.runs = await api(`/api/runs?jobId=${jobId}&limit=100`);
+      $('#runsList').innerHTML = runTable(state.runs);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  $('#runsList').addEventListener('click', e => {
+    const tr = e.target.closest('[data-run]');
+    if (tr) openRun(Number(tr.dataset.run));
+  });
+
+  async function openRun(id) {
+    state.runId = id;
+    state.logSince = 0;
+    $('#runItems').innerHTML = '<div class="empty-state">加载中…</div>';
+    $('#runLogs').innerHTML = '';
+    $('#runModalTitle').textContent = `运行详情 #${id}`;
+    showModal('runModal');
+    await refreshRun();
+    clearInterval(state.runTimer);
+    state.runTimer = setInterval(refreshRun, 2000);
+  }
+
+  async function refreshRun() {
+    const id = state.runId;
+    if (!id) return;
+    try {
+      const data = await api(`/api/runs/${id}`);
+      const run = data.run;
+      const live = data.live;
+      state.runId = id;
+      const dur = run.finishedAt ? (run.finishedAt - run.startedAt)
+        : (live ? Math.floor(Date.now() / 1000) - run.startedAt : 0);
+      $('#runModalTitle').textContent = `${run.jobName || '运行'} #${id}`;
+      $('#runSummary').innerHTML = `
+        <div><b>${badge(live ? 'running' : run.status)}</b><span>状态</span></div>
+        <div><b>${fmtDuration(dur)}</b><span>耗时</span></div>
+        <div><b>${run.total}</b><span>文件总数</span></div>
+        <div><b>${run.ok}</b><span>成功</span></div>
+        <div><b>${run.skipped}</b><span>跳过</span></div>
+        <div><b>${run.failed}</b><span>失败</span></div>
+        <div><b>${fmtBytes(run.bytes)}</b><span>流量</span></div>
+        ${live ? `<div style="flex:1;min-width:180px"><b>${live.progress}%</b><span>${esc(live.current || '')}</span>
+          <div class="progress"><i style="width:${live.progress}%"></i></div></div>` : ''}
+        ${run.error ? `<div style="flex-basis:100%"><b class="error-text">${esc(run.error)}</b></div>` : ''}`;
+
+      const items = await api(`/api/runs/${id}/items`);
+      renderRunItems(items);
+      const logs = await api(`/api/logs?runId=${id}&since=${state.logSince}`);
+      state.logSince = logs.last;
+      appendLogs(logs.entries);
+      if (!live) {
+        clearInterval(state.runTimer);
+        state.runTimer = null;
+      }
+    } catch (err) {
+      clearInterval(state.runTimer);
+      state.runTimer = null;
+    }
+  }
+
+  function renderRunItems(items) {
+    if (!items.length) {
+      $('#runItems').innerHTML = '<div class="empty-state">暂无文件记录</div>';
+      return;
+    }
+    $('#runItems').innerHTML = `<table>
+      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>说明</th></tr></thead>
+      <tbody>${items.map(it => `<tr>
+        <td class="mono">${esc(it.name)}<div class="muted small">${esc(it.sourcePath)}</div></td>
+        <td>${badge(it.status)}</td>
+        <td class="num">${fmtBytes(it.size)}</td>
+        <td class="num">${it.progress || 0}%</td>
+        <td class="muted small">${esc(it.error || '')}</td>
+      </tr>`).join('')}</tbody></table>`;
+  }
+
+  function appendLogs(entries) {
+    if (!entries || !entries.length) return;
+    const el = $('#runLogs');
+    const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+    const html = entries.map(e => {
+      const lv = (e.level || 'INFO').toLowerCase();
+      const cls = lv === 'error' ? 'error' : lv === 'warn' ? 'warn' : '';
+      const t = new Date(e.time * 1000);
+      const p = x => String(x).padStart(2, '0');
+      return `<span class="${cls}">[${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}] ${esc(e.message)}</span>`;
+    }).join('\n');
+    el.innerHTML += (el.innerHTML ? '\n' : '') + html;
+    if (stick) el.scrollTop = el.scrollHeight;
+  }
+
+  // ---------- settings ----------
+  async function loadSettings() {
+    try {
+      const s = await api('/api/settings');
+      state.settings = s;
+      state.defaultExts = s.defaultExts || state.defaultExts;
+      $('#quarkCookie').value = s.quarkCookie || '';
+      $('#tianyiUsername').value = s.tianyiUsername || '';
+      $('#tianyiPassword').value = s.tianyiPassword || '';
+      $('#tempDir').value = s.tempDir || '';
+      $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
+      $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
+      $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
+      $('#tianyiBadge').className = 'badge ' + (s.tianyiLoggedIn ? 'success' : '');
+      $('#tianyiAccountLine').textContent = s.tianyiAccount
+        ? `当前账号：${s.tianyiAccount}`
+        : '登录后可查看个人云空间用量。';
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  $('#saveQuarkBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } });
+      toast('夸克 Cookie 已保存');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#testQuarkBtn').addEventListener('click', async () => {
+    const btn = $('#testQuarkBtn');
+    btn.disabled = true;
+    btn.textContent = '测试中…';
+    try {
+      await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } });
+      const r = await api('/api/quark/test', { method: 'POST' });
+      toast(`夸克连接成功，根目录 ${r.entries} 项${r.total ? '，容量 ' + fmtBytes(r.used) + ' / ' + fmtBytes(r.total) : ''}`);
+      loadSettings();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
+  });
+
+  async function doTianyiLogin() {
+    const btn = $('#loginTianyiBtn');
+    btn.disabled = true;
+    $('#tianyiBadge').dataset.busy = '1';
+    $('#tianyiBadge').textContent = '登录中…';
+    $('#tianyiBadge').className = 'badge running';
+    try {
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          tianyiUsername: $('#tianyiUsername').value,
+          tianyiPassword: $('#tianyiPassword').value,
+        },
+      });
+      const res = await fetch('/api/tianyi/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: $('#tianyiUsername').value,
+          password: $('#tianyiPassword').value,
+          captcha: $('#tianyiCaptcha').value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.captcha) {
+          $('#captchaWrap').classList.remove('hidden');
+          $('#captchaImg').src = data.captcha;
+          throw new Error('请输入图片验证码后再次点击登录');
+        }
+        throw new Error(data.error || '登录失败');
+      }
+      $('#captchaWrap').classList.add('hidden');
+      $('#tianyiCaptcha').value = '';
+      toast('天翼登录成功：' + (data.account || ''));
+      loadSettings();
+      refreshOverview(true);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      delete $('#tianyiBadge').dataset.busy;
+    }
+  }
+
+  $('#loginTianyiBtn').addEventListener('click', doTianyiLogin);
+
+  $('#saveTianyiBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          tianyiUsername: $('#tianyiUsername').value,
+          tianyiPassword: $('#tianyiPassword').value,
+        },
+      });
+      toast('天翼账号已保存，若修改了账号或密码需要重新登录');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#saveGeneralBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/settings', { method: 'PUT', body: { tempDir: $('#tempDir').value } });
+      toast('设置已保存');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#changePwdBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/password', {
+        method: 'POST',
+        body: { current: $('#pwdCurrent').value, new: $('#pwdNew').value },
+      });
+      $('#pwdCurrent').value = '';
+      $('#pwdNew').value = '';
+      toast('密码已修改');
+      $('#defaultPwdBanner').classList.add('hidden');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ---------- folder browser ----------
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-browse]');
+    if (!btn) return;
+    openBrowse(btn.dataset.cloud, btn.dataset.browse);
+  });
+
+  function openBrowse(cloud, field) {
+    state.browse = { cloud, field, stack: [], currentFid: null };
+    showModal('browseModal');
+    loadBrowse(null);
+  }
+
+  async function loadBrowse(fid) {
+    const b = state.browse;
+    if (!b) return;
+    try {
+      const entries = await api(`/api/browse?cloud=${encodeURIComponent(b.cloud)}&fid=${encodeURIComponent(fid || '')}`);
+      b.currentFid = fid || null;
+      const dirs = entries.filter(x => x.isDir);
+      renderBrowseCrumb();
+      const list = $('#browseList');
+      if (!dirs.length) {
+        list.innerHTML = '<div class="browse-empty">此目录下没有子文件夹</div>';
+      } else {
+        list.innerHTML = dirs.map(d => `
+          <div class="browse-item" data-dir="${esc(d.id)}" data-name="${esc(d.name)}">
+            <span class="ic">📁</span><span>${esc(d.name)}</span>
+          </div>`).join('');
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function renderBrowseCrumb() {
+    const b = state.browse;
+    const parts = [`<button data-crumb="-1">根目录</button>`];
+    b.stack.forEach((s, i) => {
+      parts.push('<span>/</span>');
+      parts.push(`<button data-crumb="${i}">${esc(s.name)}</button>`);
+    });
+    $('#browseCrumb').innerHTML = parts.join(' ');
+  }
+
+  $('#browseList').addEventListener('click', e => {
+    const item = e.target.closest('[data-dir]');
+    if (!item) return;
+    const b = state.browse;
+    b.stack.push({ fid: item.dataset.dir, name: item.dataset.name });
+    loadBrowse(item.dataset.dir);
+  });
+
+  $('#browseCrumb').addEventListener('click', e => {
+    const btn = e.target.closest('[data-crumb]');
+    if (!btn) return;
+    const b = state.browse;
+    const idx = Number(btn.dataset.crumb);
+    if (idx === -1) {
+      b.stack = [];
+      loadBrowse(null);
+      return;
+    }
+    b.stack = b.stack.slice(0, idx + 1);
+    loadBrowse(b.stack[idx].fid);
+  });
+
+  $('#browsePick').addEventListener('click', () => {
+    const b = state.browse;
+    if (!b) return;
+    const value = '/' + b.stack.map(s => s.name).join('/');
+    $('#' + b.field).value = value.replace(/\/+/g, '/');
+    hideModal('browseModal');
+  });
+
+  // ---------- modal plumbing ----------
+  function showModal(id) { $('#' + id).classList.remove('hidden'); }
+  function hideModal(id) {
+    $('#' + id).classList.add('hidden');
+    if (id === 'runModal') {
+      clearInterval(state.runTimer);
+      state.runTimer = null;
+      state.runId = null;
+    }
+  }
+  document.addEventListener('click', e => {
+    const closer = e.target.closest('[data-close]');
+    if (closer) hideModal(closer.dataset.close);
+    if (e.target.classList.contains('modal')) e.target.classList.add('hidden');
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') $$('.modal').forEach(m => hideModal(m.id));
+  });
+
+  // ---------- boot ----------
+  (async () => {
+    try {
+      await api('/api/me');
+      showApp();
+    } catch (_) {
+      showLogin();
+    }
+  })();
+})();

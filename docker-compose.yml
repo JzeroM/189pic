@@ -1,0 +1,15 @@
+services:
+  q2tcas:
+    build: .
+    image: q2tcas:latest
+    container_name: q2tcas
+    restart: unless-stopped
+    ports:
+      - "8023:8023"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8023
+      # 首次启动的管理密码，登录后请立即在设置中修改
+      - ADMIN_PASSWORD=admin

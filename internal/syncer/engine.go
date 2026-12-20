@@ -1,0 +1,389 @@
+// Package syncer implements the Quark -> 189(CAS) transfer engine.
+package syncer
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/JzeroM/q2tcas/internal/cas"
+	"github.com/JzeroM/q2tcas/internal/cloud189"
+	"github.com/JzeroM/q2tcas/internal/logx"
+	"github.com/JzeroM/q2tcas/internal/quark"
+	"github.com/JzeroM/q2tcas/internal/store"
+	"github.com/robfig/cron/v3"
+)
+
+// ActiveRun is the live state of a running job.
+type ActiveRun struct {
+	RunID   int64
+	JobID   int64
+	JobName string
+	Trigger string
+	Started time.Time
+
+	mu       sync.Mutex
+	total    int
+	ok       int
+	skipped  int
+	failed   int
+	bytes    int64
+	current  string
+	progress int
+	cancel   context.CancelFunc
+	done     bool
+}
+
+// Snapshot is a JSON friendly view of an ActiveRun.
+type Snapshot struct {
+	RunID    int64  `json:"runId"`
+	JobID    int64  `json:"jobId"`
+	JobName  string `json:"jobName"`
+	Trigger  string `json:"trigger"`
+	Started  int64  `json:"started"`
+	Total    int    `json:"total"`
+	OK       int    `json:"ok"`
+	Skipped  int    `json:"skipped"`
+	Failed   int    `json:"failed"`
+	Bytes    int64  `json:"bytes"`
+	Current  string `json:"current"`
+	Progress int    `json:"progress"`
+}
+
+// Engine owns the clients, scheduler and running jobs.
+type Engine struct {
+	st   *store.Store
+	logs *logx.Hub
+
+	mu       sync.Mutex
+	quarkCli *quark.Client
+	c189     *cloud189.Client
+	active   map[int64]*ActiveRun
+
+	schedMu sync.Mutex
+	cron    *cron.Cron
+	started time.Time
+}
+
+// New creates an engine and initialises clients and the scheduler.
+func New(st *store.Store, logs *logx.Hub) *Engine {
+	e := &Engine{
+		st:      st,
+		logs:    logs,
+		active:  map[int64]*ActiveRun{},
+		started: time.Now(),
+	}
+	e.ReloadClients()
+	_ = st.FailRunningRuns()
+	e.ReloadScheduler()
+	go e.keepAlive()
+	return e
+}
+
+// ReloadClients rebuilds the API clients from stored settings.
+func (e *Engine) ReloadClients() {
+	cfg := e.st.Config()
+	q := quark.New(quark.Options{
+		Cookie: cfg.QuarkCookie,
+		OnCookie: func(c string) {
+			_ = e.st.SetQuarkCookie(c)
+		},
+	})
+	c := cloud189.New(cloud189.Options{
+		Username: cfg.TianyiUsername,
+		Password: cfg.TianyiPassword,
+		Token:    cfg.TianyiToken,
+		OnToken: func(t cloud189.Token) {
+			_ = e.st.SetTianyiToken(t)
+		},
+	})
+	e.mu.Lock()
+	e.quarkCli = q
+	e.c189 = c
+	e.mu.Unlock()
+	go e.initTianyiSession(c)
+}
+
+func (e *Engine) initTianyiSession(c *cloud189.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if c.LoggedIn() {
+		if err := c.Init(ctx); err != nil {
+			e.logs.Warn(0, "天翼会话恢复失败: %v（可在设置中重新登录）", err)
+		} else {
+			e.logs.Info(0, "天翼会话已恢复")
+		}
+		return
+	}
+	cfg := e.st.Config()
+	if cfg.TianyiUsername == "" || cfg.TianyiPassword == "" {
+		return
+	}
+	if err := c.Login(ctx, ""); err != nil {
+		e.logs.Warn(0, "天翼自动登录失败: %v（可在设置中登录）", err)
+		return
+	}
+	e.logs.Info(0, "天翼账号已登录")
+}
+
+func (e *Engine) keepAlive() {
+	ticker := time.NewTicker(3 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		e.mu.Lock()
+		c := e.c189
+		e.mu.Unlock()
+		if c == nil || !c.LoggedIn() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := c.KeepAlive(ctx)
+		cancel()
+		if err != nil {
+			e.logs.Warn(0, "天翼会话保活失败: %v", err)
+		}
+	}
+}
+
+// Quark returns the current Quark client.
+func (e *Engine) Quark() *quark.Client {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.quarkCli
+}
+
+// Tianyi returns the current 189 client.
+func (e *Engine) Tianyi() *cloud189.Client {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.c189
+}
+
+// Started reports the process start time.
+func (e *Engine) Started() time.Time { return e.started }
+
+// Active returns a snapshot of all running jobs.
+func (e *Engine) Active() []Snapshot {
+	e.mu.Lock()
+	runs := make([]*ActiveRun, 0, len(e.active))
+	for _, r := range e.active {
+		runs = append(runs, r)
+	}
+	e.mu.Unlock()
+	out := make([]Snapshot, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, r.Snapshot())
+	}
+	return out
+}
+
+// IsRunning reports whether a job is running.
+func (e *Engine) IsRunning(jobID int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.active[jobID]
+	return ok
+}
+
+// Start launches a job. trigger is "manual", "cron" or "startup".
+func (e *Engine) Start(jobID int64, trigger string) (int64, error) {
+	job, err := e.st.Job(jobID)
+	if err != nil {
+		return 0, fmt.Errorf("任务不存在")
+	}
+	e.mu.Lock()
+	if _, ok := e.active[jobID]; ok {
+		e.mu.Unlock()
+		return 0, fmt.Errorf("任务正在运行")
+	}
+	runID, err := e.st.CreateRun(jobID, trigger)
+	if err != nil {
+		e.mu.Unlock()
+		return 0, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ar := &ActiveRun{
+		RunID:   runID,
+		JobID:   jobID,
+		JobName: job.Name,
+		Trigger: trigger,
+		Started: time.Now(),
+		cancel:  cancel,
+	}
+	e.active[jobID] = ar
+	e.mu.Unlock()
+
+	e.logs.Info(runID, "开始任务「%s」（%s）", job.Name, triggerText(trigger))
+	go e.execute(ctx, ar, job)
+	return runID, nil
+}
+
+// Stop cancels a running job.
+func (e *Engine) Stop(jobID int64) error {
+	e.mu.Lock()
+	ar := e.active[jobID]
+	e.mu.Unlock()
+	if ar == nil {
+		return fmt.Errorf("任务未在运行")
+	}
+	ar.cancel()
+	return nil
+}
+
+func triggerText(t string) string {
+	switch t {
+	case "manual":
+		return "手动"
+	case "cron":
+		return "定时"
+	case "startup":
+		return "启动"
+	}
+	return t
+}
+
+// ReloadScheduler rebuilds the cron schedule from stored jobs.
+func (e *Engine) ReloadScheduler() {
+	jobs, err := e.st.Jobs()
+	if err != nil {
+		e.logs.Error(0, "读取任务失败: %v", err)
+		return
+	}
+	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	c := cron.New(cron.WithParser(parser), cron.WithLocation(time.Local))
+	for _, j := range jobs {
+		if !j.Enabled || strings.TrimSpace(j.Cron) == "" {
+			continue
+		}
+		jobID := j.ID
+		name := j.Name
+		if _, err := c.AddFunc(j.Cron, func() {
+			if _, err := e.Start(jobID, "cron"); err != nil {
+				e.logs.Warn(0, "定时任务「%s」未启动: %v", name, err)
+			}
+		}); err != nil {
+			e.logs.Warn(0, "任务「%s」的定时表达式无效: %v", name, err)
+		}
+	}
+	e.schedMu.Lock()
+	old := e.cron
+	e.cron = c
+	e.schedMu.Unlock()
+	if old != nil {
+		old.Stop()
+	}
+	c.Start()
+}
+
+// ValidateCron checks a cron expression.
+func ValidateCron(expr string) error {
+	if strings.TrimSpace(expr) == "" {
+		return nil
+	}
+	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	_, err := parser.Parse(expr)
+	return err
+}
+
+func (a *ActiveRun) Snapshot() Snapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return Snapshot{
+		RunID:    a.RunID,
+		JobID:    a.JobID,
+		JobName:  a.JobName,
+		Trigger:  a.Trigger,
+		Started:  a.Started.Unix(),
+		Total:    a.total,
+		OK:       a.ok,
+		Skipped:  a.skipped,
+		Failed:   a.failed,
+		Bytes:    a.bytes,
+		Current:  a.current,
+		Progress: a.progress,
+	}
+}
+
+func (a *ActiveRun) setTotal(n int) {
+	a.mu.Lock()
+	a.total = n
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) setCurrent(name string) {
+	a.mu.Lock()
+	a.current = name
+	a.progress = 0
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) setProgress(p int) {
+	if p < 0 {
+		p = 0
+	}
+	if p > 100 {
+		p = 100
+	}
+	a.mu.Lock()
+	a.progress = p
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) addResult(status string, size int64) {
+	a.mu.Lock()
+	switch status {
+	case "success":
+		a.ok++
+		a.bytes += size
+	case "skipped":
+		a.skipped++
+	case "failed":
+		a.failed++
+	}
+	a.mu.Unlock()
+}
+
+// defaultVideoExts is used when a job leaves the extension list empty.
+const defaultVideoExts = "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso,m3u8"
+
+func allowedExt(name, exts string) bool {
+	exts = strings.TrimSpace(exts)
+	if exts == "" {
+		exts = defaultVideoExts
+	}
+	if exts == "*" {
+		return true
+	}
+	lower := strings.ToLower(name)
+	dot := strings.LastIndex(lower, ".")
+	if dot < 0 {
+		return false
+	}
+	ext := lower[dot+1:]
+	for _, item := range strings.FieldsFunc(exts, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t'
+	}) {
+		if strings.TrimPrefix(strings.ToLower(item), ".") == ext {
+			return true
+		}
+	}
+	return false
+}
+
+func isIgnorable(name string) bool {
+	lower := strings.ToLower(name)
+	if cas.IsName(lower) {
+		return true
+	}
+	if strings.HasPrefix(lower, ".") {
+		return true
+	}
+	for _, suffix := range []string{".part", ".tmp", ".downloading", ".!qb", ".aria2"} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}

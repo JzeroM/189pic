@@ -1,0 +1,7 @@
+/data
+/q2tcas
+*.log
+*.db
+*.db-wal
+*.db-shm
+/tmp

@@ -1,0 +1,609 @@
+package cloud189
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	mrand "math/rand"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	accountType = "02"
+	appID       = "8025431004"
+	clientType  = "10020"
+	version     = "6.2"
+
+	webURL    = "https://cloud.189.cn"
+	authURL   = "https://open.e.189.cn"
+	apiURL    = "https://api.cloud.189.cn"
+	uploadURL = "https://upload.cloud.189.cn"
+
+	returnURL  = "https://m.cloud.189.cn/zhuanti/2020/loginErrorPc/index.html"
+	clientPC   = "TELEPC"
+	channelID  = "web_cloud.189.cn"
+	userAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	defaultFID = "-11"
+)
+
+// Token is the persisted login state.
+type Token struct {
+	LoginName     string `json:"loginName"`
+	SessionKey    string `json:"sessionKey"`
+	SessionSecret string `json:"sessionSecret"`
+	AccessToken   string `json:"accessToken"`
+	RefreshToken  string `json:"refreshToken"`
+}
+
+// CaptchaRequired is returned by Login when 189 asks for a verification code.
+type CaptchaRequired struct {
+	Image   string
+	Message string
+}
+
+func (e *CaptchaRequired) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "189 account requires an image verification code"
+}
+
+// Options configures a client.
+type Options struct {
+	Username string
+	Password string
+	Token    *Token
+	// OnToken is called whenever the login state changes (e.g. token refresh).
+	OnToken func(Token)
+}
+
+// Client talks to the 189 personal cloud API.
+type Client struct {
+	username string
+	password string
+
+	mu    sync.Mutex
+	http  *http.Client
+	token *Token
+
+	onToken func(Token)
+}
+
+// New creates a client. Call Init before use.
+func New(opts Options) *Client {
+	jar, _ := cookiejar.New(nil)
+	c := &Client{
+		username: opts.Username,
+		password: opts.Password,
+		onToken:  opts.OnToken,
+		http: &http.Client{
+			Jar:     jar,
+			Timeout: 0, // large uploads/downloads need no global timeout
+		},
+	}
+	if opts.Token != nil && opts.Token.SessionKey != "" {
+		t := *opts.Token
+		c.token = &t
+	}
+	return c
+}
+
+// LoggedIn reports whether a token is present.
+func (c *Client) LoggedIn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token != nil && c.token.SessionKey != ""
+}
+
+// Token returns a copy of the current token.
+func (c *Client) Token() *Token {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == nil {
+		return nil
+	}
+	t := *c.token
+	return &t
+}
+
+func (c *Client) setToken(t *Token) {
+	c.mu.Lock()
+	c.token = t
+	cb := c.onToken
+	c.mu.Unlock()
+	if cb != nil && t != nil {
+		cb(*t)
+	}
+}
+
+// Init restores a saved session or performs a password login.
+func (c *Client) Init(ctx context.Context) error {
+	if c.LoggedIn() {
+		if err := c.refreshSession(ctx); err == nil {
+			return nil
+		}
+	}
+	return c.Login(ctx, "")
+}
+
+// Login performs the password login flow. An empty captcha is fine when the
+// account does not require one; otherwise a *CaptchaRequired is returned.
+func (c *Client) Login(ctx context.Context, captcha string) error {
+	base, err := c.initBaseParams(ctx)
+	if err != nil {
+		return fmt.Errorf("获取登录参数失败: %w", err)
+	}
+	var conf encryptConfResp
+	if err := c.authRequest(ctx, http.MethodPost, authURL+"/api/logbox/config/encryptConf.do",
+		url.Values{"appId": {appID}}, nil, &conf); err != nil {
+		return fmt.Errorf("获取加密配置失败: %w", err)
+	}
+	pubKey := "-----BEGIN PUBLIC KEY-----\n" + conf.Data.PubKey + "\n-----END PUBLIC KEY-----"
+	encUser, err := rsaEncrypt(pubKey, c.username)
+	if err != nil {
+		return fmt.Errorf("加密账号失败: %w", err)
+	}
+	encPass, err := rsaEncrypt(pubKey, c.password)
+	if err != nil {
+		return fmt.Errorf("加密密码失败: %w", err)
+	}
+	encUser = conf.Data.Pre + encUser
+	encPass = conf.Data.Pre + encPass
+
+	// Probe whether a captcha is needed.
+	needResp, err := c.authRaw(ctx, http.MethodPost, authURL+"/api/logbox/oauth2/needcaptcha.do",
+		url.Values{"appKey": {appID}, "accountType": {accountType}, "userName": {encUser}},
+		map[string]string{"REQID": base.ReqID})
+	if err != nil {
+		return fmt.Errorf("验证码检测失败: %w", err)
+	}
+	needCaptcha := strings.TrimSpace(string(needResp)) != "0"
+	if needCaptcha && captcha == "" {
+		img, ierr := c.fetchCaptcha(ctx, base)
+		if ierr != nil {
+			return fmt.Errorf("账号需要验证码，且获取验证码失败: %w", ierr)
+		}
+		return &CaptchaRequired{Image: img}
+	}
+
+	var login loginResp
+	err = c.authRequest(ctx, http.MethodPost, authURL+"/api/logbox/oauth2/loginSubmit.do",
+		url.Values{
+			"appKey":       {appID},
+			"accountType":  {accountType},
+			"userName":     {encUser},
+			"password":     {encPass},
+			"validateCode": {captcha},
+			"captchaToken": {base.CaptchaToken},
+			"returnUrl":    {returnURL},
+			"dynamicCheck": {"FALSE"},
+			"clientType":   {clientType},
+			"cb_SaveName":  {"1"},
+			"isOauth2":     {"false"},
+			"state":        {""},
+			"paramId":      {base.ParamID},
+		},
+		map[string]string{"REQID": base.ReqID, "lt": base.Lt},
+		&login)
+	if err != nil {
+		return fmt.Errorf("登录请求失败: %w", err)
+	}
+	if login.ToURL == "" {
+		msg := login.Msg
+		if msg == "" {
+			msg = "未获取到登录跳转地址，账号或密码可能错误"
+		}
+		return errors.New(msg)
+	}
+
+	var token appSessionResp
+	reqURL := apiURL + "/getSessionForPC.action?" + clientSuffix().Encode() + "&redirectURL=" + url.QueryEscape(login.ToURL)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
+	req.Header.Set("X-Request-ID", randomID())
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Referer", webURL)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("获取会话失败: %w", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var erron RespErr
+	_ = json.Unmarshal(body, &erron)
+	if erron.HasError() {
+		return &erron
+	}
+	if err := json.Unmarshal(body, &token); err != nil {
+		return fmt.Errorf("解析会话失败: %w", err)
+	}
+	if token.SessionKey == "" {
+		return fmt.Errorf("登录失败: %s", token.ResMessage)
+	}
+	c.setToken(&Token{
+		LoginName:     token.LoginName,
+		SessionKey:    token.SessionKey,
+		SessionSecret: token.SessionSecret,
+		AccessToken:   token.AccessToken,
+		RefreshToken:  token.RefreshToken,
+	})
+	return nil
+}
+
+func (c *Client) initBaseParams(ctx context.Context) (*baseLoginParam, error) {
+	jar, _ := cookiejar.New(nil)
+	c.http.Jar = jar
+	u := webURL + "/api/portal/unifyLoginForPC.action?" + url.Values{
+		"appId":      {appID},
+		"clientType": {clientType},
+		"returnURL":  {returnURL},
+		"timeStamp":  {fmt.Sprint(time.Now().UnixMilli())},
+	}.Encode()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	text := string(body)
+	extract := func(re string) string {
+		m := regexp.MustCompile(re).FindStringSubmatch(text)
+		if len(m) < 2 {
+			return ""
+		}
+		return m[1]
+	}
+	p := &baseLoginParam{
+		CaptchaToken: extract(`'captchaToken' value='(.+?)'`),
+		Lt:           extract(`lt = "(.+?)"`),
+		ParamID:      extract(`paramId = "(.+?)"`),
+		ReqID:        extract(`reqId = "(.+?)"`),
+	}
+	if p.Lt == "" || p.ReqID == "" {
+		return nil, fmt.Errorf("无法解析登录页面参数")
+	}
+	return p, nil
+}
+
+func (c *Client) fetchCaptcha(ctx context.Context, base *baseLoginParam) (string, error) {
+	u := authURL + "/api/logbox/oauth2/picCaptcha.do?" + url.Values{
+		"token": {base.CaptchaToken},
+		"REQID": {base.ReqID},
+		"rnd":   {fmt.Sprint(time.Now().UnixMilli())},
+	}.Encode()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	img, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if len(img) < 20 {
+		return "", fmt.Errorf("验证码图片为空")
+	}
+	return "data:image/png;base64," + base64Encode(img), nil
+}
+
+func (c *Client) authRaw(ctx context.Context, method, rawURL string, form url.Values, headers map[string]string) ([]byte, error) {
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Referer", webURL)
+	req.Header.Set("Accept", "application/json;charset=UTF-8")
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (c *Client) authRequest(ctx context.Context, method, rawURL string, form url.Values, headers map[string]string, out any) error {
+	data, err := c.authRaw(ctx, method, rawURL, form, headers)
+	if err != nil {
+		return err
+	}
+	if out != nil {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+// refreshSession renews the short-lived sessionKey using the access token.
+func (c *Client) refreshSession(ctx context.Context) error {
+	tok := c.Token()
+	if tok == nil || tok.AccessToken == "" {
+		return errors.New("no access token")
+	}
+	u := apiURL + "/getSessionForPC.action?" + clientSuffix().Encode() + "&appId=" + appID + "&accessToken=" + url.QueryEscape(tok.AccessToken)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("X-Request-ID", randomID())
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Referer", webURL)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var erron RespErr
+	_ = json.Unmarshal(body, &erron)
+	if erron.HasError() {
+		if fmt.Sprint(erron.ResCode) == "UserInvalidOpenToken" || strings.Contains(string(body), "UserInvalidOpenToken") {
+			return c.refreshToken(ctx)
+		}
+		return &erron
+	}
+	var session userSessionResp
+	if err := json.Unmarshal(body, &session); err != nil {
+		return err
+	}
+	if session.SessionKey == "" {
+		return fmt.Errorf("刷新会话失败: %s", session.ResMessage)
+	}
+	updated := *tok
+	updated.SessionKey = session.SessionKey
+	updated.SessionSecret = session.SessionSecret
+	updated.LoginName = session.LoginName
+	c.setToken(&updated)
+	return nil
+}
+
+func (c *Client) refreshToken(ctx context.Context) error {
+	tok := c.Token()
+	if tok == nil || tok.RefreshToken == "" {
+		return errors.New("refresh token is empty")
+	}
+	data, err := c.authRaw(ctx, http.MethodPost, authURL+"/api/oauth2/refreshToken.do",
+		url.Values{
+			"clientId":     {appID},
+			"refreshToken": {tok.RefreshToken},
+			"grantType":    {"refresh_token"},
+			"format":       {"json"},
+		}, nil)
+	if err != nil {
+		return err
+	}
+	var erron RespErr
+	_ = json.Unmarshal(data, &erron)
+	if erron.HasError() {
+		return &erron
+	}
+	var token appSessionResp
+	if err := json.Unmarshal(data, &token); err != nil {
+		return err
+	}
+	if token.AccessToken == "" {
+		return fmt.Errorf("刷新 token 失败")
+	}
+	updated := *tok
+	updated.AccessToken = token.AccessToken
+	updated.RefreshToken = token.RefreshToken
+	c.setToken(&updated)
+	return c.refreshSession(ctx)
+}
+
+// ensureSession refreshes the session once; callers retry on auth errors.
+func (c *Client) ensureSession(ctx context.Context) error {
+	if err := c.refreshSession(ctx); err == nil {
+		return nil
+	}
+	if c.username == "" || c.password == "" {
+		return errors.New("天翼登录已失效，请重新登录")
+	}
+	return c.Login(ctx, "")
+}
+
+// TokenError marks errors that can be fixed by logging in again.
+type TokenError struct{ Err error }
+
+func (e *TokenError) Error() string {
+	return "天翼登录已失效，请重新登录: " + e.Err.Error()
+}
+func (e *TokenError) Unwrap() error { return e.Err }
+
+// request performs a signed API call. params are AES encrypted and signed;
+// form is sent as a regular form body.
+func (c *Client) request(ctx context.Context, method, rawURL string, params Params, form url.Values, out any) ([]byte, error) {
+	return c.requestRetry(ctx, method, rawURL, params, form, out, true)
+}
+
+func (c *Client) requestRetry(ctx context.Context, method, rawURL string, params Params, form url.Values, out any, allowRefresh bool) ([]byte, error) {
+	tok := c.Token()
+	if tok == nil || tok.SessionKey == "" {
+		return nil, &TokenError{Err: errors.New("not logged in")}
+	}
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, err
+	}
+	q := req.URL.Query()
+	for k, v := range clientSuffix() {
+		q.Set(k, v[0])
+	}
+	paramsData := encryptParams(params, tok.SessionSecret)
+	if paramsData != "" {
+		q.Set("params", paramsData)
+	}
+	req.URL.RawQuery = q.Encode()
+	date := time.Now().UTC().Format(http.TimeFormat)
+	req.Header.Set("Date", date)
+	req.Header.Set("SessionKey", tok.SessionKey)
+	req.Header.Set("X-Request-ID", randomID())
+	req.Header.Set("Signature", sign(tok.SessionSecret, tok.SessionKey, method, rawURL, date, paramsData))
+	req.Header.Set("Accept", "application/json;charset=UTF-8")
+	req.Header.Set("Referer", webURL)
+	req.Header.Set("User-Agent", userAgent)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(string(data), "InvalidSessionKey") || strings.Contains(string(data), "userSessionBO is null") {
+		if allowRefresh {
+			if err := c.ensureSession(ctx); err != nil {
+				return nil, &TokenError{Err: err}
+			}
+			return c.requestRetry(ctx, method, rawURL, params, form, out, false)
+		}
+		return nil, &TokenError{Err: errors.New("session expired")}
+	}
+	var erron RespErr
+	if json.Unmarshal(data, &erron) != nil {
+		_ = xml.Unmarshal(data, &erron)
+	}
+	if erron.HasError() {
+		return nil, &erron
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			return nil, fmt.Errorf("解析响应失败: %w (body: %.300s)", err, string(data))
+		}
+	}
+	return data, nil
+}
+
+func clientSuffix() url.Values {
+	v := url.Values{}
+	v.Set("clientType", clientPC)
+	v.Set("version", version)
+	v.Set("channelId", channelID)
+	v.Set("rand", fmt.Sprintf("%d_%d", mrand.Int63n(1e5), mrand.Int63n(1e10)))
+	return v
+}
+
+func sign(sessionSecret, sessionKey, method, rawURL, date, params string) string {
+	u, _ := url.Parse(rawURL)
+	uri := ""
+	if u != nil {
+		uri = u.Path
+	}
+	data := fmt.Sprintf("SessionKey=%s&Operate=%s&RequestURI=%s&Date=%s", sessionKey, method, uri, date)
+	if params != "" {
+		data += "&params=" + params
+	}
+	mac := hmac.New(sha1.New, []byte(sessionSecret))
+	mac.Write([]byte(data))
+	return strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
+}
+
+func encryptParams(params Params, sessionSecret string) string {
+	if len(params) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(params[k])
+	}
+	key := sessionSecret
+	if len(key) > 16 {
+		key = key[:16]
+	}
+	plain := pkcs7Pad([]byte(b.String()), aes.BlockSize)
+	block, err := aes.NewCipher([]byte(key))
+	if err != nil {
+		return ""
+	}
+	enc := make([]byte, len(plain))
+	for off := 0; off < len(plain); off += aes.BlockSize {
+		block.Encrypt(enc[off:off+aes.BlockSize], plain[off:off+aes.BlockSize])
+	}
+	return strings.ToUpper(hex.EncodeToString(enc))
+}
+
+func pkcs7Pad(data []byte, blockSize int) []byte {
+	padding := blockSize - len(data)%blockSize
+	return append(data, bytes.Repeat([]byte{byte(padding)}, padding)...)
+}
+
+func rsaEncrypt(publicKey, data string) (string, error) {
+	block, _ := pem.Decode([]byte(publicKey))
+	if block == nil {
+		return "", errors.New("invalid public key")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	pub, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return "", errors.New("not an rsa public key")
+	}
+	enc, err := rsa.EncryptPKCS1v15(rand.Reader, pub, []byte(data))
+	if err != nil {
+		return "", err
+	}
+	return strings.ToUpper(hex.EncodeToString(enc)), nil
+}
+
+func randomID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func base64Encode(b []byte) string { return base64.StdEncoding.EncodeToString(b) }

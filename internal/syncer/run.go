@@ -1,0 +1,550 @@
+package syncer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/JzeroM/q2tcas/internal/cas"
+	"github.com/JzeroM/q2tcas/internal/cloud189"
+	"github.com/JzeroM/q2tcas/internal/quark"
+	"github.com/JzeroM/q2tcas/internal/store"
+)
+
+type sourceFile struct {
+	entry  quark.Entry
+	relDir string
+	src    string
+}
+
+type runState struct {
+	engine *Engine
+	job    *store.Job
+	ar     *ActiveRun
+	q      *quark.Client
+	c      *cloud189.Client
+
+	targetRootID string
+	dirIDs       map[string]string
+	casNames     map[string]map[string]bool
+}
+
+func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
+	status := "success"
+	errMsg := ""
+	var fatal error
+	defer func() {
+		if fatal != nil {
+			errMsg = fatal.Error()
+			status = "failed"
+		}
+		if ctx.Err() != nil {
+			status = "canceled"
+		}
+		snap := ar.Snapshot()
+		if status == "success" && snap.Failed > 0 {
+			if snap.OK+snap.Skipped > 0 {
+				status = "partial"
+			} else {
+				status = "failed"
+			}
+		}
+		_ = e.st.FinishRun(ar.RunID, status, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes, errMsg)
+		ar.mu.Lock()
+		ar.done = true
+		ar.progress = 100
+		ar.mu.Unlock()
+		e.mu.Lock()
+		delete(e.active, job.ID)
+		e.mu.Unlock()
+		switch status {
+		case "success":
+			e.logs.Info(ar.RunID, "任务「%s」完成：成功 %d，跳过 %d，失败 %d，流量 %s",
+				job.Name, snap.OK, snap.Skipped, snap.Failed, humanBytes(snap.Bytes))
+		case "canceled":
+			e.logs.Warn(ar.RunID, "任务「%s」已停止", job.Name)
+		default:
+			e.logs.Error(ar.RunID, "任务「%s」结束（%s）：成功 %d，跳过 %d，失败 %d %s",
+				job.Name, status, snap.OK, snap.Skipped, snap.Failed, errMsg)
+		}
+	}()
+
+	e.mu.Lock()
+	q := e.quarkCli
+	c := e.c189
+	e.mu.Unlock()
+	if q == nil || c == nil {
+		fatal = errors.New("云盘客户端未初始化")
+		return
+	}
+	if strings.TrimSpace(q.Cookie()) == "" || !strings.Contains(q.Cookie(), "=") {
+		fatal = errors.New("未配置夸克 Cookie")
+		return
+	}
+	if err := e.ensureTianyi(ctx, c); err != nil {
+		fatal = err
+		return
+	}
+
+	rootFID, err := q.ResolvePath(ctx, job.SourcePath)
+	if err != nil {
+		fatal = fmt.Errorf("解析夸克源目录失败: %w", err)
+		return
+	}
+	targetRootID, err := c.EnsureDir(ctx, job.TargetPath)
+	if err != nil {
+		fatal = fmt.Errorf("准备天翼目标目录失败: %w", err)
+		return
+	}
+	st := &runState{
+		engine:       e,
+		job:          job,
+		ar:           ar,
+		q:            q,
+		c:            c,
+		targetRootID: targetRootID,
+		dirIDs:       map[string]string{"": targetRootID},
+		casNames:     map[string]map[string]bool{},
+	}
+
+	files, err := e.scan(ctx, q, rootFID, job)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
+		return
+	}
+	ar.setTotal(len(files))
+	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
+	e.logs.Info(ar.RunID, "扫描完成，共 %d 个待处理视频", len(files))
+	if len(files) == 0 {
+		return
+	}
+
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return
+		}
+		ar.setCurrent(path.Join(f.relDir, f.entry.Name))
+		status := e.processFile(ctx, st, f)
+		ar.addResult(status, f.entry.Size)
+		snap := ar.Snapshot()
+		_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
+	}
+}
+
+func (e *Engine) ensureTianyi(ctx context.Context, c *cloud189.Client) error {
+	if c.LoggedIn() {
+		return nil
+	}
+	cfg := e.st.Config()
+	if cfg.TianyiUsername == "" || cfg.TianyiPassword == "" {
+		return errors.New("未配置天翼账号，请先在设置中登录")
+	}
+	loginCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if err := c.Login(loginCtx, ""); err != nil {
+		var capErr *cloud189.CaptchaRequired
+		if errors.As(err, &capErr) {
+			return errors.New("天翼登录需要验证码，请到设置中手动登录一次")
+		}
+		return fmt.Errorf("天翼登录失败: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) scan(ctx context.Context, q *quark.Client, rootFID string, job *store.Job) ([]sourceFile, error) {
+	var out []sourceFile
+	var walk func(fid, rel string) error
+	walk = func(fid, rel string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries, err := q.List(ctx, fid)
+		if err != nil {
+			return err
+		}
+		for _, en := range entries {
+			if en.IsDir {
+				if err := walk(en.FID, path.Join(rel, en.Name)); err != nil {
+					return err
+				}
+				continue
+			}
+			if en.Size <= 0 || isIgnorable(en.Name) || !allowedExt(en.Name, job.Exts) {
+				continue
+			}
+			out = append(out, sourceFile{
+				entry:  en,
+				relDir: rel,
+				src:    "/" + strings.TrimPrefix(path.Join(job.SourcePath, rel, en.Name), "/"),
+			})
+		}
+		return nil
+	}
+	if err := walk(rootFID, ""); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
+	if id, ok := st.dirIDs[rel]; ok {
+		return id, nil
+	}
+	parent := path.Dir(rel)
+	if parent == "." {
+		parent = ""
+	}
+	parentID, err := st.targetDir(ctx, parent)
+	if err != nil {
+		return "", err
+	}
+	name := path.Base(rel)
+	found, err := st.c.Find(ctx, parentID, name)
+	if err != nil {
+		return "", err
+	}
+	if found != nil && found.IsDir {
+		st.dirIDs[rel] = found.ID
+		return found.ID, nil
+	}
+	if found != nil {
+		return "", fmt.Errorf("目标目录 %s 已存在同名文件", rel)
+	}
+	id, err := st.c.Mkdir(ctx, parentID, name)
+	if err != nil {
+		return "", err
+	}
+	st.dirIDs[rel] = id
+	return id, nil
+}
+
+func (st *runState) casExists(relDir, casName string) bool {
+	set, ok := st.casNames[relDir]
+	if !ok {
+		return false
+	}
+	return set[casName]
+}
+
+func (st *runState) markCAS(relDir, casName string) {
+	if st.casNames[relDir] == nil {
+		st.casNames[relDir] = map[string]bool{}
+	}
+	st.casNames[relDir][casName] = true
+}
+
+func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) string {
+	job := st.job
+	ar := st.ar
+	casName := cas.FileName(f.entry.Name)
+
+	dirID, err := st.targetDir(ctx, f.relDir)
+	if err != nil {
+		e.logs.Error(ar.RunID, "准备目录失败 %s: %v", f.relDir, err)
+		return "failed"
+	}
+	if st.casNames[f.relDir] == nil {
+		entries, lerr := st.c.List(ctx, dirID)
+		if lerr != nil {
+			e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
+			return "failed"
+		}
+		set := map[string]bool{}
+		for _, en := range entries {
+			if !en.IsDir {
+				set[en.Name] = true
+			}
+		}
+		st.casNames[f.relDir] = set
+	}
+	targetPath := path.Join(job.TargetPath, f.relDir, casName)
+	targetPath = "/" + strings.TrimPrefix(targetPath, "/")
+
+	done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
+	if err != nil {
+		e.logs.Warn(ar.RunID, "读取同步记录失败: %v", err)
+	}
+	hasCAS := st.casExists(f.relDir, casName)
+
+	if hasCAS && (done != nil || job.SkipExistingCAS) {
+		if done == nil {
+			_ = e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), casName)
+		}
+		e.logs.Info(ar.RunID, "跳过（目标已有 CAS）：%s", f.src)
+		if job.DeleteSource {
+			if derr := st.q.Delete(ctx, f.entry.FID); derr != nil {
+				e.logs.Warn(ar.RunID, "跳过处理，但删除夸克源文件失败 %s: %v", f.entry.Name, derr)
+			} else {
+				e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+			}
+		}
+		return "skipped"
+	}
+
+	itemID, err := e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
+	if err != nil {
+		e.logs.Error(ar.RunID, "写入运行记录失败: %v", err)
+	}
+	fail := func(msg string) string {
+		e.logs.Error(ar.RunID, "%s: %s", f.entry.Name, msg)
+		if itemID > 0 {
+			_ = e.st.UpdateRunItem(itemID, "failed", ar.Snapshot().Progress, msg, true)
+		}
+		return "failed"
+	}
+
+	e.logs.Info(ar.RunID, "开始处理：%s（%s）", f.src, humanBytes(f.entry.Size))
+	sliceSize := cas.SliceSize(f.entry.Size)
+	if v := os.Getenv("Q2T_SLICE_SIZE"); v != "" {
+		var custom int64
+		if _, err := fmt.Sscan(v, &custom); err == nil && custom > 0 {
+			sliceSize = custom
+			e.logs.Warn(ar.RunID, "使用环境变量覆盖分片大小: %s", humanBytes(sliceSize))
+		}
+	}
+	ar.setProgress(1)
+
+	tmpPath, md5Hex, sliceMD5, sliceB64s, err := e.downloadToTemp(ctx, ar, st.q, f, sliceSize)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			if itemID > 0 {
+				_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, "已停止", true)
+			}
+			return "failed"
+		}
+		return fail("下载失败: " + shortErr(err))
+	}
+	defer os.Remove(tmpPath)
+	ar.setProgress(62)
+
+	src, err := os.Open(tmpPath)
+	if err != nil {
+		return fail("打开临时文件失败: " + shortErr(err))
+	}
+	uploaded, err := st.c.Upload(ctx, cloud189.UploadOptions{
+		ParentID:  dirID,
+		Name:      f.entry.Name,
+		Size:      f.entry.Size,
+		SliceSize: sliceSize,
+		MD5:       md5Hex,
+		SliceMD5:  sliceMD5,
+		SliceB64s: sliceB64s,
+		Source:    src,
+		Threads:   job.Threads,
+		Overwrite: true,
+		Progress: func(done int64) {
+			if f.entry.Size > 0 {
+				ar.setProgress(62 + int(done*33/f.entry.Size))
+			}
+		},
+	})
+	src.Close()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			if itemID > 0 {
+				_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, "已停止", true)
+			}
+			return "failed"
+		}
+		return fail("上传天翼失败: " + shortErr(err))
+	}
+	if uploaded.ID == "" {
+		return fail("提交上传成功但未返回文件 ID")
+	}
+	ar.setProgress(95)
+
+	info := &cas.Info{
+		Name:      f.entry.Name,
+		Size:      f.entry.Size,
+		MD5:       strings.ToUpper(md5Hex),
+		SliceMD5:  strings.ToUpper(sliceMD5),
+		SliceSize: sliceSize,
+	}
+	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
+		// The real file was uploaded but is unusable without its CAS; remove it
+		// so a failed run does not waste cloud space. The Quark source is kept.
+		if cleanupErr := st.c.DeleteFile(context.Background(), uploaded.ID, f.entry.Name); cleanupErr != nil {
+			e.logs.Warn(ar.RunID, "生成 CAS 失败后清理天翼实体文件也失败: %v", cleanupErr)
+		}
+		return fail("生成 CAS 失败: " + shortErr(err))
+	}
+	st.markCAS(f.relDir, casName)
+	ar.setProgress(97)
+	e.logs.Info(ar.RunID, "已生成 CAS：%s", casName)
+
+	if err := st.c.DeleteFile(ctx, uploaded.ID, f.entry.Name); err != nil {
+		return fail("删除天翼源文件失败: " + shortErr(err))
+	}
+	e.logs.Info(ar.RunID, "已删除天翼源文件，仅保留 %s", casName)
+
+	if err := e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), casName); err != nil {
+		e.logs.Warn(ar.RunID, "写入同步记录失败: %v", err)
+	}
+
+	if job.DeleteSource {
+		if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+			e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
+		} else {
+			e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+		}
+	}
+	ar.setProgress(100)
+	if itemID > 0 {
+		_ = e.st.UpdateRunItem(itemID, "success", 100, "", true)
+	}
+	return "success"
+}
+
+func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, sourceName string, info *cas.Info) (*cloud189.Entry, error) {
+	data, err := cas.Encode(info)
+	if err != nil {
+		return nil, err
+	}
+	h := cas.NewHasher(cas.DefaultSliceSize)
+	if _, err := h.Write(data); err != nil {
+		return nil, err
+	}
+	md5Hex, sliceMD5, _ := h.Sum()
+	return c.Upload(ctx, cloud189.UploadOptions{
+		ParentID:  parentID,
+		Name:      cas.FileName(sourceName),
+		Size:      int64(len(data)),
+		SliceSize: cas.DefaultSliceSize,
+		MD5:       md5Hex,
+		SliceMD5:  sliceMD5,
+		SliceB64s: h.SliceB64s(),
+		Source:    bytes.NewReader(data),
+		Threads:   1,
+		Overwrite: true,
+	})
+}
+
+func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64) (string, string, string, []string, error) {
+	tmpDir := e.tempDir()
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return "", "", "", nil, err
+	}
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if ctx.Err() != nil {
+			return "", "", "", nil, ctx.Err()
+		}
+		if attempt > 1 {
+			e.logs.Warn(ar.RunID, "下载重试 %d/3：%s", attempt, f.entry.Name)
+			select {
+			case <-ctx.Done():
+				return "", "", "", nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 3 * time.Second):
+			}
+		}
+		tmpPath := filepath.Join(tmpDir, fmt.Sprintf("q2t-%d-%d.part", ar.RunID, time.Now().UnixNano()))
+		md5Hex, sliceMD5, b64s, err := e.downloadOnce(ctx, ar, q, f, sliceSize, tmpPath)
+		if err == nil {
+			return tmpPath, md5Hex, sliceMD5, b64s, nil
+		}
+		os.Remove(tmpPath)
+		if ctx.Err() != nil {
+			return "", "", "", nil, ctx.Err()
+		}
+		lastErr = err
+	}
+	return "", "", "", nil, lastErr
+}
+
+func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, sliceSize int64, tmpPath string) (string, string, []string, error) {
+	link, headers, err := q.DownloadLink(ctx, f.entry.FID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	body, _, err := q.OpenDownload(ctx, quark.DownloadInfo{URL: link, Header: headers}, 0)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer body.Close()
+
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer out.Close()
+
+	hasher := cas.NewHasher(sliceSize)
+	counter := &progressReader{
+		r:      body,
+		total:  f.entry.Size,
+		last:   time.Now(),
+		update: func(p int) { ar.setProgress(p * 60 / 100) },
+	}
+	buf := make([]byte, 1024*1024)
+	written, err := io.CopyBuffer(io.MultiWriter(out, hasher), counter, buf)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if f.entry.Size > 0 && written != f.entry.Size {
+		return "", "", nil, fmt.Errorf("下载大小不一致: 期望 %d，实际 %d", f.entry.Size, written)
+	}
+	md5Hex, sliceMD5, _ := hasher.Sum()
+	return md5Hex, sliceMD5, hasher.SliceB64s(), nil
+}
+
+func (e *Engine) tempDir() string {
+	cfg := e.st.Config()
+	if strings.TrimSpace(cfg.TempDir) != "" {
+		return cfg.TempDir
+	}
+	return filepath.Join("data", "tmp")
+}
+
+type progressReader struct {
+	r      io.Reader
+	read   int64
+	total  int64
+	last   time.Time
+	update func(int)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.read += int64(n)
+	if p.update != nil && time.Since(p.last) > 500*time.Millisecond {
+		p.last = time.Now()
+		if p.total > 0 {
+			p.update(int(p.read * 100 / p.total))
+		}
+	}
+	return n, err
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func shortErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
+}

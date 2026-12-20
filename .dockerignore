@@ -1,0 +1,7 @@
+.git
+.github
+data
+q2tcas
+*.db
+*.log
+.clawbench

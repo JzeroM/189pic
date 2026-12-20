@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quark2Tianyi · CAS 同步</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="loginPage" class="login-page">
+  <form id="loginForm" class="login-card">
+    <div class="brand-mark">Q2T</div>
+    <h1>Quark2Tianyi CAS</h1>
+    <p class="muted">夸克 → 天翼云盘 · 自动生成 .cas 元数据</p>
+    <label class="field">
+      <span>管理密码</span>
+      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="默认 admin" required>
+    </label>
+    <button class="btn primary block" type="submit">登录</button>
+    <p id="loginError" class="error-text"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark small">Q2T</span>
+      <div>
+        <strong>Quark2Tianyi</strong>
+        <small>CAS 同步</small>
+      </div>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-view="overview">概览</button>
+      <button class="tab" data-view="jobs">同步任务</button>
+      <button class="tab" data-view="runs">运行记录</button>
+      <button class="tab" data-view="settings">设置</button>
+    </nav>
+    <div class="top-actions">
+      <span id="healthDot" class="dot" title="服务状态"></span>
+      <button id="logoutBtn" class="btn ghost small">退出</button>
+    </div>
+  </header>
+
+  <div id="defaultPwdBanner" class="banner warn hidden">
+    当前使用的是默认密码，请前往「设置」修改管理密码。
+  </div>
+
+  <main>
+    <section id="view-overview" class="view active">
+      <div class="grid stats">
+        <div class="card account-card" id="quarkCard">
+          <div class="card-head"><span class="cloud-dot quark"></span>夸克网盘</div>
+          <div class="capacity" id="quarkCapacity"><span class="skeleton">读取中…</span></div>
+          <div class="muted small" id="quarkSub">源文件下载</div>
+        </div>
+        <div class="card account-card" id="tianyiCard">
+          <div class="card-head"><span class="cloud-dot tianyi"></span>天翼云盘</div>
+          <div class="capacity" id="tianyiCapacity"><span class="skeleton">读取中…</span></div>
+          <div class="muted small" id="tianyiSub">目标 + CAS 存储</div>
+        </div>
+        <div class="card">
+          <div class="card-head">运行概况</div>
+          <div class="metric-row">
+            <div><b id="statFiles">0</b><span>已完成文件</span></div>
+            <div><b id="statBytes">0 B</b><span>累计流量</span></div>
+            <div><b id="statRuns">0</b><span>运行次数</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head between">
+          <span>正在运行</span>
+          <span class="muted small" id="uptime"></span>
+        </div>
+        <div id="activeList" class="active-list empty">暂无运行中的任务</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head between">
+          <span>最近运行</span>
+          <button class="btn ghost small" data-goto="runs">查看全部</button>
+        </div>
+        <div id="recentRuns" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section id="view-jobs" class="view">
+      <div class="section-head">
+        <div>
+          <h2>同步任务</h2>
+          <p class="muted">夸克目录中的视频会复制到天翼目录，生成 .cas 后删除两边的源文件。</p>
+        </div>
+        <button id="addJobBtn" class="btn primary">新建任务</button>
+      </div>
+      <div id="jobsList" class="jobs-list"></div>
+    </section>
+
+    <section id="view-runs" class="view">
+      <div class="section-head">
+        <div>
+          <h2>运行记录</h2>
+          <p class="muted">点击记录查看每个文件的处理结果与实时日志。</p>
+        </div>
+        <select id="runFilter" class="input compact">
+          <option value="0">全部任务</option>
+        </select>
+      </div>
+      <div id="runsList" class="table-wrap card"></div>
+    </section>
+
+    <section id="view-settings" class="view">
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-head between">
+            <span>夸克网盘</span>
+            <span class="badge" id="quarkBadge">未配置</span>
+          </div>
+          <label class="field">
+            <span>Cookie</span>
+            <textarea id="quarkCookie" rows="5" placeholder="从 pan.quark.cn 浏览器开发者工具复制 Cookie"></textarea>
+          </label>
+          <div class="row">
+            <button id="saveQuarkBtn" class="btn primary">保存</button>
+            <button id="testQuarkBtn" class="btn ghost">测试连接</button>
+          </div>
+          <p class="muted small">需要包含 <code>__puus</code>。Cookie 过期后重新粘贴即可。</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head between">
+            <span>天翼云盘（个人云）</span>
+            <span class="badge" id="tianyiBadge">未登录</span>
+          </div>
+          <label class="field">
+            <span>账号</span>
+            <input id="tianyiUsername" type="text" autocomplete="username" placeholder="手机号 / 邮箱">
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input id="tianyiPassword" type="password" autocomplete="current-password" placeholder="天翼云盘密码">
+          </label>
+          <div id="captchaWrap" class="captcha-wrap hidden">
+            <img id="captchaImg" alt="验证码">
+            <input id="tianyiCaptcha" class="input" placeholder="图片验证码">
+          </div>
+          <div class="row">
+            <button id="saveTianyiBtn" class="btn primary">保存</button>
+            <button id="loginTianyiBtn" class="btn ghost">登录测试</button>
+          </div>
+          <p class="muted small" id="tianyiAccountLine"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">存储与格式</div>
+          <label class="field">
+            <span>临时目录</span>
+            <input id="tempDir" type="text" placeholder="默认 data/tmp">
+          </label>
+          <div class="row">
+            <button id="saveGeneralBtn" class="btn primary">保存</button>
+          </div>
+          <p class="muted small">下载的文件会先落盘到临时目录，上传并生成 CAS 后自动删除。请确保空间足够容纳单个最大视频。</p>
+          <div class="kv">
+            <span>CAS 格式</span>
+            <code>base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})</code>
+          </div>
+          <div class="kv">
+            <span>分片策略</span>
+            <code>≤999 片用 10 MiB；更大文件从 50 MiB 起，最多 1999 片</code>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">修改管理密码</div>
+          <label class="field"><span>当前密码</span><input id="pwdCurrent" type="password"></label>
+          <label class="field"><span>新密码</span><input id="pwdNew" type="password" placeholder="至少 4 位"></label>
+          <div class="row"><button id="changePwdBtn" class="btn primary">修改密码</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 任务编辑 -->
+<div id="jobModal" class="modal hidden">
+  <form id="jobForm" class="modal-card wide">
+    <div class="modal-head">
+      <h3 id="jobModalTitle">新建任务</h3>
+      <button type="button" class="icon-btn" data-close="jobModal">×</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="jobId">
+      <div class="form-grid">
+        <label class="field span2"><span>任务名称</span><input id="jobName" required placeholder="例如：电影 → 天翼归档"></label>
+        <label class="field span2">
+          <span>夸克源目录</span>
+          <div class="input-row">
+            <input id="jobSource" required placeholder="/影视/电影">
+            <button type="button" class="btn ghost small" data-browse="jobSource" data-cloud="quark">浏览</button>
+          </div>
+        </label>
+        <label class="field span2">
+          <span>天翼目标目录</span>
+          <div class="input-row">
+            <input id="jobTarget" required placeholder="/Quark归档">
+            <button type="button" class="btn ghost small" data-browse="jobTarget" data-cloud="tianyi">浏览</button>
+          </div>
+        </label>
+        <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
+        <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="8" value="3"></label>
+        <label class="field">
+          <span>定时</span>
+          <div class="input-row">
+            <input id="jobCron" placeholder="0 */6 * * *">
+            <select id="cronPreset" class="input compact">
+              <option value="">自定义</option>
+              <option value="0 * * * *">每小时</option>
+              <option value="0 */6 * * *">每 6 小时</option>
+              <option value="0 3 * * *">每天 03:00</option>
+              <option value="30 2 * * *">每天 02:30</option>
+            </select>
+          </div>
+        </label>
+        <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用定时任务</span></label>
+        <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（同时删除天翼上传的实体文件，仅保留 .cas）</span></label>
+        <label class="check span2"><input id="jobSkipExisting" type="checkbox" checked><span>目标目录已有同名 .cas 时跳过，不重复下载</span></label>
+      </div>
+      <p id="jobFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" data-close="jobModal">取消</button>
+      <button type="submit" class="btn primary">保存</button>
+    </div>
+  </form>
+</div>
+
+<!-- 运行详情 -->
+<div id="runModal" class="modal hidden">
+  <div class="modal-card extra-wide">
+    <div class="modal-head">
+      <h3 id="runModalTitle">运行详情</h3>
+      <button type="button" class="icon-btn" data-close="runModal">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="runSummary" class="run-summary"></div>
+      <div class="split">
+        <div>
+          <h4>文件</h4>
+          <div id="runItems" class="table-wrap scroll"></div>
+        </div>
+        <div>
+          <h4>日志</h4>
+          <pre id="runLogs" class="logs"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 目录浏览 -->
+<div id="browseModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>选择目录</h3>
+      <button type="button" class="icon-btn" data-close="browseModal">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="breadcrumb" id="browseCrumb"></div>
+      <div id="browseList" class="browse-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" data-close="browseModal">取消</button>
+      <button type="button" class="btn primary" id="browsePick">选择当前目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>

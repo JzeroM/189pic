@@ -1,0 +1,508 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/JzeroM/q2tcas/internal/cloud189"
+
+	_ "modernc.org/sqlite"
+)
+
+// Config is the persisted application configuration.
+type Config struct {
+	AdminPasswordHash string          `json:"adminPasswordHash"`
+	QuarkCookie       string          `json:"quarkCookie"`
+	TianyiUsername    string          `json:"tianyiUsername"`
+	TianyiPassword    string          `json:"tianyiPassword"`
+	TianyiToken       *cloud189.Token `json:"tianyiToken,omitempty"`
+	TempDir           string          `json:"tempDir"`
+}
+
+// Job is a sync task.
+type Job struct {
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	Enabled         bool      `json:"enabled"`
+	SourcePath      string    `json:"sourcePath"`
+	TargetPath      string    `json:"targetPath"`
+	Exts            string    `json:"exts"`
+	Cron            string    `json:"cron"`
+	DeleteSource    bool      `json:"deleteSource"`
+	SkipExistingCAS bool      `json:"skipExistingCas"`
+	Threads         int       `json:"threads"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// Run is one execution of a job.
+type Run struct {
+	ID         int64      `json:"id"`
+	JobID      int64      `json:"jobId"`
+	JobName    string     `json:"jobName"`
+	Trigger    string     `json:"trigger"`
+	Status     string     `json:"status"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Total      int        `json:"total"`
+	OK         int        `json:"ok"`
+	Skipped    int        `json:"skipped"`
+	Failed     int        `json:"failed"`
+	Bytes      int64      `json:"bytes"`
+	Error      string     `json:"error,omitempty"`
+}
+
+// RunItem is one file processed by a run.
+type RunItem struct {
+	ID         int64      `json:"id"`
+	RunID      int64      `json:"runId"`
+	Name       string     `json:"name"`
+	SourcePath string     `json:"sourcePath"`
+	TargetPath string     `json:"targetPath"`
+	Size       int64      `json:"size"`
+	Status     string     `json:"status"`
+	Progress   int        `json:"progress"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+// Done records a successful transfer so later runs can skip it.
+type Done struct {
+	SrcPath    string
+	TargetPath string
+	Size       int64
+	SrcUpdated int64
+	CASName    string
+}
+
+// Store is the SQLite backed application state.
+type Store struct {
+	db *sql.DB
+
+	mu  sync.Mutex
+	cfg Config
+}
+
+// Open opens (and migrates) the database.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.loadConfig(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS settings (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  exts TEXT NOT NULL DEFAULT '',
+  cron TEXT NOT NULL DEFAULT '',
+  delete_source INTEGER NOT NULL DEFAULT 1,
+  skip_existing_cas INTEGER NOT NULL DEFAULT 1,
+  threads INTEGER NOT NULL DEFAULT 3,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL,
+  trigger TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  total INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, id DESC);
+CREATE TABLE IF NOT EXISTS run_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  progress INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
+`)
+	// Migrate databases created before the skip_existing_cas column existed.
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN skip_existing_cas INTEGER NOT NULL DEFAULT 1`)
+	_, err = s.db.Exec(`
+CREATE TABLE IF NOT EXISTS done (
+  job_id INTEGER NOT NULL,
+  src_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  src_updated INTEGER NOT NULL,
+  cas_name TEXT NOT NULL,
+  done_at INTEGER NOT NULL,
+  PRIMARY KEY (job_id, src_path, target_path)
+);
+`)
+	return err
+}
+
+func (s *Store) loadConfig() error {
+	var raw string
+	err := s.db.QueryRow(`SELECT v FROM settings WHERE k = 'config'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.cfg = Config{}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), &s.cfg)
+}
+
+// Config returns a copy of the configuration.
+func (s *Store) Config() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg
+}
+
+// UpdateConfig mutates the configuration and persists it.
+func (s *Store) UpdateConfig(fn func(*Config)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(&s.cfg)
+	raw, err := json.Marshal(s.cfg)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO settings(k, v) VALUES('config', ?)
+		ON CONFLICT(k) DO UPDATE SET v = excluded.v`, string(raw))
+	return err
+}
+
+// SetQuarkCookie persists a refreshed cookie.
+func (s *Store) SetQuarkCookie(cookie string) error {
+	return s.UpdateConfig(func(c *Config) { c.QuarkCookie = cookie })
+}
+
+// SetTianyiToken persists a refreshed login token.
+func (s *Store) SetTianyiToken(t cloud189.Token) error {
+	return s.UpdateConfig(func(c *Config) { c.TianyiToken = &t })
+}
+
+// Jobs returns all jobs.
+func (s *Store) Jobs() ([]Job, error) {
+	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, cron,
+		delete_source, skip_existing_cas, threads, created_at, updated_at FROM jobs ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		var j Job
+		var enabled, del, skip int
+		var created, updated int64
+		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.Cron,
+			&del, &skip, &j.Threads, &created, &updated); err != nil {
+			return nil, err
+		}
+		j.Enabled = enabled == 1
+		j.DeleteSource = del == 1
+		j.SkipExistingCAS = skip == 1
+		j.CreatedAt = time.Unix(created, 0)
+		j.UpdatedAt = time.Unix(updated, 0)
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Job returns one job.
+func (s *Store) Job(id int64) (*Job, error) {
+	jobs, err := s.Jobs()
+	if err != nil {
+		return nil, err
+	}
+	for i := range jobs {
+		if jobs[i].ID == id {
+			return &jobs[i], nil
+		}
+	}
+	return nil, sql.ErrNoRows
+}
+
+// SaveJob inserts or updates a job.
+func (s *Store) SaveJob(j *Job) (int64, error) {
+	now := time.Now().Unix()
+	enabled, del, skip := 0, 0, 0
+	if j.Enabled {
+		enabled = 1
+	}
+	if j.DeleteSource {
+		del = 1
+	}
+	if j.SkipExistingCAS {
+		skip = 1
+	}
+	if j.Threads < 1 {
+		j.Threads = 3
+	}
+	if j.ID == 0 {
+		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, cron,
+			delete_source, skip_existing_cas, threads, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.Cron, del, skip, j.Threads, now, now)
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
+	}
+	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?,
+		cron=?, delete_source=?, skip_existing_cas=?, threads=?, updated_at=? WHERE id=?`,
+		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.Cron, del, skip, j.Threads, now, j.ID)
+	return j.ID, err
+}
+
+// DeleteJob removes a job and its related state.
+func (s *Store) DeleteJob(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM run_items WHERE run_id IN (SELECT id FROM runs WHERE job_id=?)`,
+		`DELETE FROM runs WHERE job_id=?`,
+		`DELETE FROM done WHERE job_id=?`,
+		`DELETE FROM jobs WHERE id=?`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ClearDone forgets all completed transfers of a job.
+func (s *Store) ClearDone(jobID int64) error {
+	_, err := s.db.Exec(`DELETE FROM done WHERE job_id=?`, jobID)
+	return err
+}
+
+// FindDone reports whether a transfer is already recorded.
+func (s *Store) FindDone(jobID int64, srcPath, targetPath string, size, srcUpdated int64) (*Done, error) {
+	var d Done
+	err := s.db.QueryRow(`SELECT src_path, target_path, size, src_updated, cas_name FROM done
+		WHERE job_id=? AND src_path=? AND target_path=? AND size=? AND src_updated=?`,
+		jobID, srcPath, targetPath, size, srcUpdated).
+		Scan(&d.SrcPath, &d.TargetPath, &d.Size, &d.SrcUpdated, &d.CASName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// MarkDone records a successful transfer.
+func (s *Store) MarkDone(jobID int64, srcPath, targetPath string, size, srcUpdated int64, casName string) error {
+	_, err := s.db.Exec(`INSERT INTO done(job_id, src_path, target_path, size, src_updated, cas_name, done_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(job_id, src_path, target_path) DO UPDATE SET
+		size=excluded.size, src_updated=excluded.src_updated, cas_name=excluded.cas_name, done_at=excluded.done_at`,
+		jobID, srcPath, targetPath, size, srcUpdated, casName, time.Now().Unix())
+	return err
+}
+
+// CreateRun starts a run record.
+func (s *Store) CreateRun(jobID int64, trigger string) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO runs(job_id, trigger, status, started_at) VALUES(?,?,?,?)`,
+		jobID, trigger, "running", time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// UpdateRun updates aggregate counters.
+func (s *Store) UpdateRun(id int64, total, ok, skipped, failed int, bytes int64) error {
+	_, err := s.db.Exec(`UPDATE runs SET total=?, ok=?, skipped=?, failed=?, bytes=? WHERE id=?`,
+		total, ok, skipped, failed, bytes, id)
+	return err
+}
+
+// FinishRun closes a run record.
+func (s *Store) FinishRun(id int64, status string, total, ok, skipped, failed int, bytes int64, errMsg string) error {
+	_, err := s.db.Exec(`UPDATE runs SET status=?, finished_at=?, total=?, ok=?, skipped=?, failed=?, bytes=?, error=? WHERE id=?`,
+		status, time.Now().Unix(), total, ok, skipped, failed, bytes, errMsg, id)
+	return err
+}
+
+// FailRunningRuns marks runs interrupted by a restart as failed.
+func (s *Store) FailRunningRuns() error {
+	_, err := s.db.Exec(`UPDATE runs SET status='failed', finished_at=?, error='程序重启，运行中断'
+		WHERE status='running'`, time.Now().Unix())
+	return err
+}
+
+// AddRunItem appends a run item and returns its id.
+func (s *Store) AddRunItem(runID int64, name, src, dst string, size int64) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO run_items(run_id, name, source_path, target_path, size, status, started_at)
+		VALUES(?,?,?,?,?, 'running', ?)`, runID, name, src, dst, size, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// UpdateRunItem updates status/progress/error of an item.
+func (s *Store) UpdateRunItem(id int64, status string, progress int, errMsg string, finished bool) error {
+	var finishedAt any
+	if finished {
+		finishedAt = time.Now().Unix()
+	}
+	_, err := s.db.Exec(`UPDATE run_items SET status=?, progress=?, error=?, finished_at=? WHERE id=?`,
+		status, progress, errMsg, finishedAt, id)
+	return err
+}
+
+// Runs returns the latest runs.
+func (s *Store) Runs(jobID int64, limit int) ([]Run, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := `SELECT r.id, r.job_id, COALESCE(j.name,''), r.trigger, r.status, r.started_at, r.finished_at,
+		r.total, r.ok, r.skipped, r.failed, r.bytes, r.error
+		FROM runs r LEFT JOIN jobs j ON j.id = r.job_id`
+	var rows *sql.Rows
+	var err error
+	if jobID > 0 {
+		rows, err = s.db.Query(q+` WHERE r.job_id=? ORDER BY r.id DESC LIMIT ?`, jobID, limit)
+	} else {
+		rows, err = s.db.Query(q+` ORDER BY r.id DESC LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRuns(rows)
+}
+
+func scanRuns(rows *sql.Rows) ([]Run, error) {
+	var out []Run
+	for rows.Next() {
+		var r Run
+		var started int64
+		var finished sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.JobID, &r.JobName, &r.Trigger, &r.Status, &started, &finished,
+			&r.Total, &r.OK, &r.Skipped, &r.Failed, &r.Bytes, &r.Error); err != nil {
+			return nil, err
+		}
+		r.StartedAt = time.Unix(started, 0)
+		if finished.Valid {
+			t := time.Unix(finished.Int64, 0)
+			r.FinishedAt = &t
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Run returns one run.
+func (s *Store) Run(id int64) (*Run, error) {
+	rows, err := s.db.Query(`SELECT r.id, r.job_id, COALESCE(j.name,''), r.trigger, r.status, r.started_at,
+		r.finished_at, r.total, r.ok, r.skipped, r.failed, r.bytes, r.error
+		FROM runs r LEFT JOIN jobs j ON j.id = r.job_id WHERE r.id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs, err := scanRuns(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return &runs[0], nil
+}
+
+// RunItems returns the items of a run.
+func (s *Store) RunItems(runID int64) ([]RunItem, error) {
+	rows, err := s.db.Query(`SELECT id, run_id, name, source_path, target_path, size, status, progress,
+		error, started_at, finished_at FROM run_items WHERE run_id=? ORDER BY id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunItem
+	for rows.Next() {
+		var it RunItem
+		var started int64
+		var finished sql.NullInt64
+		if err := rows.Scan(&it.ID, &it.RunID, &it.Name, &it.SourcePath, &it.TargetPath, &it.Size,
+			&it.Status, &it.Progress, &it.Error, &started, &finished); err != nil {
+			return nil, err
+		}
+		it.StartedAt = time.Unix(started, 0)
+		if finished.Valid {
+			t := time.Unix(finished.Int64, 0)
+			it.FinishedAt = &t
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// Summary aggregates overall counters for the dashboard.
+func (s *Store) Summary() (jobs, runs, okFiles int, bytes int64, err error) {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM jobs`).Scan(&jobs); err != nil {
+		return
+	}
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil {
+		return
+	}
+	if err = s.db.QueryRow(`SELECT COALESCE(SUM(ok),0), COALESCE(SUM(bytes),0) FROM runs`).Scan(&okFiles, &bytes); err != nil {
+		return
+	}
+	return
+}
+
+// String helps debugging.
+func (s *Store) String() string { return fmt.Sprintf("store(%p)", s.db) }

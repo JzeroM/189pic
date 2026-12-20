@@ -1,0 +1,165 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestConfigRoundTrip(t *testing.T) {
+	st := newTestStore(t)
+	if cfg := st.Config(); cfg.AdminPasswordHash != "" {
+		t.Fatalf("unexpected initial config: %+v", cfg)
+	}
+	if err := st.UpdateConfig(func(c *Config) {
+		c.AdminPasswordHash = "hash"
+		c.QuarkCookie = "__puus=abc"
+		c.TempDir = "/tmp/x"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	if cfg.QuarkCookie != "__puus=abc" || cfg.TempDir != "/tmp/x" {
+		t.Fatalf("config not persisted: %+v", cfg)
+	}
+}
+
+func TestJobCRUD(t *testing.T) {
+	st := newTestStore(t)
+	job := &Job{
+		Name:            "电影",
+		Enabled:         true,
+		SourcePath:      "/影视/电影",
+		TargetPath:      "/归档",
+		Exts:            "mp4,mkv",
+		Cron:            "0 */6 * * *",
+		DeleteSource:    true,
+		SkipExistingCAS: true,
+		Threads:         4,
+	}
+	id, err := st.SaveJob(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Job(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != job.Name || !got.DeleteSource || !got.SkipExistingCAS || got.Threads != 4 {
+		t.Fatalf("job mismatch: %+v", got)
+	}
+	got.Name = "改名"
+	got.SkipExistingCAS = false
+	if _, err := st.SaveJob(got); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := st.Job(id)
+	if updated.Name != "改名" || updated.SkipExistingCAS {
+		t.Fatalf("update failed: %+v", updated)
+	}
+	if err := st.DeleteJob(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Job(id); err == nil {
+		t.Fatal("job should be deleted")
+	}
+}
+
+func TestDoneTracking(t *testing.T) {
+	st := newTestStore(t)
+	job := &Job{Name: "j", SourcePath: "/a", TargetPath: "/b", Threads: 3}
+	id, _ := st.SaveJob(job)
+
+	if d, err := st.FindDone(id, "/a/x.mp4", "/b/x.mp4.cas", 100, 123); err != nil || d != nil {
+		t.Fatalf("unexpected done: %+v err=%v", d, err)
+	}
+	if err := st.MarkDone(id, "/a/x.mp4", "/b/x.mp4.cas", 100, 123, "x.mp4.cas"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.FindDone(id, "/a/x.mp4", "/b/x.mp4.cas", 100, 123)
+	if err != nil || d == nil {
+		t.Fatalf("done not found: %+v err=%v", d, err)
+	}
+	if d.CASName != "x.mp4.cas" {
+		t.Fatalf("cas name = %q", d.CASName)
+	}
+	// A changed mtime means a new version: no done hit.
+	if d, _ := st.FindDone(id, "/a/x.mp4", "/b/x.mp4.cas", 100, 124); d != nil {
+		t.Fatal("changed mtime should not hit done")
+	}
+	if err := st.ClearDone(id); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.FindDone(id, "/a/x.mp4", "/b/x.mp4.cas", 100, 123); d != nil {
+		t.Fatal("clear done failed")
+	}
+}
+
+func TestRunsAndItems(t *testing.T) {
+	st := newTestStore(t)
+	job := &Job{Name: "run job", SourcePath: "/a", TargetPath: "/b", Threads: 3}
+	jobID, _ := st.SaveJob(job)
+	runID, err := st.CreateRun(jobID, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemID, err := st.AddRunItem(runID, "x.mp4", "/a/x.mp4", "/b/x.mp4.cas", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRunItem(itemID, "success", 100, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRun(runID, 1, 1, 0, 0, 1024); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishRun(runID, "success", 1, 1, 0, 0, 1024, ""); err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.Run(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "success" || run.OK != 1 || run.JobName != "run job" || run.FinishedAt == nil {
+		t.Fatalf("run mismatch: %+v", run)
+	}
+	items, err := st.RunItems(runID)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items: %v err=%v", items, err)
+	}
+	if items[0].Status != "success" || items[0].Progress != 100 || items[0].FinishedAt == nil {
+		t.Fatalf("item mismatch: %+v", items[0])
+	}
+	runs, err := st.Runs(jobID, 10)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs: %v err=%v", runs, err)
+	}
+	if err := st.DeleteJob(jobID); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := st.RunItems(runID); len(items) != 0 {
+		t.Fatal("run items should be deleted with job")
+	}
+}
+
+func TestFailRunningRuns(t *testing.T) {
+	st := newTestStore(t)
+	jobID, _ := st.SaveJob(&Job{Name: "x", SourcePath: "/a", TargetPath: "/b", Threads: 3})
+	runID, _ := st.CreateRun(jobID, "manual")
+	if err := st.FailRunningRuns(); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := st.Run(runID)
+	if run.Status != "failed" || run.Error == "" {
+		t.Fatalf("run not failed: %+v", run)
+	}
+}
