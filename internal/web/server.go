@@ -599,6 +599,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"downloadPartMB":      cfg.DownloadPartMB,
 		"streamWindow":        cfg.StreamWindow,
 		"fileParallel":        cfg.FileParallel,
+		"transferMode":        cfg.TransferMode,
+		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
 		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -623,6 +625,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		DownloadPartMB      *int    `json:"downloadPartMB"`
 		StreamWindow        *int    `json:"streamWindow"`
 		FileParallel        *int    `json:"fileParallel"`
+		TransferMode        *string `json:"transferMode"`
+		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -682,6 +686,23 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 4
 			}
 			c.FileParallel = n
+		}
+		if req.TransferMode != nil {
+			m := strings.TrimSpace(*req.TransferMode)
+			switch m {
+			case "", "single", "parallel", "auto":
+				c.TransferMode = m
+			}
+		}
+		if req.FailCooldownMinutes != nil {
+			n := *req.FailCooldownMinutes
+			if n < 0 {
+				n = 0
+			}
+			if n > 1440 {
+				n = 1440
+			}
+			c.FailCooldownMinutes = n
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

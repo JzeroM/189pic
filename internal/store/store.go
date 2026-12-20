@@ -34,6 +34,13 @@ type Config struct {
 	// FileParallel is how many files of one job stream at the same time.
 	// 0 = default (2).
 	FileParallel int `json:"fileParallel"`
+	// TransferMode selects the read channel: "single" (one stream, the
+	// OpenList/taosync approach, default), "parallel" (N range streams) or
+	// "auto" (parallel that falls back to single after repeated failures).
+	TransferMode string `json:"transferMode"`
+	// FailCooldownMinutes is how long a failed file is skipped by later runs
+	// (monitor mode would otherwise retry it every 10 seconds).
+	FailCooldownMinutes int `json:"failCooldownMinutes"`
 }
 
 // Job is a sync task.

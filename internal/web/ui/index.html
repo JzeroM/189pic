@@ -187,6 +187,18 @@
               <span>并行文件数（1-4）</span>
               <input id="fileParallel" type="number" min="0" max="4" placeholder="默认 2">
             </label>
+            <label class="field">
+              <span>传输通道</span>
+              <select id="transferMode">
+                <option value="">单流（推荐，最稳，同 OpenList/taosync）</option>
+                <option value="parallel">并发分片（最快，线路好时用）</option>
+                <option value="auto">自动降级（先并发，失败切单流）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>失败冷却（分钟）</span>
+              <input id="failCooldownMinutes" type="number" min="0" max="1440" placeholder="默认 10">
+            </label>
           </div>
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>

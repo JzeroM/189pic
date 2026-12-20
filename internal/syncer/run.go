@@ -386,7 +386,26 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 	}
 
-	res, err := e.streamTransfer(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, onProgress)
+	mode := ""
+	cooldown := time.Duration(0)
+	if e.st != nil {
+		cfg := e.st.Config()
+		mode = cfg.TransferMode
+		cooldown = time.Duration(cfg.FailCooldownMinutes) * time.Minute
+	}
+	if cooldown <= 0 {
+		cooldown = 10 * time.Minute
+	}
+	if e.inCooldown(job.ID, f.entry.FID) {
+		left := e.cooldownLeft(job.ID, f.entry.FID, cooldown)
+		e.logs.Warn(ar.RunID, "跳过（失败冷却中，剩余 %s）：%s", left.Round(time.Second), f.entry.Name)
+		if itemID > 0 {
+			_ = e.st.UpdateRunItem(itemID, "skipped", 0, "失败冷却中", true)
+		}
+		return "skipped"
+	}
+
+	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, mode, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {
@@ -394,7 +413,8 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			}
 			return "failed"
 		}
-		return fail("传输失败: " + shortErr(err))
+		e.markCooldown(job.ID, f.entry.FID, cooldown)
+		return fail("传输失败（已冷却 " + cooldown.String() + " 后再自动重试）: " + shortErr(err))
 	}
 	if res.UploadedID == "" {
 		return fail("提交上传成功但未返回文件 ID")
@@ -444,6 +464,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 	}
 	ar.setProgress(100)
+	e.clearCooldown(job.ID, f.entry.FID)
 	if itemID > 0 {
 		_ = e.st.FinishRunItem(itemID, "success", "", res.Rapid, res.DownSpeed, res.UpSpeed)
 	}

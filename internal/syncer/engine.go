@@ -78,16 +78,22 @@ type Engine struct {
 	cron     *cron.Cron
 	watchers map[int64]context.CancelFunc
 	started  time.Time
+
+	// cooldownUntil remembers files that failed recently so monitor mode
+	// does not retry them every few seconds.
+	cooldownMu    sync.Mutex
+	cooldownUntil map[string]time.Time
 }
 
 // New creates an engine and initialises clients and the scheduler.
 func New(st *store.Store, logs *logx.Hub) *Engine {
 	e := &Engine{
-		st:       st,
-		logs:     logs,
-		active:   map[int64]*ActiveRun{},
-		watchers: map[int64]context.CancelFunc{},
-		started:  time.Now(),
+		st:            st,
+		logs:          logs,
+		active:        map[int64]*ActiveRun{},
+		watchers:      map[int64]context.CancelFunc{},
+		cooldownUntil: map[string]time.Time{},
+		started:       time.Now(),
 	}
 	e.ReloadClients()
 	_ = st.FailRunningRuns()
@@ -496,6 +502,52 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		Rapid:     a.rapid,
 		Stalled:   a.stalled,
 	}
+}
+
+func cooldownKey(jobID int64, fid string) string {
+	return fmt.Sprintf("%d|%s", jobID, fid)
+}
+
+// inCooldown reports whether a file failed recently and is cooling down.
+func (e *Engine) inCooldown(jobID int64, fid string) bool {
+	e.cooldownMu.Lock()
+	defer e.cooldownMu.Unlock()
+	until, ok := e.cooldownUntil[cooldownKey(jobID, fid)]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(e.cooldownUntil, cooldownKey(jobID, fid))
+		return false
+	}
+	return true
+}
+
+// cooldownLeft returns the remaining cooldown time for a file.
+func (e *Engine) cooldownLeft(jobID int64, fid string, d time.Duration) time.Duration {
+	e.cooldownMu.Lock()
+	defer e.cooldownMu.Unlock()
+	if until, ok := e.cooldownUntil[cooldownKey(jobID, fid)]; ok {
+		return time.Until(until)
+	}
+	return d
+}
+
+// markCooldown records that a file failed and must rest for d.
+func (e *Engine) markCooldown(jobID int64, fid string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	e.cooldownMu.Lock()
+	defer e.cooldownMu.Unlock()
+	e.cooldownUntil[cooldownKey(jobID, fid)] = time.Now().Add(d)
+}
+
+// clearCooldown removes a file's cooldown after a success.
+func (e *Engine) clearCooldown(jobID int64, fid string) {
+	e.cooldownMu.Lock()
+	defer e.cooldownMu.Unlock()
+	delete(e.cooldownUntil, cooldownKey(jobID, fid))
 }
 
 // setStalled marks whether the pipeline has gone quiet (both directions).
