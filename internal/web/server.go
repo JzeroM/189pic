@@ -317,7 +317,9 @@ type jobInput struct {
 	SourcePath      string `json:"sourcePath"`
 	TargetPath      string `json:"targetPath"`
 	Exts            string `json:"exts"`
+	TriggerMode     string `json:"triggerMode"`
 	Cron            string `json:"cron"`
+	IntervalMinutes int    `json:"intervalMinutes"`
 	DeleteSource    bool   `json:"deleteSource"`
 	SkipExistingCAS bool   `json:"skipExistingCas"`
 	Threads         int    `json:"threads"`
@@ -336,8 +338,30 @@ func (in *jobInput) validate() (store.Job, error) {
 	if dst == "" {
 		return store.Job{}, errors.New("天翼目标目录不能为空")
 	}
-	if err := syncer.ValidateCron(in.Cron); err != nil {
-		return store.Job{}, fmt.Errorf("定时表达式无效: %w", err)
+	mode := strings.TrimSpace(in.TriggerMode)
+	switch mode {
+	case "interval":
+		if in.IntervalMinutes < 0 {
+			return store.Job{}, errors.New("间隔时间不能为负数")
+		}
+	case "":
+		// Backward compatibility: a cron expression selects cron mode.
+		if strings.TrimSpace(in.Cron) != "" {
+			mode = "cron"
+		} else {
+			mode = "interval"
+		}
+	case "cron":
+		if strings.TrimSpace(in.Cron) == "" {
+			return store.Job{}, errors.New("请填写定时表达式")
+		}
+	default:
+		return store.Job{}, errors.New("运行方式无效，仅支持 cron / interval")
+	}
+	if mode == "cron" {
+		if err := syncer.ValidateCron(in.Cron); err != nil {
+			return store.Job{}, fmt.Errorf("定时表达式无效: %w", err)
+		}
 	}
 	threads := in.Threads
 	if threads < 1 {
@@ -352,7 +376,9 @@ func (in *jobInput) validate() (store.Job, error) {
 		SourcePath:      src,
 		TargetPath:      dst,
 		Exts:            strings.TrimSpace(in.Exts),
+		TriggerMode:     mode,
 		Cron:            strings.TrimSpace(in.Cron),
+		IntervalMinutes: in.IntervalMinutes,
 		DeleteSource:    in.DeleteSource,
 		SkipExistingCAS: in.SkipExistingCAS,
 		Threads:         threads,

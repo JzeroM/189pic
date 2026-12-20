@@ -27,13 +27,21 @@ type Config struct {
 
 // Job is a sync task.
 type Job struct {
-	ID              int64     `json:"id"`
-	Name            string    `json:"name"`
-	Enabled         bool      `json:"enabled"`
-	SourcePath      string    `json:"sourcePath"`
-	TargetPath      string    `json:"targetPath"`
-	Exts            string    `json:"exts"`
-	Cron            string    `json:"cron"`
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Enabled    bool   `json:"enabled"`
+	SourcePath string `json:"sourcePath"`
+	TargetPath string `json:"targetPath"`
+	Exts       string `json:"exts"`
+
+	// TriggerMode is "cron" (scheduled) or "interval" (every N minutes).
+	TriggerMode string `json:"triggerMode"`
+	// Cron expression, used when TriggerMode == "cron".
+	Cron string `json:"cron"`
+	// IntervalMinutes is the delay between runs when TriggerMode == "interval".
+	// 0 means continuous monitoring (watch for new resources nonstop).
+	IntervalMinutes int `json:"intervalMinutes"`
+
 	DeleteSource    bool      `json:"deleteSource"`
 	SkipExistingCAS bool      `json:"skipExistingCas"`
 	Threads         int       `json:"threads"`
@@ -128,7 +136,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   source_path TEXT NOT NULL,
   target_path TEXT NOT NULL,
   exts TEXT NOT NULL DEFAULT '',
+  trigger_mode TEXT NOT NULL DEFAULT 'cron',
   cron TEXT NOT NULL DEFAULT '',
+  interval_minutes INTEGER NOT NULL DEFAULT 0,
   delete_source INTEGER NOT NULL DEFAULT 1,
   skip_existing_cas INTEGER NOT NULL DEFAULT 1,
   threads INTEGER NOT NULL DEFAULT 3,
@@ -167,6 +177,8 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 `)
 	// Migrate databases created before the skip_existing_cas column existed.
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN skip_existing_cas INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'cron'`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -228,7 +240,8 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 
 // Jobs returns all jobs.
 func (s *Store) Jobs() ([]Job, error) {
-	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, cron,
+	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts,
+		trigger_mode, cron, interval_minutes,
 		delete_source, skip_existing_cas, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -239,13 +252,17 @@ func (s *Store) Jobs() ([]Job, error) {
 		var j Job
 		var enabled, del, skip int
 		var created, updated int64
-		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.Cron,
+		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts,
+			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
 			&del, &skip, &j.Threads, &created, &updated); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled == 1
 		j.DeleteSource = del == 1
 		j.SkipExistingCAS = skip == 1
+		if j.TriggerMode == "" {
+			j.TriggerMode = "cron"
+		}
 		j.CreatedAt = time.Unix(created, 0)
 		j.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, j)
@@ -283,18 +300,31 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.Threads < 1 {
 		j.Threads = 3
 	}
+	if j.TriggerMode == "" {
+		j.TriggerMode = "cron"
+	}
+	if j.IntervalMinutes < 0 {
+		j.IntervalMinutes = 0
+	}
 	if j.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, cron,
-			delete_source, skip_existing_cas, threads, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.Cron, del, skip, j.Threads, now, now)
+		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts,
+			trigger_mode, cron, interval_minutes,
+			delete_source, skip_existing_cas, threads, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
+			j.TriggerMode, j.Cron, j.IntervalMinutes,
+			del, skip, j.Threads, now, now)
 		if err != nil {
 			return 0, err
 		}
 		return res.LastInsertId()
 	}
 	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?,
-		cron=?, delete_source=?, skip_existing_cas=?, threads=?, updated_at=? WHERE id=?`,
-		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.Cron, del, skip, j.Threads, now, j.ID)
+		trigger_mode=?, cron=?, interval_minutes=?,
+		delete_source=?, skip_existing_cas=?, threads=?, updated_at=? WHERE id=?`,
+		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
+		j.TriggerMode, j.Cron, j.IntervalMinutes,
+		del, skip, j.Threads, now, j.ID)
 	return j.ID, err
 }
 

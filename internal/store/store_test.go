@@ -41,7 +41,9 @@ func TestJobCRUD(t *testing.T) {
 		SourcePath:      "/影视/电影",
 		TargetPath:      "/归档",
 		Exts:            "mp4,mkv",
+		TriggerMode:     "interval",
 		Cron:            "0 */6 * * *",
+		IntervalMinutes: 30,
 		DeleteSource:    true,
 		SkipExistingCAS: true,
 		Threads:         4,
@@ -57,6 +59,9 @@ func TestJobCRUD(t *testing.T) {
 	if got.Name != job.Name || !got.DeleteSource || !got.SkipExistingCAS || got.Threads != 4 {
 		t.Fatalf("job mismatch: %+v", got)
 	}
+	if got.TriggerMode != "interval" || got.IntervalMinutes != 30 {
+		t.Fatalf("trigger fields mismatch: %+v", got)
+	}
 	got.Name = "改名"
 	got.SkipExistingCAS = false
 	if _, err := st.SaveJob(got); err != nil {
@@ -65,6 +70,25 @@ func TestJobCRUD(t *testing.T) {
 	updated, _ := st.Job(id)
 	if updated.Name != "改名" || updated.SkipExistingCAS {
 		t.Fatalf("update failed: %+v", updated)
+	}
+	updated.TriggerMode = "cron"
+	updated.IntervalMinutes = 0
+	if _, err := st.SaveJob(updated); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.Job(id)
+	if after.TriggerMode != "cron" || after.IntervalMinutes != 0 {
+		t.Fatalf("trigger update failed: %+v", after)
+	}
+	// Zero-value trigger mode is normalised to cron for legacy rows.
+	legacy := &Job{Name: "legacy", SourcePath: "/a", TargetPath: "/b", Threads: 3}
+	legacyID, err := st.SaveJob(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyGot, _ := st.Job(legacyID)
+	if legacyGot.TriggerMode != "cron" {
+		t.Fatalf("legacy default mode = %q", legacyGot.TriggerMode)
 	}
 	if err := st.DeleteJob(id); err != nil {
 		t.Fatal(err)

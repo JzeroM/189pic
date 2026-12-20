@@ -62,18 +62,20 @@ type Engine struct {
 	c189     *cloud189.Client
 	active   map[int64]*ActiveRun
 
-	schedMu sync.Mutex
-	cron    *cron.Cron
-	started time.Time
+	schedMu  sync.Mutex
+	cron     *cron.Cron
+	watchers map[int64]context.CancelFunc
+	started  time.Time
 }
 
 // New creates an engine and initialises clients and the scheduler.
 func New(st *store.Store, logs *logx.Hub) *Engine {
 	e := &Engine{
-		st:      st,
-		logs:    logs,
-		active:  map[int64]*ActiveRun{},
-		started: time.Now(),
+		st:       st,
+		logs:     logs,
+		active:   map[int64]*ActiveRun{},
+		watchers: map[int64]context.CancelFunc{},
+		started:  time.Now(),
 	}
 	e.ReloadClients()
 	_ = st.FailRunningRuns()
@@ -240,11 +242,20 @@ func triggerText(t string) string {
 		return "定时"
 	case "startup":
 		return "启动"
+	case "interval":
+		return "间隔"
+	case "watch":
+		return "监控"
 	}
 	return t
 }
 
-// ReloadScheduler rebuilds the cron schedule from stored jobs.
+// ReloadScheduler rebuilds the schedules from stored jobs.
+//
+// Two trigger modes are supported:
+//   - "cron":    standard cron expression;
+//   - "interval": run every IntervalMinutes; IntervalMinutes == 0 watches the
+//     source directory continuously (rerun as soon as the previous run ends).
 func (e *Engine) ReloadScheduler() {
 	jobs, err := e.st.Jobs()
 	if err != nil {
@@ -253,18 +264,60 @@ func (e *Engine) ReloadScheduler() {
 	}
 	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	c := cron.New(cron.WithParser(parser), cron.WithLocation(time.Local))
+
+	// Stop previous interval watchers.
+	e.schedMu.Lock()
+	if e.watchers == nil {
+		e.watchers = map[int64]context.CancelFunc{}
+	}
+	for id, cancel := range e.watchers {
+		cancel()
+		delete(e.watchers, id)
+	}
+	e.schedMu.Unlock()
+
 	for _, j := range jobs {
-		if !j.Enabled || strings.TrimSpace(j.Cron) == "" {
+		if !j.Enabled {
 			continue
 		}
 		jobID := j.ID
 		name := j.Name
-		if _, err := c.AddFunc(j.Cron, func() {
-			if _, err := e.Start(jobID, "cron"); err != nil {
-				e.logs.Warn(0, "定时任务「%s」未启动: %v", name, err)
+		switch j.TriggerMode {
+		case "interval":
+			interval := time.Duration(j.IntervalMinutes) * time.Minute
+			idleGap := time.Second
+			trigger := "interval"
+			if j.IntervalMinutes == 0 {
+				idleGap = 10 * time.Second
+				trigger = "watch"
 			}
-		}); err != nil {
-			e.logs.Warn(0, "任务「%s」的定时表达式无效: %v", name, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			e.schedMu.Lock()
+			e.watchers[jobID] = cancel
+			e.schedMu.Unlock()
+			go runWatchLoop(ctx, interval, idleGap,
+				func() bool { return e.IsRunning(jobID) },
+				func() {
+					if _, err := e.Start(jobID, trigger); err != nil {
+						e.logs.Warn(0, "任务「%s」未启动: %v", name, err)
+					}
+				})
+			if j.IntervalMinutes == 0 {
+				e.logs.Info(0, "任务「%s」已进入不间断监控模式", name)
+			} else {
+				e.logs.Info(0, "任务「%s」将每 %d 分钟同步一次", name, j.IntervalMinutes)
+			}
+		default:
+			if strings.TrimSpace(j.Cron) == "" {
+				continue
+			}
+			if _, err := c.AddFunc(j.Cron, func() {
+				if _, err := e.Start(jobID, "cron"); err != nil {
+					e.logs.Warn(0, "定时任务「%s」未启动: %v", name, err)
+				}
+			}); err != nil {
+				e.logs.Warn(0, "任务「%s」的定时表达式无效: %v", name, err)
+			}
 		}
 	}
 	e.schedMu.Lock()
@@ -275,6 +328,48 @@ func (e *Engine) ReloadScheduler() {
 		old.Stop()
 	}
 	c.Start()
+}
+
+// runWatchLoop drives interval-mode jobs until ctx is cancelled.
+//
+// With interval <= 0 it watches continuously: it starts a run whenever no run
+// is active, waits for it to finish and pauses only idleGap between scans.
+// With interval > 0 it fires on every tick, skipping ticks while busy.
+func runWatchLoop(ctx context.Context, interval, idleGap time.Duration, busy func() bool, run func()) {
+	if interval <= 0 {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if !busy() {
+				run()
+			}
+			for busy() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(idleGap):
+			}
+		}
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !busy() {
+				run()
+			}
+		}
+	}
 }
 
 // ValidateCron checks a cron expression.

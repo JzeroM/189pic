@@ -1,7 +1,9 @@
 package syncer
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -93,5 +95,104 @@ func TestActiveRunSnapshot(t *testing.T) {
 func TestTriggerText(t *testing.T) {
 	if triggerText("manual") != "手动" || !strings.Contains(triggerText("cron"), "定时") {
 		t.Fatal("trigger text mismatch")
+	}
+	if triggerText("interval") != "间隔" || triggerText("watch") != "监控" {
+		t.Fatal("interval/watch trigger text mismatch")
+	}
+}
+
+// TestWatchLoopContinuous: interval 0 keeps rerunning until cancelled.
+func TestWatchLoopContinuous(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex
+	runs := 0
+	done := make(chan struct{})
+	go func() {
+		runWatchLoop(ctx, 0, 10*time.Millisecond, func() bool { return false }, func() {
+			mu.Lock()
+			runs++
+			n := runs
+			mu.Unlock()
+			if n >= 3 {
+				cancel()
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+			}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("continuous loop did not rerun")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if runs < 3 {
+		t.Fatalf("runs = %d, want >= 3", runs)
+	}
+}
+
+// TestWatchLoopInterval: fires on ticks and skips while busy.
+func TestWatchLoopInterval(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	runs := 0
+	busy := true
+	go runWatchLoop(ctx, 15*time.Millisecond, time.Millisecond,
+		func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return busy
+		},
+		func() {
+			mu.Lock()
+			runs++
+			mu.Unlock()
+		})
+
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	busyRuns := runs
+	busy = false
+	mu.Unlock()
+	if busyRuns != 0 {
+		t.Fatalf("loop started runs while busy: %d", busyRuns)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := runs
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if runs == 0 {
+		t.Fatal("loop never ran when idle")
+	}
+}
+
+// TestWatchLoopStopsOnCancel: the loop must exit promptly.
+func TestWatchLoopStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runWatchLoop(ctx, 0, 10*time.Millisecond, func() bool { return true }, func() {})
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watch loop did not stop on cancel")
 	}
 }

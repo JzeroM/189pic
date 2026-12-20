@@ -276,6 +276,20 @@
     }
   }
 
+  function scheduleLabel(j) {
+    if (j.triggerMode === 'interval') {
+      return j.intervalMinutes === 0 ? '全天不间断监控' : `每 ${j.intervalMinutes} 分钟`;
+    }
+    return j.cron || '不定时';
+  }
+
+  function triggerLabel(j) {
+    if (j.triggerMode === 'interval') {
+      return j.intervalMinutes === 0 ? '不间断监控' : '间隔调用';
+    }
+    return '定时调用';
+  }
+
   function renderJobs() {
     const box = $('#jobsList');
     if (!state.jobs.length) {
@@ -289,14 +303,14 @@
           <div class="job-title">
             ${esc(j.name)}
             ${badge(j.running ? 'running' : (last ? last.status : ''))}
-            ${j.enabled ? '<span class="badge">定时已启用</span>' : '<span class="badge">手动</span>'}
+            ${j.enabled ? `<span class="badge">${triggerLabel(j)}已启用</span>` : '<span class="badge">手动</span>'}
           </div>
           <div class="job-paths">
             <div><b>夸克</b> ${esc(j.sourcePath)}</div>
             <div><b>天翼</b> ${esc(j.targetPath)}</div>
           </div>
           <div class="job-meta">
-            <span>⏱ ${esc(j.cron || '不定时')}</span>
+            <span>⏱ ${esc(scheduleLabel(j))}</span>
             <span>🧵 ${j.threads} 线程</span>
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
@@ -356,7 +370,10 @@
     $('#jobTarget').value = job ? job.targetPath : '';
     $('#jobExts').value = job ? job.exts : state.defaultExts;
     $('#jobThreads').value = job ? job.threads : 3;
+    $('#jobMode').value = job && job.triggerMode ? job.triggerMode : (job ? 'cron' : 'interval');
+    $('#jobInterval').value = job && typeof job.intervalMinutes === 'number' ? job.intervalMinutes : 60;
     $('#jobCron').value = job ? job.cron : '0 */6 * * *';
+    toggleJobMode();
     $('#jobEnabled').checked = job ? job.enabled : true;
     $('#jobDeleteSource').checked = job ? job.deleteSource : true;
     $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
@@ -366,6 +383,13 @@
   }
 
   $('#addJobBtn').addEventListener('click', () => openJobModal(null));
+
+  function toggleJobMode() {
+    const intervalMode = $('#jobMode').value === 'interval';
+    $('#jobIntervalField').classList.toggle('hidden', !intervalMode);
+    $('#jobCronField').classList.toggle('hidden', intervalMode);
+  }
+  $('#jobMode').addEventListener('change', toggleJobMode);
 
   function syncCronPreset() {
     const val = $('#jobCron').value.trim();
@@ -380,13 +404,16 @@
   $('#jobForm').addEventListener('submit', async e => {
     e.preventDefault();
     const id = $('#jobId').value;
+    const mode = $('#jobMode').value;
     const payload = {
       name: $('#jobName').value,
       sourcePath: $('#jobSource').value,
       targetPath: $('#jobTarget').value,
       exts: $('#jobExts').value,
       threads: Number($('#jobThreads').value) || 3,
-      cron: $('#jobCron').value,
+      triggerMode: mode,
+      cron: mode === 'cron' ? $('#jobCron').value : '',
+      intervalMinutes: Math.max(0, Number($('#jobInterval').value) || 0),
       enabled: $('#jobEnabled').checked,
       deleteSource: $('#jobDeleteSource').checked,
       skipExistingCas: $('#jobSkipExisting').checked,
