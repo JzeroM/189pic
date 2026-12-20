@@ -91,8 +91,11 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Inspect published manifest
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          for tag in ${{ steps.meta.outputs.tags }}; do
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
             echo "== $tag =="
             docker buildx imagetools inspect "$tag" | sed -n '1,30p'
-          done
+          done <<< "$TAGS"
