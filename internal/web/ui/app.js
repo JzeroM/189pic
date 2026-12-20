@@ -214,9 +214,9 @@
           <span class="name">${esc(a.jobName)}</span>
           <span class="pct">${a.progress || 0}%</span>
         </div>
-        <div class="meta">${esc(a.current || '准备中…')}</div>
+        <div class="meta">${phaseLabel(a.phase)} ${esc(a.current || '准备中…')}</div>
         <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
-        <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}</div>
+        <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}${etaText(a.eta)}</div>
       </div>`).join('');
   }
 
@@ -283,6 +283,17 @@
     return j.cron || '不定时';
   }
 
+  function phaseLabel(phase) {
+    return {
+      download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中', cas: '📝 生成 CAS',
+    }[phase] || '';
+  }
+
+  function etaText(eta) {
+    if (eta === undefined || eta === null || eta < 0) return '';
+    return ' · 剩余约 ' + fmtDuration(eta);
+  }
+
   function triggerLabel(j) {
     if (j.triggerMode === 'interval') {
       return j.intervalMinutes === 0 ? '不间断监控' : '间隔调用';
@@ -303,7 +314,9 @@
           <div class="job-title">
             ${esc(j.name)}
             ${badge(j.running ? 'running' : (last ? last.status : ''))}
-            ${j.enabled ? `<span class="badge">${triggerLabel(j)}已启用</span>` : '<span class="badge">手动</span>'}
+            ${j.paused && !j.running ? '<span class="badge partial">⏸ 已暂停</span>' : ''}
+            ${j.enabled && !j.paused ? `<span class="badge">${triggerLabel(j)}已启用</span>` : ''}
+            ${!j.enabled && !j.paused ? '<span class="badge">手动</span>' : ''}
           </div>
           <div class="job-paths">
             <div><b>夸克</b> ${esc(j.sourcePath)}</div>
@@ -315,17 +328,22 @@
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
+            ${j.resumable && j.resumable.files > 0
+              ? `<span class="resume-hint">已传 ${fmtBytes(j.resumable.bytes)} · ${j.resumable.files} 个文件可续传</span>` : ''}
           </div>
           ${j.running && j.live ? `<div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
-            <div class="muted small">${esc(j.live.current || '')} · ${j.live.progress}%</div>` : ''}
+            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>` : ''}
         </div>
         <div class="job-actions">
           ${j.running
             ? `<button class="btn small danger" data-action="stop" data-id="${j.id}">停止</button>`
-            : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`}
-          <button class="btn small ghost" data-action="edit" data-id="${j.id}">编辑</button>
-          <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描">重置记录</button>
-          <button class="btn small danger" data-action="delete" data-id="${j.id}">删除</button>
+            : (j.resumable && j.resumable.files > 0
+              ? `<button class="btn small primary" data-action="resume" data-id="${j.id}">续传</button>
+                 <button class="btn small ghost" data-action="run" data-id="${j.id}" title="完整扫描并恢复调度">立即运行</button>`
+              : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`)}
+          <button class="btn small ghost" data-action="edit" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可编辑，请先停止"' : ''}>编辑</button>
+          <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描" ${j.running ? 'disabled title="运行中不可操作，请先停止"' : ''}>重置记录</button>
+          <button class="btn small danger" data-action="delete" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可删除，请先停止"' : ''}>删除</button>
         </div>
       </div>`;
     }).join('');
@@ -338,8 +356,12 @@
     const job = state.jobs.find(j => j.id === id);
     try {
       if (btn.dataset.action === 'run') {
-        await api(`/api/jobs/${id}/run`, { method: 'POST' });
-        toast('任务已启动');
+        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'run' } });
+        toast('任务已启动（恢复调度）');
+        loadJobs();
+      } else if (btn.dataset.action === 'resume') {
+        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'resume' } });
+        toast('续传已启动（只处理未完成文件）');
         loadJobs();
       } else if (btn.dataset.action === 'stop') {
         await api(`/api/jobs/${id}/stop`, { method: 'POST' });
@@ -755,10 +777,42 @@
   });
 
   // ---------- folder browser ----------
-  document.addEventListener('click', e => {
+  function setDirError(inputId, msg) {
+    const el = $('#' + inputId + 'Err');
+    if (el) el.textContent = msg || '';
+  }
+
+  // Validate a typed directory immediately; empty dirs are valid, missing
+  // dirs raise "目录不存在" right away instead of at save time.
+  async function validateDirField(inputId, cloud) {
+    const value = $('#' + inputId).value.trim();
+    if (!value) {
+      setDirError(inputId, '');
+      return true;
+    }
+    try {
+      await api(`/api/browse?cloud=${encodeURIComponent(cloud)}&path=${encodeURIComponent(value)}`);
+      setDirError(inputId, '');
+      return true;
+    } catch (err) {
+      setDirError(inputId, '目录不存在，请选择或输入已存在的目录（可为空目录）');
+      return false;
+    }
+  }
+
+  $('#jobSource').addEventListener('blur', () => validateDirField('jobSource', 'quark'));
+  $('#jobTarget').addEventListener('blur', () => validateDirField('jobTarget', 'tianyi'));
+
+  document.addEventListener('click', async e => {
     const btn = e.target.closest('[data-browse]');
     if (!btn) return;
-    openBrowse(btn.dataset.cloud, btn.dataset.browse);
+    const inputId = btn.dataset.browse;
+    // A typed path is checked before opening the picker.
+    if ($('#' + inputId).value.trim() &&
+        !(await validateDirField(inputId, btn.dataset.cloud))) {
+      return;
+    }
+    openBrowse(btn.dataset.cloud, inputId);
   });
 
   function openBrowse(cloud, field) {
@@ -776,8 +830,9 @@
       const dirs = entries.filter(x => x.isDir);
       renderBrowseCrumb();
       const list = $('#browseList');
+      $('#browsePick').textContent = dirs.length ? '选择当前目录' : '选择当前空目录';
       if (!dirs.length) {
-        list.innerHTML = '<div class="browse-empty">此目录下没有子文件夹</div>';
+        list.innerHTML = '<div class="browse-empty">此目录为空（可直接选择）</div>';
       } else {
         list.innerHTML = dirs.map(d => `
           <div class="browse-item" data-dir="${esc(d.id)}" data-name="${esc(d.name)}">
@@ -785,8 +840,11 @@
           </div>`).join('');
       }
     } catch (err) {
-      toast(err.message, true);
+      $('#browseList').innerHTML = '<div class="browse-empty">目录不存在</div>';
+      $('#browsePick').disabled = true;
+      return;
     }
+    $('#browsePick').disabled = false;
   }
 
   function renderBrowseCrumb() {

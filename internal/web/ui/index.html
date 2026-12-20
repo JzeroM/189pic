@@ -210,18 +210,20 @@
       <div class="form-grid">
         <label class="field span2"><span>任务名称</span><input id="jobName" required placeholder="例如：电影 → 天翼归档"></label>
         <label class="field span2">
-          <span>夸克源目录</span>
+          <span>夸克源目录（必须是已存在的目录，可为空目录）</span>
           <div class="input-row">
             <input id="jobSource" required placeholder="/影视/电影">
             <button type="button" class="btn ghost small" data-browse="jobSource" data-cloud="quark">浏览</button>
           </div>
+          <p class="error-text" id="jobSourceErr"></p>
         </label>
         <label class="field span2">
-          <span>天翼目标目录</span>
+          <span>天翼目标目录（必须是已存在的目录，可为空目录）</span>
           <div class="input-row">
             <input id="jobTarget" required placeholder="/Quark归档">
             <button type="button" class="btn ghost small" data-browse="jobTarget" data-cloud="tianyi">浏览</button>
           </div>
+          <p class="error-text" id="jobTargetErr"></p>
         </label>
         <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
         <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="8" value="3"></label>
@@ -300,6 +302,7 @@
     <div class="modal-foot">
       <button type="button" class="btn ghost" data-close="browseModal">取消</button>
       <button type="button" class="btn primary" id="browsePick">选择当前目录</button>
+      <!-- 空目录时由 JS 改为「选择当前空目录」 -->
     </div>
   </div>
 </div>

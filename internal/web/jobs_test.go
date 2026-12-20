@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,7 +35,14 @@ func newTestServer(t *testing.T) (*Server, *store.Store, *logx.Hub) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateConfig(func(c *store.Config) { c.AdminPasswordHash = string(hash) }); err != nil {
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateConfig(func(c *store.Config) {
+		c.AdminPasswordHash = string(hash)
+		c.TempDir = tmp
+	}); err != nil {
 		t.Fatal(err)
 	}
 	engine := syncer.New(st, logs)
@@ -185,6 +193,120 @@ func TestUpdateJobModeSwitch(t *testing.T) {
 func itoa(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// TestUpdateRunningJobRejected: jobs must not be edited or deleted while a
+// run is in flight (运行中不可编辑).
+func TestUpdateRunningJobRejected(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"编辑保护","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":true
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
+	}
+	id := int64(body["id"].(float64))
+
+	release := srv.engine.SimulateRunning(id)
+	defer release()
+
+	rec, _ = doJSON(t, handler, "PUT", "/api/jobs/"+itoa(id), `{
+		"name":"改名","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":true
+	}`, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("edit while running = %d, want 409", rec.Code)
+	}
+	rec, _ = doJSON(t, handler, "DELETE", "/api/jobs/"+itoa(id), ``, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete while running = %d, want 409", rec.Code)
+	}
+
+	release()
+	rec, _ = doJSON(t, handler, "PUT", "/api/jobs/"+itoa(id), `{
+		"name":"改名","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":true
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit after stop = %d %s", rec.Code, rec.Body.String())
+	}
+	job, _ := st.Job(id)
+	if job.Name != "改名" {
+		t.Fatalf("edit not applied: %+v", job)
+	}
+}
+
+// TestRunJobModeValidation: run accepts run/resume modes only.
+func TestRunJobModeValidation(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"mode","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"weird"}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad mode = %d, want 400", rec.Code)
+	}
+
+	// resume mode runs and reports its mode back.
+	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"resume"}`, ck)
+	if rec.Code != http.StatusOK || body["mode"] != "resume" {
+		t.Fatalf("resume run = %d %v", rec.Code, body)
+	}
+}
+
+// TestDeleteJobRemovesPartials: deleting a job clears its resumable data.
+func TestDeleteJobRemovesPartials(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"del","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+
+	// Plant a resumable download for this job.
+	tmpDir := srv.engine.TempDir()
+	prefix := "dl-j" + itoa(id) + "-"
+	part := filepath.Join(tmpDir, prefix+"f-1-1.part")
+	if err := os.WriteFile(part, make([]byte, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part+".parts.json",
+		[]byte(`{"size":10,"done":[[0,4]],"source":{"jobId":`+itoa(id)+`}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sum := srv.engine.PartialSummary(id); sum.Files != 1 || sum.Bytes != 5 {
+		t.Fatalf("partial summary = %+v", sum)
+	}
+
+	rec, _ = doJSON(t, handler, "DELETE", "/api/jobs/"+itoa(id), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d", rec.Code)
+	}
+	if sum := srv.engine.PartialSummary(id); sum.Files != 0 {
+		t.Fatalf("partials survive delete: %+v", sum)
+	}
+	if _, err := os.Stat(part); !os.IsNotExist(err) {
+		t.Fatal("partial file not removed")
+	}
 }
 
 // TestSettingsDownloadConfig: the download tuning values round-trip through

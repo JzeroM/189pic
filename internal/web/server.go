@@ -280,9 +280,10 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 
 type jobView struct {
 	store.Job
-	Running bool             `json:"running"`
-	LastRun *store.Run       `json:"lastRun,omitempty"`
-	Live    *syncer.Snapshot `json:"live,omitempty"`
+	Running   bool                  `json:"running"`
+	LastRun   *store.Run            `json:"lastRun,omitempty"`
+	Live      *syncer.Snapshot      `json:"live,omitempty"`
+	Resumable syncer.PartialSummary `json:"resumable"`
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +298,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]jobView, 0, len(jobs))
 	for _, j := range jobs {
-		v := jobView{Job: j}
+		v := jobView{Job: j, Resumable: s.engine.PartialSummary(j.ID)}
 		runs, _ := s.st.Runs(j.ID, 1)
 		if len(runs) > 0 {
 			v.LastRun = &runs[0]
@@ -395,6 +396,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.engine.CheckDirs(r.Context(), job.SourcePath, job.TargetPath); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id, err := s.st.SaveJob(&job)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -413,16 +418,26 @@ func (s *Server) updateJob(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
+	if s.engine.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "任务运行中，不可编辑，请先停止")
+		return
+	}
 	job, err := in.validate()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	job.ID = id
-	if _, err := s.st.Job(id); err != nil {
+	existing, err := s.st.Job(id)
+	if err != nil {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
+	if err := s.engine.CheckDirs(r.Context(), job.SourcePath, job.TargetPath); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	job.Paused = existing.Paused
 	if _, err := s.st.SaveJob(&job); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -444,6 +459,8 @@ func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The job is gone: its resumable downloads must go with it.
+	s.engine.DeletePartials(id)
 	s.engine.ReloadScheduler()
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -453,12 +470,25 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runID, err := s.engine.Start(id, "manual")
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if r.ContentLength > 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if req.Mode == "" {
+		req.Mode = "run"
+	}
+	if req.Mode != "run" && req.Mode != "resume" {
+		writeErr(w, http.StatusBadRequest, "mode 仅支持 run / resume")
+		return
+	}
+	runID, err := s.engine.StartRun(id, req.Mode)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, map[string]any{"runId": runID})
+	writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
 }
 
 func (s *Server) stopJob(w http.ResponseWriter, r *http.Request) {
@@ -818,8 +848,42 @@ func (s *Server) newAuthClient(username, password string) *cloud189.Client {
 func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	cloud := r.URL.Query().Get("cloud")
 	fid := r.URL.Query().Get("fid")
+	path := r.URL.Query().Get("path")
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	// Path mode: resolve a user typed directory. Missing paths must fail
+	// loudly ("目录不存在") instead of returning an empty listing.
+	if path != "" {
+		switch cloud {
+		case "quark":
+			q := s.engine.Quark()
+			if q == nil || q.Cookie() == "" {
+				writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
+				return
+			}
+			resolved, err := q.ResolvePath(ctx, path)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "目录不存在: "+path)
+				return
+			}
+			fid = resolved
+		case "tianyi":
+			c := s.engine.Tianyi()
+			if c == nil || !c.LoggedIn() {
+				writeErr(w, http.StatusBadRequest, "天翼账号未登录")
+				return
+			}
+			resolved, err := c.ResolveDir(ctx, path)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "目录不存在: "+path)
+				return
+			}
+			fid = resolved
+		default:
+			writeErr(w, http.StatusBadRequest, "未知云盘")
+			return
+		}
+	}
 	type entry struct {
 		Name  string `json:"name"`
 		ID    string `json:"id"`

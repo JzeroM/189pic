@@ -363,7 +363,7 @@ func TestResumeStateBasics(t *testing.T) {
 		t.Fatal("no manifest yet, want nil")
 	}
 
-	fresh := newResume(tmp, 100)
+	fresh := newResume(tmp, 100, partialSource{JobID: 1, Name: "x.bin", Size: 100})
 	if fresh.covers(0, 49) {
 		t.Fatal("fresh state covers nothing")
 	}
@@ -425,7 +425,7 @@ func TestDownloadRangedResume(t *testing.T) {
 		mu.Unlock()
 		return testOpenRange(srv)(ctx, start, end)
 	}
-	rs := newResume(tmp, int64(len(payload)))
+	rs := newResume(tmp, int64(len(payload)), partialSource{JobID: 1, Name: "r.bin", Size: int64(len(payload))})
 	err := downloadRanged(context.Background(), tmp, int64(len(payload)), partSize, 1,
 		failing, nil, nil, rs)
 	if err == nil {
@@ -492,7 +492,7 @@ func TestDownloadRangedResumeAllDone(t *testing.T) {
 	srv := rangeTestServer(t, payload)
 	tmp := filepath.Join(t.TempDir(), "dl-full.part")
 
-	rs := newResume(tmp, int64(len(payload)))
+	rs := newResume(tmp, int64(len(payload)), partialSource{JobID: 1, Name: "f.bin", Size: int64(len(payload))})
 	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}

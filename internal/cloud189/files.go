@@ -105,6 +105,35 @@ func (c *Client) Mkdir(ctx context.Context, parentID, name string) (string, erro
 	return string(resp.ID), nil
 }
 
+// ResolveDir resolves a slash separated path without creating anything.
+// An empty path or "/" refers to the personal cloud root. It returns an error
+// when any component is missing or is not a folder.
+func (c *Client) ResolveDir(ctx context.Context, path string) (string, error) {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	id := RootID
+	if path == "" {
+		return id, nil
+	}
+	for _, part := range strings.Split(path, "/") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		found, err := c.Find(ctx, id, part)
+		if err != nil {
+			return "", err
+		}
+		if found == nil {
+			return "", fmt.Errorf("目录不存在: %s", part)
+		}
+		if !found.IsDir {
+			return "", fmt.Errorf("%s 已存在且不是文件夹", part)
+		}
+		id = found.ID
+	}
+	return id, nil
+}
+
 // EnsureDir resolves a slash separated path, creating missing folders.
 // An empty path or "/" refers to the personal cloud root.
 func (c *Client) EnsureDir(ctx context.Context, path string) (string, error) {

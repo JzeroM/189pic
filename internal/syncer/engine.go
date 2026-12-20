@@ -24,16 +24,19 @@ type ActiveRun struct {
 	Trigger string
 	Started time.Time
 
-	mu       sync.Mutex
-	total    int
-	ok       int
-	skipped  int
-	failed   int
-	bytes    int64
-	current  string
-	progress int
-	cancel   context.CancelFunc
-	done     bool
+	mu         sync.Mutex
+	total      int
+	ok         int
+	skipped    int
+	failed     int
+	bytes      int64
+	current    string
+	progress   int
+	cancel     context.CancelFunc
+	done       bool
+	phase      string
+	eta        int64
+	resumeOnly bool
 }
 
 // Snapshot is a JSON friendly view of an ActiveRun.
@@ -50,6 +53,8 @@ type Snapshot struct {
 	Bytes    int64  `json:"bytes"`
 	Current  string `json:"current"`
 	Progress int    `json:"progress"`
+	Phase    string `json:"phase"`
+	ETA      int64  `json:"eta"` // seconds, -1 when unknown
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -189,8 +194,9 @@ func (e *Engine) IsRunning(jobID int64) bool {
 	return ok
 }
 
-// Start launches a job. trigger is "manual", "cron" or "startup".
-func (e *Engine) Start(jobID int64, trigger string) (int64, error) {
+// Start launches a job. trigger is "manual", "cron" or "startup"; resumeOnly
+// limits the run to unfinished (partial) downloads and does not reschedule.
+func (e *Engine) Start(jobID int64, trigger string, resumeOnly bool) (int64, error) {
 	job, err := e.st.Job(jobID)
 	if err != nil {
 		return 0, fmt.Errorf("任务不存在")
@@ -207,22 +213,53 @@ func (e *Engine) Start(jobID int64, trigger string) (int64, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ar := &ActiveRun{
-		RunID:   runID,
-		JobID:   jobID,
-		JobName: job.Name,
-		Trigger: trigger,
-		Started: time.Now(),
-		cancel:  cancel,
+		RunID:      runID,
+		JobID:      jobID,
+		JobName:    job.Name,
+		Trigger:    trigger,
+		Started:    time.Now(),
+		cancel:     cancel,
+		resumeOnly: resumeOnly,
 	}
 	e.active[jobID] = ar
 	e.mu.Unlock()
 
-	e.logs.Info(runID, "开始任务「%s」（%s）", job.Name, triggerText(trigger))
+	if resumeOnly {
+		e.logs.Info(runID, "开始任务「%s」（续传未完成文件）", job.Name)
+	} else {
+		e.logs.Info(runID, "开始任务「%s」（%s）", job.Name, triggerText(trigger))
+	}
 	go e.execute(ctx, ar, job)
 	return runID, nil
 }
 
-// Stop cancels a running job.
+// StartRun is the web entry point.
+//
+//   - mode "run":    full scan of new files AND unfinished downloads; clears
+//     a pause and restores the schedule;
+//   - mode "resume": only finishes unfinished downloads (续传); the pause and
+//     the schedule stay untouched.
+func (e *Engine) StartRun(jobID int64, mode string) (int64, error) {
+	if mode == "resume" {
+		return e.Start(jobID, "resume", true)
+	}
+	job, err := e.st.Job(jobID)
+	if err != nil {
+		return 0, fmt.Errorf("任务不存在")
+	}
+	if job.Paused {
+		job.Paused = false
+		if _, err := e.st.SaveJob(job); err != nil {
+			return 0, err
+		}
+		e.logs.Info(0, "任务「%s」已恢复调度", job.Name)
+		e.ReloadScheduler()
+	}
+	return e.Start(jobID, "manual", false)
+}
+
+// Stop cancels the running job and pauses its schedule: interval, watch and
+// cron triggers stay off until the user runs the job again.
 func (e *Engine) Stop(jobID int64) error {
 	e.mu.Lock()
 	ar := e.active[jobID]
@@ -230,8 +267,56 @@ func (e *Engine) Stop(jobID int64) error {
 	if ar == nil {
 		return fmt.Errorf("任务未在运行")
 	}
+	if job, err := e.st.Job(jobID); err == nil && !job.Paused {
+		job.Paused = true
+		if _, err := e.st.SaveJob(job); err == nil {
+			e.logs.Info(0, "任务「%s」已停止并暂停调度，自动触发已关闭", job.Name)
+		}
+	}
 	ar.cancel()
+	e.ReloadScheduler()
 	return nil
+}
+
+// CheckDirs verifies the job's source and target directories already exist.
+// Empty directories are valid. It only validates what is configured: without
+// a quark cookie or a tianyi session the check is skipped so jobs can be
+// prepared before accounts are set up.
+func (e *Engine) CheckDirs(ctx context.Context, srcPath, dstPath string) error {
+	if q := e.Quark(); q != nil && strings.TrimSpace(q.Cookie()) != "" {
+		if _, err := q.ResolvePath(ctx, srcPath); err != nil {
+			return fmt.Errorf("夸克源目录不存在（需先创建）: %w", err)
+		}
+	}
+	if c := e.Tianyi(); c != nil && c.LoggedIn() {
+		if _, err := c.ResolveDir(ctx, dstPath); err != nil {
+			return fmt.Errorf("天翼目标目录不可用（需先创建）: %w", err)
+		}
+	}
+	return nil
+}
+
+// SimulateRunning marks a job as running without doing any work and returns a
+// release function. It exists so web handlers can be tested deterministically
+// against the "running" state; never used outside tests.
+func (e *Engine) SimulateRunning(jobID int64) func() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, cancel := context.WithCancel(context.Background())
+	ar := &ActiveRun{JobID: jobID, JobName: "test", Started: time.Now(), cancel: cancel}
+	e.active[jobID] = ar
+	return func() {
+		e.mu.Lock()
+		delete(e.active, jobID)
+		e.mu.Unlock()
+		cancel()
+	}
+}
+
+// isPaused reports whether a job's automatic triggers are paused.
+func (e *Engine) isPaused(jobID int64) bool {
+	job, err := e.st.Job(jobID)
+	return err == nil && job.Paused
 }
 
 func triggerText(t string) string {
@@ -277,7 +362,7 @@ func (e *Engine) ReloadScheduler() {
 	e.schedMu.Unlock()
 
 	for _, j := range jobs {
-		if !j.Enabled {
+		if !j.Enabled || j.Paused {
 			continue
 		}
 		jobID := j.ID
@@ -298,7 +383,10 @@ func (e *Engine) ReloadScheduler() {
 			go runWatchLoop(ctx, interval, idleGap,
 				func() bool { return e.IsRunning(jobID) },
 				func() {
-					if _, err := e.Start(jobID, trigger); err != nil {
+					if e.isPaused(jobID) {
+						return
+					}
+					if _, err := e.Start(jobID, trigger, false); err != nil {
 						e.logs.Warn(0, "任务「%s」未启动: %v", name, err)
 					}
 				})
@@ -312,7 +400,10 @@ func (e *Engine) ReloadScheduler() {
 				continue
 			}
 			if _, err := c.AddFunc(j.Cron, func() {
-				if _, err := e.Start(jobID, "cron"); err != nil {
+				if e.isPaused(jobID) {
+					return
+				}
+				if _, err := e.Start(jobID, "cron", false); err != nil {
 					e.logs.Warn(0, "定时任务「%s」未启动: %v", name, err)
 				}
 			}); err != nil {
@@ -398,7 +489,34 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		Bytes:    a.bytes,
 		Current:  a.current,
 		Progress: a.progress,
+		Phase:    a.phase,
+		ETA:      a.eta,
 	}
+}
+
+// setPhase labels the current stage (download / hash / upload / cas).
+func (a *ActiveRun) setPhase(phase string) {
+	a.mu.Lock()
+	a.phase = phase
+	a.mu.Unlock()
+}
+
+// setETA stores the estimated seconds remaining (-1 clears it).
+func (a *ActiveRun) setETA(sec int64) {
+	a.mu.Lock()
+	a.eta = sec
+	a.mu.Unlock()
+}
+
+// etaSeconds estimates the time left at the given speed.
+func etaSeconds(remaining int64, speed float64) int64 {
+	if remaining <= 0 {
+		return 0
+	}
+	if speed < 1 {
+		return -1
+	}
+	return int64(float64(remaining)/speed) + 1
 }
 
 func (a *ActiveRun) setTotal(n int) {

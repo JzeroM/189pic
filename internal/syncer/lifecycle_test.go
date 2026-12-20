@@ -38,11 +38,11 @@ func TestRunFailsWithoutAccounts(t *testing.T) {
 
 	e := New(st, logs)
 	e.ReloadScheduler()
-	runID, err := e.Start(jobID, "manual")
+	runID, err := e.Start(jobID, "manual", false)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if _, err := e.Start(jobID, "manual"); err == nil {
+	if _, err := e.Start(jobID, "manual", false); err == nil {
 		t.Fatal("second start should be rejected while running")
 	}
 

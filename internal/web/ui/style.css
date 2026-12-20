@@ -314,6 +314,8 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .toast.error { background: #a92f2f; }
 
 .skeleton { color: var(--muted); font-size: 13px; font-weight: 500; }
+.resume-hint { color: var(--primary-dark); font-weight: 650; }
+.btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
 @media (max-width: 900px) {
   .grid.stats { grid-template-columns: 1fr; }

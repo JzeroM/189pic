@@ -95,14 +95,11 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		return
 	}
 
-	rootFID, err := q.ResolvePath(ctx, job.SourcePath)
+	// Source and target directories must already exist (an empty directory is
+	// fine); only sub-directories mirrored below the source are auto-created.
+	targetRootID, err := c.ResolveDir(ctx, job.TargetPath)
 	if err != nil {
-		fatal = fmt.Errorf("解析夸克源目录失败: %w", err)
-		return
-	}
-	targetRootID, err := c.EnsureDir(ctx, job.TargetPath)
-	if err != nil {
-		fatal = fmt.Errorf("准备天翼目标目录失败: %w", err)
+		fatal = fmt.Errorf("天翼目标目录不可用（需先创建）: %w", err)
 		return
 	}
 	st := &runState{
@@ -116,18 +113,33 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		casNames:     map[string]map[string]bool{},
 	}
 
-	files, err := e.scan(ctx, q, rootFID, job)
-	if err != nil {
-		if ctx.Err() != nil {
+	var files []sourceFile
+	if ar.resumeOnly {
+		files, err = e.partialsAsFiles(ctx, q, job.ID)
+		if err != nil {
+			fatal = fmt.Errorf("读取续传数据失败: %w", err)
 			return
 		}
-		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
-		return
+		e.logs.Info(ar.RunID, "续传模式：%d 个未完成文件", len(files))
+	} else {
+		rootFID, rerr := q.ResolvePath(ctx, job.SourcePath)
+		if rerr != nil {
+			fatal = fmt.Errorf("夸克源目录不存在: %w", rerr)
+			return
+		}
+		files, err = e.scan(ctx, q, rootFID, job)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
+			return
+		}
 	}
 	e.cleanStaleTemps(72 * time.Hour)
 	ar.setTotal(len(files))
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
-	e.logs.Info(ar.RunID, "扫描完成，共 %d 个待处理视频", len(files))
+	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
 		return
 	}
@@ -308,6 +320,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 
 	e.logs.Info(ar.RunID, "开始处理：%s（%s）", f.src, humanBytes(f.entry.Size))
+	ar.setPhase("download")
 	sliceSize := cas.SliceSize(f.entry.Size)
 	if v := os.Getenv("Q2T_SLICE_SIZE"); v != "" {
 		var custom int64
@@ -326,6 +339,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		if total > 0 {
 			ar.setProgress(1 + int(read*54/total))
 		}
+		ar.setETA(etaSeconds(total-read, speed))
 		ar.setCurrentDetail(fmt.Sprintf("%s（已下载 %s / %s · %s）", f.entry.Name,
 			humanBytes(read), humanBytes(total), humanSpeed(speed)))
 		if *itemIDPtr > 0 && time.Since(lastDb) > 3*time.Second {
@@ -359,6 +373,8 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	upStart := time.Now()
 	upAt := upStart
 
+	ar.setPhase("upload")
+	ar.setETA(-1)
 	src, err := os.Open(tmpPath)
 	if err != nil {
 		return fail("打开临时文件失败: " + shortErr(err))
@@ -387,10 +403,11 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			if elapsed >= 0.05 {
 				speed = float64(delta) / elapsed
 				upLast, upAt = done, now
-			} else if since := now.Sub(upStart).Seconds(); since > 0 {
+			} else if since := now.Sub(upStart).Seconds(); since >= 0.05 {
 				speed = float64(done) / since
 			}
 			upMu.Unlock()
+			ar.setETA(etaSeconds(f.entry.Size-done, speed))
 			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s · %s）", f.entry.Name,
 				humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed)))
 		},
@@ -408,6 +425,8 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if uploaded.ID == "" {
 		return fail("提交上传成功但未返回文件 ID")
 	}
+	ar.setPhase("cas")
+	ar.setETA(-1)
 	ar.setProgress(95)
 
 	info := &cas.Info{
@@ -483,7 +502,7 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	}
 	// Deterministic temp name: a failed attempt leaves a resumable partial
 	// behind and the next attempt (or the next process run) continues it.
-	tmpPath := e.partPath(f)
+	tmpPath := e.partPath(ar.JobID, f)
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if ctx.Err() != nil {
@@ -511,17 +530,31 @@ func (e *Engine) downloadToTemp(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	return "", "", "", nil, lastErr
 }
 
-// partPath names the temp file after the source identity (fid/size/mtime),
-// so partial downloads survive retries and process restarts.
-func (e *Engine) partPath(f sourceFile) string {
+// partPath names the temp file after the job and source identity
+// (jobID/fid/size/mtime), so partial downloads survive retries and process
+// restarts and can be attributed to a job for resume/cleanup.
+func (e *Engine) partPath(jobID int64, f sourceFile) string {
 	fid := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
 			return r
 		}
 		return '_'
 	}, f.entry.FID)
-	return filepath.Join(e.tempDir(),
-		fmt.Sprintf("dl-%s-%d-%d.part", fid, f.entry.Size, f.entry.Modified.UnixMilli()))
+	return filepath.Join(e.tempDir(), fmt.Sprintf("%s%s-%d-%d.part", partialPrefix(jobID), fid, f.entry.Size, f.entry.Modified.UnixMilli()))
+}
+
+// partialSourceOf builds the resume manifest source record of a file.
+func partialSourceOf(jobID int64, f sourceFile) partialSource {
+	return partialSource{
+		JobID:    jobID,
+		FID:      f.entry.FID,
+		ParentID: f.parentID,
+		Name:     f.entry.Name,
+		Size:     f.entry.Size,
+		MTimeMs:  f.entry.Modified.UnixMilli(),
+		RelDir:   f.relDir,
+		SrcPath:  f.src,
+	}
 }
 
 // sourceUnchanged re-checks the quark source still has the scanned size and
@@ -597,7 +630,7 @@ func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark
 	}
 	resume := loadResume(tmpPath, f.entry.Size)
 	if resume == nil {
-		resume = newResume(tmpPath, f.entry.Size)
+		resume = newResume(tmpPath, f.entry.Size, partialSourceOf(ar.JobID, f))
 	} else {
 		e.logs.Info(ar.RunID, "续传：%s 已完成 %s，继续下载剩余部分",
 			f.entry.Name, humanBytes(resume.completedBytes()))
@@ -614,6 +647,7 @@ func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark
 	if onProgress != nil {
 		onProgress(f.entry.Size, f.entry.Size, 0)
 	}
+	ar.setPhase("hash")
 	md5Hex, sliceMD5, b64s, err := hashFile(tmpPath, sliceSize, func(read, total int64) {
 		ar.setProgress(55 + int(read*7/total))
 		ar.setCurrentDetail(fmt.Sprintf("%s（计算哈希 %d%%）", f.entry.Name, int(read*100/total)))
@@ -663,4 +697,31 @@ func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark
 	}
 	md5Hex, sliceMD5, _ := hasher.Sum()
 	return md5Hex, sliceMD5, hasher.SliceB64s(), nil
+}
+
+// partialsAsFiles converts the job's resumable downloads into source files,
+// dropping partials whose source disappeared or changed (their temp data is
+// discarded: a changed source must never feed a CAS).
+func (e *Engine) partialsAsFiles(ctx context.Context, q *quark.Client, jobID int64) ([]sourceFile, error) {
+	var out []sourceFile
+	for _, p := range e.listPartials(jobID) {
+		f := sourceFile{
+			entry: quark.Entry{
+				FID:      p.Source.FID,
+				Name:     p.Source.Name,
+				Size:     p.Source.Size,
+				Modified: time.UnixMilli(p.Source.MTimeMs),
+			},
+			parentID: p.Source.ParentID,
+			relDir:   p.Source.RelDir,
+			src:      p.Source.SrcPath,
+		}
+		if f.entry.FID == "" || f.src == "" || !e.sourceUnchanged(ctx, q, f) {
+			e.logs.Warn(0, "续传跳过：%s（源文件已变化或不存在）", p.Source.Name)
+			discardPartial(p.TmpPath)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out, nil
 }

@@ -47,11 +47,14 @@ type Job struct {
 	// 0 means continuous monitoring (watch for new resources nonstop).
 	IntervalMinutes int `json:"intervalMinutes"`
 
-	DeleteSource    bool      `json:"deleteSource"`
-	SkipExistingCAS bool      `json:"skipExistingCas"`
-	Threads         int       `json:"threads"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	DeleteSource    bool `json:"deleteSource"`
+	SkipExistingCAS bool `json:"skipExistingCas"`
+	// Paused marks a job stopped by the user: automatic triggers stay off
+	// until the user runs it again ("立即运行").
+	Paused    bool      `json:"paused"`
+	Threads   int       `json:"threads"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Run is one execution of a job.
@@ -146,6 +149,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   interval_minutes INTEGER NOT NULL DEFAULT 0,
   delete_source INTEGER NOT NULL DEFAULT 1,
   skip_existing_cas INTEGER NOT NULL DEFAULT 1,
+  paused INTEGER NOT NULL DEFAULT 0,
   threads INTEGER NOT NULL DEFAULT 3,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -184,6 +188,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN skip_existing_cas INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'cron'`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -247,7 +252,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 func (s *Store) Jobs() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts,
 		trigger_mode, cron, interval_minutes,
-		delete_source, skip_existing_cas, threads, created_at, updated_at FROM jobs ORDER BY id`)
+		delete_source, skip_existing_cas, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -255,16 +260,17 @@ func (s *Store) Jobs() ([]Job, error) {
 	var out []Job
 	for rows.Next() {
 		var j Job
-		var enabled, del, skip int
+		var enabled, del, skip, paused int
 		var created, updated int64
 		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
-			&del, &skip, &j.Threads, &created, &updated); err != nil {
+			&del, &skip, &paused, &j.Threads, &created, &updated); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled == 1
 		j.DeleteSource = del == 1
 		j.SkipExistingCAS = skip == 1
+		j.Paused = paused == 1
 		if j.TriggerMode == "" {
 			j.TriggerMode = "cron"
 		}
@@ -292,7 +298,7 @@ func (s *Store) Job(id int64) (*Job, error) {
 // SaveJob inserts or updates a job.
 func (s *Store) SaveJob(j *Job) (int64, error) {
 	now := time.Now().Unix()
-	enabled, del, skip := 0, 0, 0
+	enabled, del, skip, paused := 0, 0, 0, 0
 	if j.Enabled {
 		enabled = 1
 	}
@@ -301,6 +307,9 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	}
 	if j.SkipExistingCAS {
 		skip = 1
+	}
+	if j.Paused {
+		paused = 1
 	}
 	if j.Threads < 1 {
 		j.Threads = 3
@@ -314,11 +323,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts,
 			trigger_mode, cron, interval_minutes,
-			delete_source, skip_existing_cas, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			delete_source, skip_existing_cas, paused, threads, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
-			del, skip, j.Threads, now, now)
+			del, skip, paused, j.Threads, now, now)
 		if err != nil {
 			return 0, err
 		}
@@ -326,10 +335,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	}
 	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
-		delete_source=?, skip_existing_cas=?, threads=?, updated_at=? WHERE id=?`,
+		delete_source=?, skip_existing_cas=?, paused=?, threads=?, updated_at=? WHERE id=?`,
 		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
-		del, skip, j.Threads, now, j.ID)
+		del, skip, paused, j.Threads, now, j.ID)
 	return j.ID, err
 }
 

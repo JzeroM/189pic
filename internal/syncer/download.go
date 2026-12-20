@@ -470,6 +470,11 @@ func newSpeedReader(r io.Reader, total int64, guard *stallGuard, onProgress func
 	}
 }
 
+// TempDir returns the resolved download temp directory.
+func (e *Engine) TempDir() string {
+	return e.tempDir()
+}
+
 func (e *Engine) tempDir() string {
 	cfg := e.st.Config()
 	if strings.TrimSpace(cfg.TempDir) != "" {
