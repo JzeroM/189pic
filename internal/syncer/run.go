@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
@@ -31,8 +32,10 @@ type runState struct {
 	c      *cloud189.Client
 
 	targetRootID string
-	dirIDs       map[string]string
-	casNames     map[string]map[string]bool
+
+	mu       sync.Mutex
+	dirIDs   map[string]string
+	casNames map[string]map[string]bool
 }
 
 func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
@@ -130,16 +133,37 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		return
 	}
 
+	// Files stream in parallel: a stalled or retrying file never blocks the
+	// rest of the queue.
+	parallel := 2
+	if e.st != nil {
+		parallel = fileParallel(e.st.Config().FileParallel)
+	}
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
 	for _, f := range files {
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		ar.setCurrent(path.Join(f.relDir, f.entry.Name))
-		status := e.processFile(ctx, st, f)
-		ar.addResult(status, f.entry.Size)
-		snap := ar.Snapshot()
-		_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
+		select {
+		case <-ctx.Done():
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(f sourceFile) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ar.setCurrent(path.Join(f.relDir, f.entry.Name))
+			status := e.processFile(ctx, st, f)
+			ar.addResult(status, f.entry.Size)
+			snap := ar.Snapshot()
+			_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
+		}(f)
 	}
+	wg.Wait()
 }
 
 func (e *Engine) ensureTianyi(ctx context.Context, c *cloud189.Client) error {
@@ -199,9 +223,12 @@ func (e *Engine) scan(ctx context.Context, q *quark.Client, rootFID string, job 
 }
 
 func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
+	st.mu.Lock()
 	if id, ok := st.dirIDs[rel]; ok {
+		st.mu.Unlock()
 		return id, nil
 	}
+	st.mu.Unlock()
 	parent := path.Dir(rel)
 	if parent == "." {
 		parent = ""
@@ -216,7 +243,9 @@ func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
 		return "", err
 	}
 	if found != nil && found.IsDir {
+		st.mu.Lock()
 		st.dirIDs[rel] = found.ID
+		st.mu.Unlock()
 		return found.ID, nil
 	}
 	if found != nil {
@@ -226,11 +255,15 @@ func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	st.mu.Lock()
 	st.dirIDs[rel] = id
+	st.mu.Unlock()
 	return id, nil
 }
 
 func (st *runState) casExists(relDir, casName string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	set, ok := st.casNames[relDir]
 	if !ok {
 		return false
@@ -239,10 +272,38 @@ func (st *runState) casExists(relDir, casName string) bool {
 }
 
 func (st *runState) markCAS(relDir, casName string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if st.casNames[relDir] == nil {
 		st.casNames[relDir] = map[string]bool{}
 	}
 	st.casNames[relDir][casName] = true
+}
+
+// loadCASNames primes the per-directory CAS name set (thread-safe).
+func (st *runState) loadCASNames(ctx context.Context, dirID, relDir string) error {
+	st.mu.Lock()
+	_, ok := st.casNames[relDir]
+	st.mu.Unlock()
+	if ok {
+		return nil
+	}
+	entries, err := st.c.List(ctx, dirID)
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	for _, en := range entries {
+		if !en.IsDir {
+			set[en.Name] = true
+		}
+	}
+	st.mu.Lock()
+	if _, ok := st.casNames[relDir]; !ok {
+		st.casNames[relDir] = set
+	}
+	st.mu.Unlock()
+	return nil
 }
 
 // processFile streams one video to 189 (download and upload overlap), then
@@ -257,19 +318,9 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		e.logs.Error(ar.RunID, "准备目录失败 %s: %v", f.relDir, err)
 		return "failed"
 	}
-	if st.casNames[f.relDir] == nil {
-		entries, lerr := st.c.List(ctx, dirID)
-		if lerr != nil {
-			e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
-			return "failed"
-		}
-		set := map[string]bool{}
-		for _, en := range entries {
-			if !en.IsDir {
-				set[en.Name] = true
-			}
-		}
-		st.casNames[f.relDir] = set
+	if lerr := st.loadCASNames(ctx, dirID, f.relDir); lerr != nil {
+		e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
+		return "failed"
 	}
 	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 

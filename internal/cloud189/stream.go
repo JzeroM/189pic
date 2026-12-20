@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,6 +30,8 @@ type UploadSession struct {
 
 // BeginUpload opens a streaming upload session (initMultiUpload).
 func (c *Client) BeginUpload(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	fileURL := c.uploadBase + "/person"
 	params := Params{
 		"parentFolderId": parentID,
@@ -53,8 +57,26 @@ func (c *Client) BeginUpload(ctx context.Context, parentID, name string, size, s
 	}, nil
 }
 
+// Upload watchdog knobs (variables so tests can shrink them).
+var (
+	uploadStallTimeout = 60 * time.Second
+	partBaseTimeout    = 5 * time.Minute
+)
+
+// partTimeout bounds one slice PUT: at least partBaseTimeout and enough time
+// to sustain 10 KiB/s. Combined with the stall watchdog this means a wedged
+// connection dies quickly while a slow-but-moving one still finishes.
+func partTimeout(length int64) time.Duration {
+	return partBaseTimeout + time.Duration(length/(10*1024))*time.Second
+}
+
 // UploadPart sends one slice. partNumber is 1-based; partB64 is the
 // base64(raw slice md5) used by the 189 partInfo parameter.
+//
+// The request body reader should be an io.Seeker so retries re-send the same
+// bytes. Each attempt is bounded by a stall watchdog (no data moved for a
+// while) and an overall deadline, so a wedged connection can never hang the
+// pipeline forever.
 func (s *UploadSession) UploadPart(ctx context.Context, partNumber int, partB64 string, r io.Reader, length int64) error {
 	partInfo := fmt.Sprintf("%d-%s", partNumber, partB64)
 	var lastErr error
@@ -66,52 +88,138 @@ func (s *UploadSession) UploadPart(ctx context.Context, partNumber int, partB64 
 			case <-time.After(time.Duration(attempt) * 2 * time.Second):
 			}
 		}
-		u, err := s.c.getUploadURLEntry(ctx, s.fileURL, s.uploadFileID, partInfo)
+		urls, err := s.c.getUploadURLEntries(ctx, s.fileURL, s.uploadFileID, []string{partInfo})
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		if seeker, ok := r.(io.Seeker); ok {
-			_, _ = seeker.Seek(0, io.SeekStart) // retry re-sends the same slice
+			_, _ = seeker.Seek(0, io.SeekStart)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.requestURL, r)
-		if err != nil {
-			return err
-		}
-		req.ContentLength = length
-		q := req.URL.Query()
-		for k, v := range clientSuffix() {
-			q.Set(k, v[0])
-		}
-		req.URL.RawQuery = q.Encode()
-		for k, v := range u.headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := s.c.http.Do(req)
-		if err != nil {
+		if err := s.sendPart(ctx, urls[0].requestURL, urls[0].headers, r, length); err != nil {
 			lastErr = err
 			continue
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return nil
-		}
-		var erron RespErr
-		if json.Unmarshal(body, &erron) != nil {
-			_ = xml.Unmarshal(body, &erron)
-		}
-		if erron.HasError() {
-			lastErr = &erron
-		} else {
-			lastErr = fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, string(body))
-		}
+		return nil
 	}
 	return lastErr
 }
 
+func (s *UploadSession) sendPart(ctx context.Context, rawURL string, headers map[string]string, r io.Reader, length int64) error {
+	aCtx, cancel := context.WithTimeout(ctx, partTimeout(length))
+	defer cancel()
+
+	// Stall watchdog: abort when the body stops moving. This is the upload
+	// side of the download-side stall guard; without it a wedged PUT wedges
+	// the whole streaming pipeline (its memory token is never released).
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	watched := &activityReader{r: r, last: &lastActivity}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tick := uploadStallTimeout / 4
+		if tick > 10*time.Second {
+			tick = 10 * time.Second
+		}
+		if tick < 50*time.Millisecond {
+			tick = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-aCtx.Done():
+				return
+			case <-ticker.C:
+				if time.Since(time.Unix(0, lastActivity.Load())) > uploadStallTimeout {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(aCtx, http.MethodPut, rawURL, watched)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = length
+	q := req.URL.Query()
+	for k, v := range clientSuffix() {
+		q.Set(k, v[0])
+	}
+	req.URL.RawQuery = q.Encode()
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := s.c.http.Do(req)
+	if err != nil {
+		if aCtx.Err() != nil && ctx.Err() == nil {
+			return fmt.Errorf("上传停滞或超时，已中止本次分片: %w", err)
+		}
+		return err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	var erron RespErr
+	if json.Unmarshal(body, &erron) != nil {
+		_ = xml.Unmarshal(body, &erron)
+	}
+	if erron.HasError() {
+		return &erron
+	}
+	return fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, string(body))
+}
+
+// PartURL is a signed per-slice upload URL.
+type PartURL struct {
+	PartNumber int
+	URL        string
+	Headers    map[string]string
+}
+
+// FetchPartURLs returns signed URLs for several parts in ONE API request.
+func (s *UploadSession) FetchPartURLs(ctx context.Context, partInfos []string) ([]PartURL, error) {
+	entries, err := s.c.getUploadURLEntries(ctx, s.fileURL, s.uploadFileID, partInfos)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PartURL, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, PartURL{PartNumber: e.partNumber, URL: e.requestURL, Headers: e.headers})
+	}
+	return out, nil
+}
+
+// SendPart PUTs one slice to a previously fetched signed URL.
+func (s *UploadSession) SendPart(ctx context.Context, pu PartURL, r io.Reader, length int64) error {
+	return s.sendPart(ctx, pu.URL, pu.Headers, r, length)
+}
+
+// activityReader tracks body activity for the stall watchdog.
+type activityReader struct {
+	r    io.Reader
+	last *atomic.Int64
+}
+
+func (a *activityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
 // Commit finishes the upload with the final digests and returns the file.
 func (s *UploadSession) Commit(ctx context.Context, md5Hex, sliceMD5 string, overwrite bool) (*Entry, error) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	opertype := "1"
 	if overwrite {
 		opertype = "3"
@@ -124,9 +232,65 @@ func (s *UploadSession) Commit(ctx context.Context, md5Hex, sliceMD5 string, ove
 		"isLog":        "0",
 		"opertype":     opertype,
 	}
-	entry, err := s.c.commit(ctx, s.fileURL, params)
+	entry, err := s.c.commit(cctx, s.fileURL, params)
 	if err != nil {
 		return nil, fmt.Errorf("提交上传失败: %w", err)
 	}
 	return entry, nil
+}
+
+// getUploadURLEntries fetches upload URLs for several parts in ONE request
+// (the 189 API accepts comma-joined partInfo). Batched lookups remove one
+// round trip per slice, which dominates latency at high part rates.
+func (c *Client) getUploadURLEntries(ctx context.Context, fileURL, uploadFileID string, partInfos []string) ([]uploadURLEntry, error) {
+	if len(partInfos) == 0 {
+		return nil, errors.New("no partInfo")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	var resp uploadURLsResp
+	params := Params{
+		"uploadFileId": uploadFileID,
+		"partInfo":     strings.Join(partInfos, ","),
+	}
+	if _, err := c.request(ctx, http.MethodGet, fileURL+"/getMultiUploadUrls", params, nil, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.Data) == 0 {
+		return nil, fmt.Errorf("未获取到分片上传地址")
+	}
+	out := make([]uploadURLEntry, 0, len(resp.Data))
+	for key, raw := range resp.Data {
+		partNumber, _ := parsePartKey(key)
+		out = append(out, uploadURLEntry{
+			partNumber: partNumber,
+			requestURL: raw.RequestURL,
+			headers:    parseHTTPHeader(raw.RequestHeader),
+		})
+	}
+	sortUploadEntries(out)
+	return out, nil
+}
+
+func parsePartKey(key string) (int, error) {
+	var n int
+	_, err := fmt.Sscanf(key, "partNumber_%d", &n)
+	return n, err
+}
+
+func sortUploadEntries(entries []uploadURLEntry) {
+	for i := 1; i < len(entries); i++ {
+		for j := i; j > 0 && entries[j].partNumber < entries[j-1].partNumber; j-- {
+			entries[j], entries[j-1] = entries[j-1], entries[j]
+		}
+	}
+}
+
+// getUploadURLEntry is the single-part convenience wrapper.
+func (c *Client) getUploadURLEntry(ctx context.Context, fileURL, uploadFileID, partInfo string) (*uploadURLEntry, error) {
+	entries, err := c.getUploadURLEntries(ctx, fileURL, uploadFileID, []string{partInfo})
+	if err != nil {
+		return nil, err
+	}
+	return &entries[0], nil
 }

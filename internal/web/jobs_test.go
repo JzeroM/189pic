@@ -267,6 +267,18 @@ func TestRunJobModeValidation(t *testing.T) {
 	}
 }
 
+// TestSpeedTestNeedsAccounts: without configured clouds the probe fails
+// fast with a clear message (and never hangs).
+func TestSpeedTestNeedsAccounts(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+	rec, _ := doJSON(t, handler, "POST", "/api/speedtest", `{}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("speedtest without accounts = %d, want 400", rec.Code)
+	}
+}
+
 // TestSettingsDownloadConfig: the download tuning values round-trip through
 // the web settings API and are clamped.
 func TestSettingsDownloadConfig(t *testing.T) {
@@ -276,7 +288,9 @@ func TestSettingsDownloadConfig(t *testing.T) {
 
 	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
 		"downloadConcurrency": 999,
-		"downloadPartMB": 64
+		"downloadPartMB": 64,
+		"streamWindow": 20,
+		"fileParallel": 3
 	}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
@@ -288,6 +302,9 @@ func TestSettingsDownloadConfig(t *testing.T) {
 	if cfg.DownloadPartMB != 64 {
 		t.Fatalf("part = %d", cfg.DownloadPartMB)
 	}
+	if cfg.StreamWindow != 20 || cfg.FileParallel != 3 {
+		t.Fatalf("window/parallel = %d/%d", cfg.StreamWindow, cfg.FileParallel)
+	}
 
 	req := httptest.NewRequest("GET", "/api/settings", nil)
 	req.AddCookie(ck)
@@ -297,6 +314,9 @@ func TestSettingsDownloadConfig(t *testing.T) {
 	_ = json.Unmarshal(out.Body.Bytes(), &got)
 	if got["downloadConcurrency"] != float64(16) || got["downloadPartMB"] != float64(64) {
 		t.Fatalf("settings readback = %v", got)
+	}
+	if got["streamWindow"] != float64(20) || got["fileParallel"] != float64(3) {
+		t.Fatalf("settings readback window/parallel = %v", got)
 	}
 
 	// Zero restores the defaults without error.

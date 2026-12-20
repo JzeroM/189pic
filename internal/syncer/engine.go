@@ -38,6 +38,7 @@ type ActiveRun struct {
 	downSpeed  float64
 	upSpeed    float64
 	rapid      bool
+	stalled    bool
 	resumeOnly bool
 }
 
@@ -60,6 +61,7 @@ type Snapshot struct {
 	DownSpeed float64 `json:"downSpeed"` // download bytes/sec
 	UpSpeed   float64 `json:"upSpeed"`   // upload bytes/sec
 	Rapid     bool    `json:"rapid"`     // current file hit 秒传
+	Stalled   bool    `json:"stalled"`   // no bytes moved on either side recently
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -492,7 +494,15 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		DownSpeed: a.downSpeed,
 		UpSpeed:   a.upSpeed,
 		Rapid:     a.rapid,
+		Stalled:   a.stalled,
 	}
+}
+
+// setStalled marks whether the pipeline has gone quiet (both directions).
+func (a *ActiveRun) setStalled(v bool) {
+	a.mu.Lock()
+	a.stalled = v
+	a.mu.Unlock()
 }
 
 // setSpeed stores the current download/upload speeds in bytes/sec.

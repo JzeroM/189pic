@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -285,33 +283,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 		c.counter.Add(int64(n))
 	}
 	return n, err
-}
-
-func (c *Client) getUploadURLEntry(ctx context.Context, fileURL, uploadFileID, partInfo string) (*uploadURLEntry, error) {
-	var resp uploadURLsResp
-	params := Params{
-		"uploadFileId": uploadFileID,
-		"partInfo":     partInfo,
-	}
-	if _, err := c.request(ctx, http.MethodGet, fileURL+"/getMultiUploadUrls", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	if len(resp.Data) == 0 {
-		return nil, fmt.Errorf("未获取到分片上传地址")
-	}
-	keys := make([]string, 0, len(resp.Data))
-	for k := range resp.Data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	key := keys[0]
-	partNumber, _ := strconv.Atoi(strings.TrimPrefix(key, "partNumber_"))
-	raw := resp.Data[key]
-	return &uploadURLEntry{
-		partNumber: partNumber,
-		requestURL: raw.RequestURL,
-		headers:    parseHTTPHeader(raw.RequestHeader),
-	}, nil
 }
 
 func parseHTTPHeader(s string) map[string]string {

@@ -109,6 +109,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tianyi/qr/poll", s.auth(s.pollTianyiQR))
 
 	s.mux.HandleFunc("GET /api/browse", s.auth(s.browse))
+	s.mux.HandleFunc("POST /api/speedtest", s.auth(s.speedTest))
 
 	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -365,10 +366,10 @@ func (in *jobInput) validate() (store.Job, error) {
 	}
 	threads := in.Threads
 	if threads < 1 {
-		threads = 3
-	}
-	if threads > 8 {
 		threads = 8
+	}
+	if threads > 32 {
+		threads = 32
 	}
 	return store.Job{
 		Name:            name,
@@ -591,6 +592,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"tempDir":             cfg.TempDir,
 		"downloadConcurrency": cfg.DownloadConcurrency,
 		"downloadPartMB":      cfg.DownloadPartMB,
+		"streamWindow":        cfg.StreamWindow,
+		"fileParallel":        cfg.FileParallel,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
 		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -613,6 +616,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		TempDir             *string `json:"tempDir"`
 		DownloadConcurrency *int    `json:"downloadConcurrency"`
 		DownloadPartMB      *int    `json:"downloadPartMB"`
+		StreamWindow        *int    `json:"streamWindow"`
+		FileParallel        *int    `json:"fileParallel"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -652,6 +657,26 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 256
 			}
 			c.DownloadPartMB = n
+		}
+		if req.StreamWindow != nil {
+			n := *req.StreamWindow
+			if n < 0 {
+				n = 0
+			}
+			if n > 64 {
+				n = 64
+			}
+			c.StreamWindow = n
+		}
+		if req.FileParallel != nil {
+			n := *req.FileParallel
+			if n < 0 {
+				n = 0
+			}
+			if n > 4 {
+				n = 4
+			}
+			c.FileParallel = n
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -928,6 +953,17 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, out)
+}
+
+func (s *Server) speedTest(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	rep, err := s.engine.SpeedTest(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, rep)
 }
 
 // --- helpers ---

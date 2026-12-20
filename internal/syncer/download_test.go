@@ -128,16 +128,41 @@ func TestDlConfigPriority(t *testing.T) {
 
 func TestStreamWindowEnv(t *testing.T) {
 	t.Setenv("Q2T_STREAM_WINDOW", "8")
-	if streamWindow() != 8 {
-		t.Fatalf("window = %d", streamWindow())
+	if streamWindow(0) != 8 {
+		t.Fatalf("window = %d", streamWindow(0))
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "999")
-	if streamWindow() != 16 {
-		t.Fatalf("clamp = %d", streamWindow())
+	if streamWindow(0) != 64 {
+		t.Fatalf("clamp = %d", streamWindow(0))
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "")
-	if streamWindow() != 4 {
-		t.Fatalf("default = %d", streamWindow())
+	if streamWindow(0) != 16 {
+		t.Fatalf("default = %d", streamWindow(0))
+	}
+	if streamWindow(3) != 3 {
+		t.Fatal("preferred ignored")
+	}
+	t.Setenv("Q2T_STREAM_WINDOW", "5")
+	if streamWindow(3) != 5 {
+		t.Fatal("env must beat preferred")
+	}
+}
+
+func TestFileParallelConfig(t *testing.T) {
+	t.Setenv("Q2T_FILE_PARALLEL", "")
+	if fileParallel(0) != 2 {
+		t.Fatalf("default = %d", fileParallel(0))
+	}
+	if fileParallel(3) != 3 {
+		t.Fatal("preferred ignored")
+	}
+	t.Setenv("Q2T_FILE_PARALLEL", "4")
+	if fileParallel(1) != 4 {
+		t.Fatal("env must beat preferred")
+	}
+	t.Setenv("Q2T_FILE_PARALLEL", "99")
+	if fileParallel(0) != 4 {
+		t.Fatal("clamp to 4")
 	}
 }
 

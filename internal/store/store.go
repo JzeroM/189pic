@@ -28,6 +28,12 @@ type Config struct {
 	DownloadConcurrency int `json:"downloadConcurrency"`
 	// DownloadPartMB is the size of one downloaded range in MiB. 0 = default.
 	DownloadPartMB int `json:"downloadPartMB"`
+	// StreamWindow is the number of in-flight slices buffered in memory
+	// during streaming. 0 = default (16).
+	StreamWindow int `json:"streamWindow"`
+	// FileParallel is how many files of one job stream at the same time.
+	// 0 = default (2).
+	FileParallel int `json:"fileParallel"`
 }
 
 // Job is a sync task.

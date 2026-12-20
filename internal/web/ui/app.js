@@ -120,6 +120,25 @@
     }
   });
 
+  $('#speedTestBtn').addEventListener('click', async () => {
+    const btn = $('#speedTestBtn');
+    btn.disabled = true;
+    btn.textContent = '测速中…（约 20 秒）';
+    $('#speedTestResult').textContent = '正在测量夸克下载与天翼上传…';
+    try {
+      const r = await api('/api/speedtest', { method: 'POST' });
+      $('#speedTestResult').innerHTML =
+        `夸克下载：单连接 <b>${fmtSpeed(r.quarkSingle)}</b> · 4 连接 <b>${fmtSpeed(r.quarkMulti)}</b><br>` +
+        `天翼上传：单连接 <b>${fmtSpeed(r.tianyiSingle)}</b> · 4 连接 <b>${fmtSpeed(r.tianyiMulti)}</b><br>` +
+        `<b>瓶颈：${esc(r.bottleneck)}</b>${r.note ? '（' + esc(r.note) + '）' : ''}`;
+    } catch (err) {
+      $('#speedTestResult').textContent = '测速失败：' + err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '开始测速';
+    }
+  });
+
   $('#logoutBtn').addEventListener('click', async () => {
     try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
     showLogin();
@@ -298,6 +317,7 @@
     if (a.downSpeed > 0) parts.push(`<span class="speed-badge">⬇ ${fmtSpeed(a.downSpeed)}</span>`);
     if (a.upSpeed > 0) parts.push(`<span class="speed-badge">⬆ ${fmtSpeed(a.upSpeed)}</span>`);
     if (a.rapid) parts.push('<span class="speed-badge rapid">⚡ 秒传</span>');
+    if (a.stalled) parts.push('<span class="speed-badge rapid">⚠ 停滞·重试中</span>');
     return parts.join(' ');
   }
 
@@ -596,6 +616,8 @@
       $('#tempDir').value = s.tempDir || '';
       $('#dlConcurrency').value = s.downloadConcurrency || '';
       $('#dlPartMB').value = s.downloadPartMB || '';
+      $('#streamWindow').value = s.streamWindow || '';
+      $('#fileParallel').value = s.fileParallel || '';
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
       $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
       $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
@@ -782,6 +804,8 @@
           tempDir: $('#tempDir').value,
           downloadConcurrency: Number($('#dlConcurrency').value) || 0,
           downloadPartMB: Number($('#dlPartMB').value) || 0,
+          streamWindow: Number($('#streamWindow').value) || 0,
+          fileParallel: Number($('#fileParallel').value) || 0,
         },
       });
       toast('设置已保存');

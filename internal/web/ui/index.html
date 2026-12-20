@@ -171,6 +171,14 @@
               <span>下载分段（MiB）</span>
               <input id="dlPartMB" type="number" min="0" max="256" placeholder="默认 10">
             </label>
+            <label class="field">
+              <span>内存窗口（在途分片数）</span>
+              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 16">
+            </label>
+            <label class="field">
+              <span>并行文件数（1-4）</span>
+              <input id="fileParallel" type="number" min="0" max="4" placeholder="默认 2">
+            </label>
           </div>
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>

@@ -22,29 +22,70 @@ type streamResult struct {
 	Hashes     *cas.Hashes
 	UploadedID string
 	Rapid      bool
-	DownSpeed  int64 // average bytes/sec over the transfer
+	DownSpeed  int64 // average bytes/sec
 	UpSpeed    int64 // average bytes/sec (0 when rapid)
 }
 
 // streamWindow bounds how many slices are held in memory at once
 // (memory ≈ window × slice size).
-func streamWindow() int {
+func streamWindow(preferred int) int {
 	if v := os.Getenv("Q2T_STREAM_WINDOW"); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
-			if n > 16 {
-				n = 16
-			}
-			return n
+			return clampWindow(n)
 		}
 	}
-	return 4
+	if preferred > 0 {
+		return clampWindow(preferred)
+	}
+	return 16
 }
+
+func clampWindow(n int) int {
+	if n > 64 {
+		return 64
+	}
+	return n
+}
+
+// fileParallel resolves how many files stream concurrently (env > web
+// setting > default), bounded to 1..4.
+func fileParallel(preferred int) int {
+	if v := os.Getenv("Q2T_FILE_PARALLEL"); v != "" {
+		var n int
+		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
+			return clampFileParallel(n)
+		}
+	}
+	if preferred > 0 {
+		return clampFileParallel(preferred)
+	}
+	return 2
+}
+
+func clampFileParallel(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 4 {
+		return 4
+	}
+	return n
+}
+
+// upBatch is how many slice URLs are requested per getMultiUploadUrls call.
+const upBatch = 8
 
 type fetchedSlice struct {
 	idx  int
 	data []byte
 	b64  string
+}
+
+type uploadJob struct {
+	part int
+	b64  string
+	data *[]byte
 }
 
 // streamTransfer moves one file from quark to 189 in a single pass: slices
@@ -93,7 +134,11 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 		})
 	}
 
-	window := streamWindow()
+	preferred := 0
+	if e.st != nil {
+		preferred = e.st.Config().StreamWindow
+	}
+	window := streamWindow(preferred)
 	tokens := make(chan struct{}, window)
 	for i := 0; i < window; i++ {
 		tokens <- struct{}{}
@@ -101,29 +146,29 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 
 	results := make(chan fetchedSlice, window)
 	idxCh := make(chan int)
+	ready := make(chan uploadJob, window)
+	putJobs := make(chan putJob, window)
 
-	// ---- upload workers (skipped entirely on 秒传) ----
-	upJobs := make(chan uploadJob, window)
+	// ---- upload workers: PUT slices to their signed URLs ----
 	var upWg sync.WaitGroup
 	if !rapid {
-		workers := threads
-		if workers < 1 {
-			workers = 3
+		if threads < 1 {
+			threads = 3
 		}
-		if workers > 8 {
-			workers = 8
+		if threads > 32 {
+			threads = 32
 		}
-		for i := 0; i < workers; i++ {
+		for i := 0; i < threads; i++ {
 			upWg.Add(1)
 			go func() {
 				defer upWg.Done()
-				for job := range upJobs {
+				for job := range putJobs {
 					if tCtx.Err() != nil {
 						return
 					}
 					counter := &countingReader{r: bytes.NewReader(*job.data), counter: &upBytes}
-					err := session.UploadPart(tCtx, job.part, job.b64, counter, int64(len(*job.data)))
-					*job.data = nil // release the slice buffer
+					err := session.SendPart(tCtx, job.url, counter, int64(len(*job.data)))
+					*job.data = nil
 					tokens <- struct{}{}
 					if err != nil {
 						fail(fmt.Errorf("上传分片 %d 失败: %w", job.part, err))
@@ -132,6 +177,70 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 				}
 			}()
 		}
+	}
+
+	// ---- upload dispatcher: batch-fetch signed URLs, feed the workers ----
+	var dispWg sync.WaitGroup
+	if !rapid {
+		dispWg.Add(1)
+		go func() {
+			defer dispWg.Done()
+			defer close(putJobs)
+			batch := make([]uploadJob, 0, upBatch)
+			flush := func() {
+				if len(batch) == 0 {
+					return
+				}
+				infos := make([]string, len(batch))
+				for i, j := range batch {
+					infos[i] = fmt.Sprintf("%d-%s", j.part, j.b64)
+				}
+				urls, err := session.FetchPartURLs(tCtx, infos)
+				if err != nil {
+					fail(fmt.Errorf("获取分片上传地址失败: %w", err))
+					return
+				}
+				byPart := map[int]cloud189.PartURL{}
+				for _, u := range urls {
+					byPart[u.PartNumber] = u
+				}
+				for _, j := range batch {
+					u, ok := byPart[j.part]
+					if !ok {
+						fail(fmt.Errorf("分片 %d 缺少上传地址", j.part))
+						return
+					}
+					select {
+					case putJobs <- putJob{part: j.part, url: u, data: j.data}:
+					case <-tCtx.Done():
+						return
+					}
+				}
+				batch = batch[:0]
+			}
+			for {
+				j, ok := <-ready
+				if !ok {
+					flush()
+					return
+				}
+				batch = append(batch, j)
+			drain:
+				for len(batch) < upBatch {
+					select {
+					case j2, ok2 := <-ready:
+						if !ok2 {
+							flush()
+							return
+						}
+						batch = append(batch, j2)
+					default:
+						break drain
+					}
+				}
+				flush()
+			}
+		}()
 	}
 
 	// ---- fetch workers: parallel range GETs, one slice per request ----
@@ -187,7 +296,7 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	// ---- assembler: hashes slices in order, schedules their upload ----
 	hasher := cas.NewHasher(sliceSize)
 	go func() {
-		defer close(upJobs)
+		defer close(ready)
 		pending := map[int]fetchedSlice{}
 		next := 0
 		for fs := range results {
@@ -208,7 +317,7 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 				} else {
 					data := cur.data
 					select {
-					case upJobs <- uploadJob{part: next + 1, b64: cur.b64, data: &data}:
+					case ready <- uploadJob{part: next + 1, b64: cur.b64, data: &data}:
 					case <-tCtx.Done():
 						return
 					}
@@ -218,7 +327,7 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 		}
 	}()
 
-	// Progress ticker: download and upload speeds at once.
+	// Progress ticker: smoothed dual speeds + stall badge.
 	start := time.Now()
 	done := make(chan struct{})
 	go func() {
@@ -226,6 +335,8 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 		defer ticker.Stop()
 		var lastDown, lastUp int64
 		last := time.Now()
+		smoothD, smoothU := 0.0, 0.0
+		lastMove := time.Now()
 		for {
 			select {
 			case <-done:
@@ -237,21 +348,32 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 				elapsed := now.Sub(last).Seconds()
 				d := downBytes.Load()
 				u := upBytes.Load()
-				ds, us := 0.0, 0.0
+				instD, instU := 0.0, 0.0
 				if elapsed >= 0.05 {
-					ds = float64(d-lastDown) / elapsed
-					us = float64(u-lastUp) / elapsed
+					instD = float64(d-lastDown) / elapsed
+					instU = float64(u-lastUp) / elapsed
 				}
 				lastDown, lastUp, last = d, u, now
+				// EMA smoothing so brief silences do not flash 0 B/s.
+				const alpha = 0.35
+				smoothD = alpha*instD + (1-alpha)*smoothD
+				smoothU = alpha*instU + (1-alpha)*smoothU
+				if instD > 0 || instU > 0 {
+					lastMove = now
+				}
+				stalled := now.Sub(lastMove) > 20*time.Second
+				ar.setStalled(stalled)
 				if onProgress != nil {
-					onProgress(d, u, ds, us)
+					onProgress(d, u, smoothD, smoothU)
 				}
 			}
 		}
 	}()
 
 	upWg.Wait()
+	dispWg.Wait()
 	close(done)
+	ar.setStalled(false)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -288,9 +410,9 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 	return res, nil
 }
 
-type uploadJob struct {
+type putJob struct {
 	part int
-	b64  string
+	url  cloud189.PartURL
 	data *[]byte
 }
 

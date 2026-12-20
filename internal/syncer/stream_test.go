@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"crypto/aes"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
@@ -55,7 +56,16 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 				fmt.Fprint(w, `{"data":{"uploadType":1,"uploadFileId":"U1","fileDataExists":0}}`)
 			}
 		case strings.HasSuffix(r.URL.Path, "/getMultiUploadUrls"):
-			fmt.Fprintf(w, `{"code":"","uploadUrls":{"partNumber_1":{"requestURL":"http://%s/put","requestHeader":"x-a=1"}}}`, r.Host)
+			// Decrypt the AES-ECB params to learn which parts were requested.
+			parts := decryptParts(r.URL.Query().Get("params"))
+			fmt.Fprint(w, `{"code":"","uploadUrls":{`)
+			for i, pn := range parts {
+				if i > 0 {
+					fmt.Fprint(w, ",")
+				}
+				fmt.Fprintf(w, `"partNumber_%d":{"requestURL":"http://%s/put","requestHeader":"x-a=1"}`, pn, r.Host)
+			}
+			fmt.Fprint(w, `}}`)
 		case r.URL.Path == "/put":
 			var b strings.Builder
 			buf := make([]byte, 4096)
@@ -185,6 +195,41 @@ func TestStreamTransferRapidSkipsUpload(t *testing.T) {
 	if commits != 1 {
 		t.Fatalf("rapid must still commit, commits=%d", commits)
 	}
+}
+
+// decryptParts mirrors the client's params encryption to recover the
+// requested part numbers in the fake server.
+func decryptParts(enc string) []int {
+	raw, err := hex.DecodeString(enc)
+	if err != nil || len(raw) == 0 {
+		return []int{1}
+	}
+	block, err := aes.NewCipher([]byte("0123456789abcdef"))
+	if err != nil {
+		return []int{1}
+	}
+	out := make([]byte, len(raw))
+	for off := 0; off < len(raw); off += aes.BlockSize {
+		block.Decrypt(out[off:off+aes.BlockSize], raw[off:off+aes.BlockSize])
+	}
+	plain := string(out)
+	var partInfo string
+	for _, kv := range strings.Split(plain, "&") {
+		if strings.HasPrefix(kv, "partInfo=") {
+			partInfo = strings.TrimPrefix(kv, "partInfo=")
+		}
+	}
+	var nums []int
+	for _, p := range strings.Split(partInfo, ",") {
+		var n int
+		if _, err := fmt.Sscanf(p, "%d-", &n); err == nil {
+			nums = append(nums, n)
+		}
+	}
+	if len(nums) == 0 {
+		return []int{1}
+	}
+	return nums
 }
 
 // TestStreamSliceDigestMatchesPartInfo: each slice digest sent as partInfo is
