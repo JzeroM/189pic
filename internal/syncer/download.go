@@ -26,28 +26,44 @@ func stallTimeout() time.Duration {
 	return 60 * time.Second
 }
 
-// dlConcurrency is the number of parallel range connections used for large
-// downloads. Quark's CDN throttles per connection, so one stream is slow.
-func dlConcurrency() int {
+// dlConcurrency resolves the parallel range connections used for large
+// downloads: explicit environment variable wins, then the per-instance web
+// setting, then the built-in default. Quark's CDN throttles per connection,
+// so one stream is slow.
+func dlConcurrency(preferred int) int {
 	if v := os.Getenv("Q2T_DL_CONCURRENCY"); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
-			if n > 16 {
-				n = 16
-			}
-			return n
+			return clampConcurrency(n)
 		}
+	}
+	if preferred > 0 {
+		return clampConcurrency(preferred)
 	}
 	return 4
 }
 
-// dlPartSize is the size of one downloaded range in bytes.
-func dlPartSize() int64 {
+func clampConcurrency(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
+// dlPartSize resolves the size of one downloaded range in bytes
+// (environment variable > web setting > default).
+func dlPartSize(preferredMB int) int64 {
 	if v := os.Getenv("Q2T_DL_PART_MB"); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
 			return int64(n) * 1024 * 1024
 		}
+	}
+	if preferredMB > 0 {
+		return int64(preferredMB) * 1024 * 1024
 	}
 	return 10 * 1024 * 1024
 }
@@ -132,10 +148,10 @@ func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, c
 		return fmt.Errorf("无效的文件大小: %d", size)
 	}
 	if partSize <= 0 {
-		partSize = dlPartSize()
+		partSize = 10 * 1024 * 1024
 	}
 	if concurrency < 1 {
-		concurrency = dlConcurrency()
+		concurrency = 4
 	}
 	f, err := os.Create(tmpPath)
 	if err != nil {

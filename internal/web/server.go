@@ -558,14 +558,16 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"quarkCookie":    cfg.QuarkCookie,
-		"tianyiUsername": cfg.TianyiUsername,
-		"tianyiPassword": cfg.TianyiPassword,
-		"tempDir":        cfg.TempDir,
-		"tianyiLoggedIn": s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
-		"tianyiAccount":  tokenLoginName(cfg.TianyiToken),
-		"defaultExts":    "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
-		"casFormat":      "base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})",
+		"quarkCookie":         cfg.QuarkCookie,
+		"tianyiUsername":      cfg.TianyiUsername,
+		"tianyiPassword":      cfg.TianyiPassword,
+		"tempDir":             cfg.TempDir,
+		"downloadConcurrency": cfg.DownloadConcurrency,
+		"downloadPartMB":      cfg.DownloadPartMB,
+		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
+		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
+		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
+		"casFormat":           "base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})",
 	})
 }
 
@@ -578,10 +580,12 @@ func tokenLoginName(t *cloud189.Token) string {
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		QuarkCookie    *string `json:"quarkCookie"`
-		TianyiUsername *string `json:"tianyiUsername"`
-		TianyiPassword *string `json:"tianyiPassword"`
-		TempDir        *string `json:"tempDir"`
+		QuarkCookie         *string `json:"quarkCookie"`
+		TianyiUsername      *string `json:"tianyiUsername"`
+		TianyiPassword      *string `json:"tianyiPassword"`
+		TempDir             *string `json:"tempDir"`
+		DownloadConcurrency *int    `json:"downloadConcurrency"`
+		DownloadPartMB      *int    `json:"downloadPartMB"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -601,6 +605,26 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.TempDir != nil {
 			c.TempDir = strings.TrimSpace(*req.TempDir)
+		}
+		if req.DownloadConcurrency != nil {
+			n := *req.DownloadConcurrency
+			if n < 0 {
+				n = 0
+			}
+			if n > 16 {
+				n = 16
+			}
+			c.DownloadConcurrency = n
+		}
+		if req.DownloadPartMB != nil {
+			n := *req.DownloadPartMB
+			if n < 0 {
+				n = 0
+			}
+			if n > 256 {
+				n = 256
+			}
+			c.DownloadPartMB = n
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

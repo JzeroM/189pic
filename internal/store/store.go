@@ -23,6 +23,11 @@ type Config struct {
 	TianyiPassword    string          `json:"tianyiPassword"`
 	TianyiToken       *cloud189.Token `json:"tianyiToken,omitempty"`
 	TempDir           string          `json:"tempDir"`
+	// DownloadConcurrency is the parallel range connections used for large
+	// downloads (1-16). 0 falls back to the environment / built-in default.
+	DownloadConcurrency int `json:"downloadConcurrency"`
+	// DownloadPartMB is the size of one downloaded range in MiB. 0 = default.
+	DownloadPartMB int `json:"downloadPartMB"`
 }
 
 // Job is a sync task.

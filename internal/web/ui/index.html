@@ -162,9 +162,20 @@
             <span>临时目录</span>
             <input id="tempDir" type="text" placeholder="默认 data/tmp">
           </label>
+          <div class="form-grid">
+            <label class="field">
+              <span>下载并发（1-16）</span>
+              <input id="dlConcurrency" type="number" min="0" max="16" placeholder="默认 4">
+            </label>
+            <label class="field">
+              <span>下载分段（MiB）</span>
+              <input id="dlPartMB" type="number" min="0" max="256" placeholder="默认 10">
+            </label>
+          </div>
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>
           </div>
+          <p class="muted small">留空使用默认值。并发数越大下载越快（夸克按连接限速），但占用更多连接；环境变量 Q2T_DL_CONCURRENCY / Q2T_DL_PART_MB 可在容器层面强制覆盖。</p>
           <p class="muted small">下载的文件会先落盘到临时目录，上传并生成 CAS 后自动删除。请确保空间足够容纳单个最大视频。</p>
           <div class="kv">
             <span>CAS 格式</span>

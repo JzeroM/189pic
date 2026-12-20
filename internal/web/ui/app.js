@@ -546,6 +546,8 @@
       $('#tianyiUsername').value = s.tianyiUsername || '';
       $('#tianyiPassword').value = s.tianyiPassword || '';
       $('#tempDir').value = s.tempDir || '';
+      $('#dlConcurrency').value = s.downloadConcurrency || '';
+      $('#dlPartMB').value = s.downloadPartMB || '';
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
       $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
       $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
@@ -726,7 +728,14 @@
 
   $('#saveGeneralBtn').addEventListener('click', async () => {
     try {
-      await api('/api/settings', { method: 'PUT', body: { tempDir: $('#tempDir').value } });
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          tempDir: $('#tempDir').value,
+          downloadConcurrency: Number($('#dlConcurrency').value) || 0,
+          downloadPartMB: Number($('#dlPartMB').value) || 0,
+        },
+      });
       toast('设置已保存');
       loadSettings();
     } catch (err) { toast(err.message, true); }

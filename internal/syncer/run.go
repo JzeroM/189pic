@@ -496,21 +496,25 @@ func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Clien
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
+	cfg := e.st.Config()
+	partSize := dlPartSize(cfg.DownloadPartMB)
+	concurrency := dlConcurrency(cfg.DownloadConcurrency)
+
 	// Large files go through parallel range connections: the CDN throttles
 	// per connection, so N streams are several times faster than one.
-	if f.entry.Size >= 2*dlPartSize() && q.SupportsRange(ctx, info) {
-		return e.downloadRangedOnce(ctx, ar, q, f, info, sliceSize, tmpPath, onProgress)
+	if f.entry.Size >= 2*partSize && q.SupportsRange(ctx, info) {
+		return e.downloadRangedOnce(ctx, ar, q, f, info, sliceSize, tmpPath, partSize, concurrency, onProgress)
 	}
 	return e.downloadSingleOnce(ctx, ar, q, f, info, sliceSize, tmpPath, onProgress)
 }
 
 // downloadRangedOnce fetches the file with concurrent ranges and hashes it in
 // a fast second pass over the temp file.
-func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, partSize int64, concurrency int, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
 	openRange := func(rctx context.Context, start, end int64) (io.ReadCloser, error) {
 		return q.OpenRange(rctx, info, start, end)
 	}
-	err := downloadRanged(ctx, tmpPath, f.entry.Size, dlPartSize(), dlConcurrency(), openRange,
+	err := downloadRanged(ctx, tmpPath, f.entry.Size, partSize, concurrency, openRange,
 		onProgress,
 		func(reason string) {
 			e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)

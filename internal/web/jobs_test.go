@@ -186,3 +186,43 @@ func itoa(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// TestSettingsDownloadConfig: the download tuning values round-trip through
+// the web settings API and are clamped.
+func TestSettingsDownloadConfig(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
+		"downloadConcurrency": 999,
+		"downloadPartMB": 64
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
+	}
+	cfg := st.Config()
+	if cfg.DownloadConcurrency != 16 {
+		t.Fatalf("concurrency not clamped: %d", cfg.DownloadConcurrency)
+	}
+	if cfg.DownloadPartMB != 64 {
+		t.Fatalf("part = %d", cfg.DownloadPartMB)
+	}
+
+	req := httptest.NewRequest("GET", "/api/settings", nil)
+	req.AddCookie(ck)
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, req)
+	var got map[string]any
+	_ = json.Unmarshal(out.Body.Bytes(), &got)
+	if got["downloadConcurrency"] != float64(16) || got["downloadPartMB"] != float64(64) {
+		t.Fatalf("settings readback = %v", got)
+	}
+
+	// Zero restores the defaults without error.
+	doJSON(t, handler, "PUT", "/api/settings", `{"downloadConcurrency":0,"downloadPartMB":0}`, ck)
+	cfg = st.Config()
+	if cfg.DownloadConcurrency != 0 || cfg.DownloadPartMB != 0 {
+		t.Fatalf("reset failed: %+v", cfg)
+	}
+}

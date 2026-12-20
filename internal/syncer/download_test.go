@@ -318,19 +318,33 @@ func TestHashFileMatchesHasher(t *testing.T) {
 	}
 }
 
-func TestDlConfigEnv(t *testing.T) {
-	t.Setenv("Q2T_DL_CONCURRENCY", "8")
-	t.Setenv("Q2T_DL_PART_MB", "2")
-	if dlConcurrency() != 8 || dlPartSize() != 2*1024*1024 {
-		t.Fatalf("cfg = %d %d", dlConcurrency(), dlPartSize())
-	}
-	t.Setenv("Q2T_DL_CONCURRENCY", "999")
-	if dlConcurrency() != 16 {
-		t.Fatalf("concurrency clamp = %d", dlConcurrency())
-	}
+func TestDlConfigPriority(t *testing.T) {
+	// Defaults without env or web setting.
 	t.Setenv("Q2T_DL_CONCURRENCY", "")
 	t.Setenv("Q2T_DL_PART_MB", "")
-	if dlConcurrency() != 4 || dlPartSize() != 10*1024*1024 {
-		t.Fatalf("defaults = %d %d", dlConcurrency(), dlPartSize())
+	if dlConcurrency(0) != 4 || dlPartSize(0) != 10*1024*1024 {
+		t.Fatalf("defaults = %d %d", dlConcurrency(0), dlPartSize(0))
+	}
+
+	// Web setting (preferred) applies when env is absent.
+	if dlConcurrency(8) != 8 || dlPartSize(2) != 2*1024*1024 {
+		t.Fatalf("preferred = %d %d", dlConcurrency(8), dlPartSize(2))
+	}
+
+	// Environment variable overrides the web setting.
+	t.Setenv("Q2T_DL_CONCURRENCY", "6")
+	t.Setenv("Q2T_DL_PART_MB", "4")
+	if dlConcurrency(8) != 6 || dlPartSize(2) != 4*1024*1024 {
+		t.Fatalf("env override = %d %d", dlConcurrency(8), dlPartSize(2))
+	}
+
+	// Clamping.
+	t.Setenv("Q2T_DL_CONCURRENCY", "999")
+	if dlConcurrency(0) != 16 {
+		t.Fatalf("env clamp = %d", dlConcurrency(0))
+	}
+	t.Setenv("Q2T_DL_CONCURRENCY", "")
+	if dlConcurrency(999) != 16 || dlConcurrency(-3) != 4 {
+		t.Fatalf("preferred clamp = %d / %d", dlConcurrency(999), dlConcurrency(-3))
 	}
 }
