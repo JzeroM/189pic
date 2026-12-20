@@ -518,3 +518,57 @@ func TestDownloadRangedResumeAllDone(t *testing.T) {
 		t.Fatalf("re-downloaded %d ranges of a complete file", requests)
 	}
 }
+
+// TestProgressAggReportsTotalSpeed: the speed is the combined total of all
+// workers, and resumed (seeded) bytes never inflate it.
+func TestProgressAggSeedNotCountedInSpeed(t *testing.T) {
+	type rep struct {
+		read  int64
+		total int64
+		speed float64
+	}
+	var reps []rep
+	agg := newProgressAgg(1000, 400, func(read, total int64, speed float64) {
+		reps = append(reps, rep{read, total, speed})
+	})
+	agg.report() // first report: no new bytes, no bogus speed
+	if len(reps) != 1 {
+		t.Fatalf("reports = %d", len(reps))
+	}
+	if reps[0].speed != 0 {
+		t.Fatalf("first report speed = %v, want 0", reps[0].speed)
+	}
+	if reps[0].read != 400 {
+		t.Fatalf("seed not visible in progress: %d", reps[0].read)
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	agg.add(60) // simulated combined bytes from several workers
+	agg.report()
+	last := reps[len(reps)-1]
+	// 60 bytes in ~0.12s ≈ 500 B/s; the 400 seeded bytes must not be counted.
+	if last.speed > 1500 {
+		t.Fatalf("speed %v counts the resume seed", last.speed)
+	}
+	if last.read != 460 {
+		t.Fatalf("read = %d", last.read)
+	}
+}
+
+// TestSpeedReaderNoSpeedSpike: the very first window must not divide by ~0.
+func TestSpeedReaderNoSpeedSpike(t *testing.T) {
+	var speeds []float64
+	src := bytes.NewReader(make([]byte, 4096))
+	r := newSpeedReader(src, 4096, nil, func(read, total int64, speed float64) {
+		speeds = append(speeds, speed)
+	})
+	r.tick = 0 // force a report on the first read
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range speeds {
+		if s > 10*1024*1024 { // 10 MiB/s is physically absurd for 4 KiB
+			t.Fatalf("report %d has spike speed %v", i, s)
+		}
+	}
+}

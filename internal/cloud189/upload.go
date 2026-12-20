@@ -76,7 +76,7 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 
 	if !rapid {
 		if partCount > 0 {
-			if err := c.uploadParts(ctx, fileURL, init.Data.UploadFileID, opts, partCount); err != nil {
+			if err := c.uploadWithProgress(ctx, fileURL, init.Data.UploadFileID, opts, partCount); err != nil {
 				return nil, err
 			}
 		}
@@ -98,7 +98,7 @@ func (c *Client) Upload(ctx context.Context, opts UploadOptions) (*Entry, error)
 	if err != nil && rapid {
 		// Rapid upload matched but commit failed: upload the real data and retry.
 		if partCount > 0 {
-			if uerr := c.uploadParts(ctx, fileURL, init.Data.UploadFileID, opts, partCount); uerr != nil {
+			if uerr := c.uploadWithProgress(ctx, fileURL, init.Data.UploadFileID, opts, partCount); uerr != nil {
 				return nil, uerr
 			}
 			return c.commit(ctx, fileURL, commitParams)
@@ -124,14 +124,45 @@ func (c *Client) commit(ctx context.Context, fileURL string, params Params) (*En
 	}, nil
 }
 
-func (c *Client) uploadParts(ctx context.Context, fileURL, uploadFileID string, opts UploadOptions, partCount int) error {
+// uploadWithProgress uploads all parts while reporting byte-level progress
+// (combined across the parallel part connections).
+func (c *Client) uploadWithProgress(ctx context.Context, fileURL, uploadFileID string, opts UploadOptions, partCount int) error {
+	var uploaded atomic.Int64
+	stop := make(chan struct{})
+	if opts.Progress != nil {
+		go func() {
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					opts.Progress(uploaded.Load())
+				}
+			}
+		}()
+	}
+	err := c.uploadParts(ctx, fileURL, uploadFileID, opts, partCount, &uploaded)
+	close(stop)
+	if err != nil {
+		return err
+	}
+	if opts.Progress != nil {
+		opts.Progress(uploaded.Load())
+	}
+	return nil
+}
+
+func (c *Client) uploadParts(ctx context.Context, fileURL, uploadFileID string, opts UploadOptions, partCount int, uploaded *atomic.Int64) error {
 	if len(opts.SliceB64s) != partCount {
 		return fmt.Errorf("分片摘要数量不匹配: %d != %d", len(opts.SliceB64s), partCount)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var done int64
 	var firstErr error
 	var errOnce sync.Once
 	jobs := make(chan int)
@@ -155,14 +186,10 @@ func (c *Client) uploadParts(ctx context.Context, fileURL, uploadFileID string, 
 					length = opts.Size - offset
 				}
 				partInfo := fmt.Sprintf("%d-%s", part, opts.SliceB64s[part-1])
-				if err := c.uploadPart(ctx, fileURL, uploadFileID, partInfo, offset, length, opts.Source); err != nil {
+				if err := c.uploadPart(ctx, fileURL, uploadFileID, partInfo, offset, length, opts.Source, uploaded); err != nil {
 					errOnce.Do(func() { firstErr = fmt.Errorf("上传分片 %d/%d 失败: %w", part, partCount, err) })
 					cancel()
 					return
-				}
-				n := atomic.AddInt64(&done, length)
-				if opts.Progress != nil {
-					opts.Progress(n)
 				}
 			}
 		}()
@@ -182,7 +209,7 @@ func (c *Client) uploadParts(ctx context.Context, fileURL, uploadFileID string, 
 	return ctx.Err()
 }
 
-func (c *Client) uploadPart(ctx context.Context, fileURL, uploadFileID, partInfo string, offset, length int64, source io.ReaderAt) error {
+func (c *Client) uploadPart(ctx context.Context, fileURL, uploadFileID, partInfo string, offset, length int64, source io.ReaderAt, uploaded *atomic.Int64) error {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -198,10 +225,15 @@ func (c *Client) uploadPart(ctx context.Context, fileURL, uploadFileID, partInfo
 			continue
 		}
 		section := io.NewSectionReader(source, offset, length)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.requestURL, section)
+		body := io.Reader(section)
+		if uploaded != nil {
+			body = &countingReader{r: section, counter: uploaded}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.requestURL, body)
 		if err != nil {
 			return err
 		}
+		req.ContentLength = length // signed PUTs need an exact length
 		q := req.URL.Query()
 		for k, v := range clientSuffix() {
 			q.Set(k, v[0])
@@ -215,22 +247,37 @@ func (c *Client) uploadPart(ctx context.Context, fileURL, uploadFileID, partInfo
 			lastErr = err
 			continue
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			return nil
 		}
 		var erron RespErr
-		if json.Unmarshal(body, &erron) != nil {
-			_ = xml.Unmarshal(body, &erron)
+		if json.Unmarshal(respBody, &erron) != nil {
+			_ = xml.Unmarshal(respBody, &erron)
 		}
 		if erron.HasError() {
 			lastErr = &erron
 		} else {
-			lastErr = fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, string(body))
+			lastErr = fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, string(respBody))
 		}
 	}
 	return lastErr
+}
+
+// countingReader adds successfully read bytes to a shared counter so upload
+// progress can be reported byte by byte instead of per part.
+type countingReader struct {
+	r       io.Reader
+	counter *atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.counter.Add(int64(n))
+	}
+	return n, err
 }
 
 func (c *Client) getUploadURLEntry(ctx context.Context, fileURL, uploadFileID, partInfo string) (*uploadURLEntry, error) {

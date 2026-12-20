@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
@@ -353,6 +354,11 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	defer discardPartial(tmpPath) // removes the temp file and its manifest
 	ar.setProgress(62)
 
+	var upMu sync.Mutex
+	upLast := int64(0)
+	upStart := time.Now()
+	upAt := upStart
+
 	src, err := os.Open(tmpPath)
 	if err != nil {
 		return fail("打开临时文件失败: " + shortErr(err))
@@ -372,8 +378,21 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			if f.entry.Size > 0 {
 				ar.setProgress(62 + int(done*33/f.entry.Size))
 			}
-			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s）", f.entry.Name,
-				humanBytes(done), humanBytes(f.entry.Size)))
+			// Combined upload speed across all part connections.
+			upMu.Lock()
+			now := time.Now()
+			elapsed := now.Sub(upAt).Seconds()
+			delta := done - upLast
+			speed := 0.0
+			if elapsed >= 0.05 {
+				speed = float64(delta) / elapsed
+				upLast, upAt = done, now
+			} else if since := now.Sub(upStart).Seconds(); since > 0 {
+				speed = float64(done) / since
+			}
+			upMu.Unlock()
+			ar.setCurrentDetail(fmt.Sprintf("%s（上传 %s / %s · %s）", f.entry.Name,
+				humanBytes(done), humanBytes(f.entry.Size), humanSpeed(speed)))
 		},
 	})
 	src.Close()

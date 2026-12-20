@@ -69,17 +69,29 @@ func dlPartSize(preferredMB int) int64 {
 }
 
 // progressAgg aggregates concurrent workers into one progress report.
+// The reported speed is the combined total across all connections.
 type progressAgg struct {
 	total int64
 	read  int64
 	last  int64
 	at    time.Time
+	start time.Time
 	on    func(read, total int64, speed float64)
 	mu    sync.Mutex
 }
 
-func newProgressAgg(total int64, on func(read, total int64, speed float64)) *progressAgg {
-	return &progressAgg{total: total, on: on, at: time.Now()}
+// newProgressAgg creates an aggregator. initial bytes (e.g. resumed data) are
+// counted into the progress but never into the speed window.
+func newProgressAgg(total, initial int64, on func(read, total int64, speed float64)) *progressAgg {
+	now := time.Now()
+	return &progressAgg{
+		total: total,
+		read:  initial,
+		last:  initial,
+		at:    now,
+		start: now,
+		on:    on,
+	}
 }
 
 func (a *progressAgg) add(n int64) {
@@ -97,10 +109,13 @@ func (a *progressAgg) report() {
 	elapsed := now.Sub(a.at).Seconds()
 	delta := read - a.last
 	a.last, a.at = read, now
+	start := a.start
 	a.mu.Unlock()
 	speed := 0.0
-	if elapsed > 0 {
+	if elapsed >= 0.05 {
 		speed = float64(delta) / elapsed
+	} else if since := now.Sub(start).Seconds(); since >= 0.05 {
+		speed = float64(read) / since // first window: average since start
 	}
 	a.on(read, a.total, speed)
 }
@@ -171,10 +186,7 @@ func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, c
 	dlCtx, guard := newStallGuard(ctx, stallTimeout(), onStall)
 	defer guard.close()
 
-	agg := newProgressAgg(size, onProgress)
-	if resume != nil {
-		agg.add(resume.completedBytes())
-	}
+	agg := newProgressAgg(size, resume.completedBytes(), onProgress)
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(500 * time.Millisecond)
@@ -409,10 +421,11 @@ type speedReader struct {
 	total    int64
 	read     int64
 	window   int64
+	start    time.Time
 	windowAt time.Time
 	lastTick time.Time
 
-	// onProgress receives downloaded bytes, total and the smoothed speed.
+	// onProgress receives downloaded bytes, total and the transfer speed.
 	onProgress func(read, total int64, bytesPerSec float64)
 	// tick is the minimum interval between onProgress calls.
 	tick time.Duration
@@ -428,7 +441,13 @@ func (s *speedReader) Read(b []byte) (int, error) {
 		}
 		now := time.Now()
 		if s.onProgress != nil && now.Sub(s.lastTick) >= s.tick {
-			speed := float64(s.window) / now.Sub(s.windowAt).Seconds()
+			winElapsed := now.Sub(s.windowAt).Seconds()
+			speed := 0.0
+			if winElapsed >= 0.05 {
+				speed = float64(s.window) / winElapsed
+			} else if since := now.Sub(s.start).Seconds(); since >= 0.05 {
+				speed = float64(s.read) / since // first window: average since start
+			}
 			s.lastTick = now
 			s.window, s.windowAt = 0, now
 			s.onProgress(s.read, s.total, speed)
@@ -443,6 +462,7 @@ func newSpeedReader(r io.Reader, total int64, guard *stallGuard, onProgress func
 		r:          r,
 		guard:      guard,
 		total:      total,
+		start:      now,
 		windowAt:   now,
 		lastTick:   now.Add(-time.Hour), // report immediately on first chunk
 		onProgress: onProgress,
