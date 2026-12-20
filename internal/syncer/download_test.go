@@ -3,13 +3,18 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
 )
 
 // TestStallGuardAbortsStalledHTTPBody reproduces the stuck-run bug: a download
@@ -155,5 +160,177 @@ func TestStallTimeoutEnv(t *testing.T) {
 func TestHumanSpeed(t *testing.T) {
 	if got := humanSpeed(1024 * 1024); got != "1.00 MiB/s" {
 		t.Fatalf("humanSpeed = %q", got)
+	}
+}
+
+// ---- parallel ranged download ----
+
+// rangeTestServer serves payload with HTTP range support.
+func rangeTestServer(t *testing.T, payload []byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		start, end := int64(0), int64(len(payload))-1
+		if rng != "" {
+			var s, e int64
+			if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &s, &e); err == nil {
+				start, end = s, e
+			}
+			w.Header().Set("Content-Range",
+				fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func testOpenRange(srv *httptest.Server) func(context.Context, int64, int64) (io.ReadCloser, error) {
+	return func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			resp.Body.Close()
+			return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		return resp.Body, nil
+	}
+}
+
+func TestDownloadRangedParallel(t *testing.T) {
+	payload := make([]byte, 8*1024*1024)
+	for i := range payload {
+		payload[i] = byte(i*7 + 3)
+	}
+	srv := rangeTestServer(t, payload)
+
+	tmp := filepath.Join(t.TempDir(), "out.bin")
+	var mu sync.Mutex
+	lastRead := int64(0)
+	err := downloadRanged(context.Background(), tmp, int64(len(payload)), 1024*1024, 4,
+		testOpenRange(srv),
+		func(read, total int64, speed float64) {
+			mu.Lock()
+			if read < lastRead {
+				t.Errorf("progress went backwards: %d -> %d", lastRead, read)
+			}
+			lastRead = read
+			mu.Unlock()
+		},
+		nil)
+	if err != nil {
+		t.Fatalf("downloadRanged: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("downloaded bytes differ: len=%d want=%d", len(got), len(payload))
+	}
+
+	md5Hex, sliceMD5, b64s, err := hashFile(tmp, cas.DefaultSliceSize, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := cas.NewHasher(cas.DefaultSliceSize)
+	if _, err := h.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	wantMD5, wantSlice, _ := h.Sum()
+	if md5Hex != wantMD5 || sliceMD5 != wantSlice || len(b64s) != len(h.SliceB64s()) {
+		t.Fatalf("hash mismatch: %s/%s vs %s/%s", md5Hex, sliceMD5, wantMD5, wantSlice)
+	}
+}
+
+func TestDownloadRangedError(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "out.bin")
+	err := downloadRanged(context.Background(), tmp, 1024, 512, 2,
+		func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
+			return nil, fmt.Errorf("boom")
+		}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDownloadRangedStall(t *testing.T) {
+	t.Setenv("Q2T_STALL_TIMEOUT", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("x"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "out.bin")
+	start := time.Now()
+	err := downloadRanged(context.Background(), tmp, 4096, 2048, 1,
+		testOpenRange(srv), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "停滞") {
+		t.Fatalf("err = %v, want stall", err)
+	}
+	if time.Since(start) > 6*time.Second {
+		t.Fatalf("stall abort too slow: %s", time.Since(start))
+	}
+}
+
+func TestHashFileMatchesHasher(t *testing.T) {
+	data := make([]byte, 3*1024*1024+17)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	tmp := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	md5Hex, sliceMD5, b64s, err := hashFile(tmp, 1024*1024, func(read, total int64) {
+		last = read
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last != int64(len(data)) {
+		t.Fatalf("hash progress = %d want %d", last, len(data))
+	}
+	h := cas.NewHasher(1024 * 1024)
+	if _, err := h.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	wantMD5, wantSlice, _ := h.Sum()
+	if md5Hex != wantMD5 || sliceMD5 != wantSlice || len(b64s) != len(h.SliceB64s()) {
+		t.Fatalf("hash mismatch")
+	}
+}
+
+func TestDlConfigEnv(t *testing.T) {
+	t.Setenv("Q2T_DL_CONCURRENCY", "8")
+	t.Setenv("Q2T_DL_PART_MB", "2")
+	if dlConcurrency() != 8 || dlPartSize() != 2*1024*1024 {
+		t.Fatalf("cfg = %d %d", dlConcurrency(), dlPartSize())
+	}
+	t.Setenv("Q2T_DL_CONCURRENCY", "999")
+	if dlConcurrency() != 16 {
+		t.Fatalf("concurrency clamp = %d", dlConcurrency())
+	}
+	t.Setenv("Q2T_DL_CONCURRENCY", "")
+	t.Setenv("Q2T_DL_PART_MB", "")
+	if dlConcurrency() != 4 || dlPartSize() != 10*1024*1024 {
+		t.Fatalf("defaults = %d %d", dlConcurrency(), dlPartSize())
 	}
 }

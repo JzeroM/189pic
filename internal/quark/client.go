@@ -411,7 +411,52 @@ type DownloadInfo struct {
 	Header http.Header
 }
 
-// OpenDownload opens a (range) download stream.
+// SupportsRange reports whether the CDN honours HTTP range requests.
+func (c *Client) SupportsRange(ctx context.Context, info DownloadInfo) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
+	if err != nil {
+		return false
+	}
+	for k, vs := range info.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode == http.StatusPartialContent
+}
+
+// OpenRange opens the inclusive byte range [start, end] of the download.
+func (c *Client) OpenRange(ctx context.Context, info DownloadInfo, start, end int64) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range info.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		return nil, fmt.Errorf("分段下载失败: HTTP %d %.200s", resp.StatusCode, string(body))
+	}
+	return resp.Body, nil
+}
+
+// SupportsRange reports whether the CDN honours HTTP range requests.
 func (c *Client) OpenDownload(ctx context.Context, info DownloadInfo, offset int64) (io.ReadCloser, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
 	if err != nil {

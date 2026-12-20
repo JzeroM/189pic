@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
 )
 
 // stallTimeout is how long a download may stay silent before it is aborted
@@ -22,6 +24,252 @@ func stallTimeout() time.Duration {
 		}
 	}
 	return 60 * time.Second
+}
+
+// dlConcurrency is the number of parallel range connections used for large
+// downloads. Quark's CDN throttles per connection, so one stream is slow.
+func dlConcurrency() int {
+	if v := os.Getenv("Q2T_DL_CONCURRENCY"); v != "" {
+		var n int
+		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
+			if n > 16 {
+				n = 16
+			}
+			return n
+		}
+	}
+	return 4
+}
+
+// dlPartSize is the size of one downloaded range in bytes.
+func dlPartSize() int64 {
+	if v := os.Getenv("Q2T_DL_PART_MB"); v != "" {
+		var n int
+		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
+			return int64(n) * 1024 * 1024
+		}
+	}
+	return 10 * 1024 * 1024
+}
+
+// progressAgg aggregates concurrent workers into one progress report.
+type progressAgg struct {
+	total int64
+	read  int64
+	last  int64
+	at    time.Time
+	on    func(read, total int64, speed float64)
+	mu    sync.Mutex
+}
+
+func newProgressAgg(total int64, on func(read, total int64, speed float64)) *progressAgg {
+	return &progressAgg{total: total, on: on, at: time.Now()}
+}
+
+func (a *progressAgg) add(n int64) {
+	atomic.AddInt64(&a.read, n)
+}
+
+// report should be called periodically (e.g. from a ticker goroutine).
+func (a *progressAgg) report() {
+	if a.on == nil {
+		return
+	}
+	read := atomic.LoadInt64(&a.read)
+	now := time.Now()
+	a.mu.Lock()
+	elapsed := now.Sub(a.at).Seconds()
+	delta := read - a.last
+	a.last, a.at = read, now
+	a.mu.Unlock()
+	speed := 0.0
+	if elapsed > 0 {
+		speed = float64(delta) / elapsed
+	}
+	a.on(read, a.total, speed)
+}
+
+// countingReader feeds the shared guard and progress aggregator.
+type countingReader struct {
+	r     io.Reader
+	guard *stallGuard
+	agg   *progressAgg
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	if n > 0 {
+		if c.guard != nil {
+			c.guard.touch()
+		}
+		if c.agg != nil {
+			c.agg.add(int64(n))
+		}
+	}
+	return n, err
+}
+
+// offsetWriter writes into a file at a fixed offset (parts arrive out of order).
+type offsetWriter struct {
+	f   *os.File
+	off int64
+}
+
+func (w *offsetWriter) Write(p []byte) (int, error) {
+	n, err := w.f.WriteAt(p, w.off)
+	w.off += int64(n)
+	return n, err
+}
+
+// downloadRanged downloads size bytes with parallel range requests and writes
+// them into tmpPath. Quark's CDN throttles per connection, so a single stream
+// is far slower than N concurrent ranges.
+func downloadRanged(ctx context.Context, tmpPath string, size, partSize int64, concurrency int,
+	openRange func(ctx context.Context, start, end int64) (io.ReadCloser, error),
+	onProgress func(read, total int64, speed float64),
+	onStall func(string)) error {
+	if size <= 0 {
+		return fmt.Errorf("无效的文件大小: %d", size)
+	}
+	if partSize <= 0 {
+		partSize = dlPartSize()
+	}
+	if concurrency < 1 {
+		concurrency = dlConcurrency()
+	}
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Truncate(size); err != nil {
+		return err
+	}
+
+	dlCtx, guard := newStallGuard(ctx, stallTimeout(), onStall)
+	defer guard.close()
+
+	agg := newProgressAgg(size, onProgress)
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-dlCtx.Done():
+				return
+			case <-ticker.C:
+				agg.report()
+			}
+		}
+	}()
+	defer close(done)
+
+	type part struct{ start, end int64 }
+	parts := make(chan part)
+	var wg sync.WaitGroup
+	var errOnce sync.Once
+	var firstErr error
+	fail := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			guard.close() // cancels dlCtx, aborting the other workers
+		})
+	}
+
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range parts {
+				if dlCtx.Err() != nil {
+					return
+				}
+				rc, err := openRange(dlCtx, p.start, p.end)
+				if err != nil {
+					fail(fmt.Errorf("分段 %d-%d: %w", p.start, p.end, err))
+					return
+				}
+				counter := &countingReader{r: rc, guard: guard, agg: agg}
+				buf := make([]byte, 1024*1024)
+				_, err = io.CopyBuffer(&offsetWriter{f: f, off: p.start}, counter, buf)
+				rc.Close()
+				if err != nil {
+					fail(fmt.Errorf("分段 %d-%d: %w", p.start, p.end, err))
+					return
+				}
+			}
+		}()
+	}
+
+	for off := int64(0); off < size; off += partSize {
+		end := off + partSize - 1
+		if end >= size {
+			end = size - 1
+		}
+		select {
+		case parts <- part{off, end}:
+		case <-dlCtx.Done():
+		}
+		if dlCtx.Err() != nil {
+			break
+		}
+	}
+	close(parts)
+	wg.Wait()
+	agg.report()
+
+	if serr := guard.stalledErr(); serr != nil {
+		return serr
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := dlCtx.Err(); err != nil {
+		return fmt.Errorf("下载被中止: %w", err)
+	}
+	return f.Sync()
+}
+
+// hashFile computes the file MD5 and 189 slice MD5 over an existing file.
+func hashFile(path string, sliceSize int64, onProgress func(read, total int64)) (string, string, []string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", "", nil, err
+	}
+	h := cas.NewHasher(sliceSize)
+	buf := make([]byte, 1024*1024)
+	var read int64
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			if _, werr := h.Write(buf[:n]); werr != nil {
+				return "", "", nil, werr
+			}
+			read += int64(n)
+			if onProgress != nil {
+				onProgress(read, st.Size())
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", "", nil, err
+		}
+	}
+	md5Hex, sliceMD5, _ := h.Sum()
+	return md5Hex, sliceMD5, h.SliceB64s(), nil
 }
 
 // stallGuard aborts a transfer when no bytes moved for stallTimeout().

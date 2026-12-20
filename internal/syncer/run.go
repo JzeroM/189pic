@@ -320,7 +320,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	lastLog := time.Now()
 	onProgress := func(read, total int64, speed float64) {
 		if total > 0 {
-			ar.setProgress(1 + int(read*59/total))
+			ar.setProgress(1 + int(read*54/total))
 		}
 		ar.setCurrentDetail(fmt.Sprintf("%s（已下载 %s / %s · %s）", f.entry.Name,
 			humanBytes(read), humanBytes(total), humanSpeed(speed)))
@@ -494,13 +494,50 @@ func (e *Engine) downloadOnce(ctx context.Context, ar *ActiveRun, q *quark.Clien
 	if err != nil {
 		return "", "", nil, fmt.Errorf("获取下载地址失败: %w", err)
 	}
+	info := quark.DownloadInfo{URL: link, Header: headers}
 
+	// Large files go through parallel range connections: the CDN throttles
+	// per connection, so N streams are several times faster than one.
+	if f.entry.Size >= 2*dlPartSize() && q.SupportsRange(ctx, info) {
+		return e.downloadRangedOnce(ctx, ar, q, f, info, sliceSize, tmpPath, onProgress)
+	}
+	return e.downloadSingleOnce(ctx, ar, q, f, info, sliceSize, tmpPath, onProgress)
+}
+
+// downloadRangedOnce fetches the file with concurrent ranges and hashes it in
+// a fast second pass over the temp file.
+func (e *Engine) downloadRangedOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
+	openRange := func(rctx context.Context, start, end int64) (io.ReadCloser, error) {
+		return q.OpenRange(rctx, info, start, end)
+	}
+	err := downloadRanged(ctx, tmpPath, f.entry.Size, dlPartSize(), dlConcurrency(), openRange,
+		onProgress,
+		func(reason string) {
+			e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
+		})
+	if err != nil {
+		return "", "", nil, err
+	}
+	if onProgress != nil {
+		onProgress(f.entry.Size, f.entry.Size, 0)
+	}
+	md5Hex, sliceMD5, b64s, err := hashFile(tmpPath, sliceSize, func(read, total int64) {
+		ar.setProgress(55 + int(read*7/total))
+		ar.setCurrentDetail(fmt.Sprintf("%s（计算哈希 %d%%）", f.entry.Name, int(read*100/total)))
+	})
+	if err != nil {
+		return "", "", nil, fmt.Errorf("计算文件哈希失败: %w", err)
+	}
+	return md5Hex, sliceMD5, b64s, nil
+}
+
+func (e *Engine) downloadSingleOnce(ctx context.Context, ar *ActiveRun, q *quark.Client, f sourceFile, info quark.DownloadInfo, sliceSize int64, tmpPath string, onProgress func(read, total int64, speed float64)) (string, string, []string, error) {
 	dlCtx, guard := newStallGuard(ctx, stallTimeout(), func(reason string) {
 		e.logs.Warn(ar.RunID, "%s：%s，准备重试", f.entry.Name, reason)
 	})
 	defer guard.close()
 
-	body, _, err := q.OpenDownload(dlCtx, quark.DownloadInfo{URL: link, Header: headers}, 0)
+	body, _, err := q.OpenDownload(dlCtx, info, 0)
 	if err != nil {
 		return "", "", nil, err
 	}
