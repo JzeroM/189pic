@@ -3,6 +3,7 @@ package syncer
 import (
 	"bytes"
 	"io"
+	"sync"
 	"testing"
 
 	"github.com/JzeroM/189pic/internal/umem"
@@ -118,4 +119,46 @@ func TestSpillWhenLowRealMemory(t *testing.T) {
 		t.Fatalf("disk block round-trip failed: %q", got)
 	}
 	s.Put(b)
+}
+
+// TestBlockStoreBudgetNotExceededConcurrently: the budget check + reservation
+// must be atomic, otherwise many concurrent Gets all pass the check and blow
+// past the memory budget together (peak RAM → OOM).
+func TestBlockStoreBudgetNotExceededConcurrently(t *testing.T) {
+	umem.SetMinFree(1)
+	defer umem.SetMinFree(256 << 20)
+
+	const sz = 10 << 20
+	const budget = 3 * sz
+	s := newBlockStore(budget, t.TempDir())
+	defer s.Close()
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	blocks := make([]block, 8)
+	for i := range blocks {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			b, err := s.Get(sz)
+			if err != nil {
+				t.Errorf("get %d: %v", i, err)
+				return
+			}
+			blocks[i] = b
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if !s.Spilled() {
+		t.Fatal("expected spill: only 3 of 8 buffers fit the budget")
+	}
+	s.mu.Lock()
+	used := s.memUsed
+	s.mu.Unlock()
+	if used > budget {
+		t.Fatalf("memUsed = %d exceeds budget %d (concurrent Gets overshot)", used, budget)
+	}
 }

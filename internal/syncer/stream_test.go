@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // streamFixture serves a quark-style ranged download and a 189-style
@@ -31,6 +32,11 @@ type streamFixture struct {
 	putGate    <-chan struct{} // if set, PUT replies wait until closed
 	putStarted chan<- struct{} // notified after a PUT body is received
 	failPut    bool
+
+	// putBodyDelay, when > 0, sleeps after each 4 KiB read while consuming a
+	// PUT body — simulates a slow upload link so the downloader legitimately
+	// pauses behind a full prefetch window (healthy backpressure).
+	putBodyDelay time.Duration
 }
 
 func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture, *httptest.Server) {
@@ -89,6 +95,9 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 			for {
 				n, err := r.Body.Read(buf)
 				b.Write(buf[:n])
+				if n > 0 && fx.putBodyDelay > 0 {
+					time.Sleep(fx.putBodyDelay)
+				}
 				if err != nil {
 					break
 				}

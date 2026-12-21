@@ -106,25 +106,31 @@ func (s *blockStore) Get(size int64) (block, error) {
 			return b, nil
 		}
 	}
+	// Reserve budget atomically while still holding the lock: otherwise several
+	// concurrent Gets all pass the check and overshoot the budget together.
+	reserved := false
+	if s.memUsed+size <= s.memBudget {
+		s.memUsed += size
+		reserved = true
+	}
 	s.mu.Unlock()
 
-	// Memory first: small buffers on the Go heap (BufferStore tier), larger
-	// buffers via mmap (GuardedMemory) — both only while under budget AND the
-	// system has free RAM. Otherwise fall to disk.
-	if s.memUsed+size <= s.memBudget {
+	if reserved {
 		if size <= heapTierMax {
-			s.mu.Lock()
-			s.memUsed += size
-			s.mu.Unlock()
 			return &memBlock{buf: make([]byte, size)}, nil // no mmap free func
 		}
-		if buf, freeFn, err := umem.Alloc(size); err == nil {
+		buf, freeFn, err := umem.Alloc(size)
+		if err == nil {
 			s.mu.Lock()
-			s.memUsed += size
 			s.frees = append(s.frees, freeFn)
 			s.mu.Unlock()
 			return &memBlock{buf: buf, free: freeFn}, nil
-		} else if !errors.Is(err, umem.ErrNotEnoughMemory) {
+		}
+		// Allocation failed: release the reservation before spilling to disk.
+		s.mu.Lock()
+		s.memUsed -= size
+		s.mu.Unlock()
+		if !errors.Is(err, umem.ErrNotEnoughMemory) {
 			return nil, err
 		}
 		// ErrNotEnoughMemory → spill below (adaptive memory).

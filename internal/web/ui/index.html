@@ -207,7 +207,7 @@
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>
           </div>
-          <p class="muted small">流程照搬上游 OpenList/189pc：单读流严格按序取片 → 分块并发下载（下载并发条连接）→ 顺序哈希 → 上传线程并行写天翼（每片取址 + 重试）。上传线程在任务里设置（1-8），与下载并发互相独立。</p>
+          <p class="muted small">流程照搬上游 OpenList/189pc：单读流严格按序取片 → 分块并发下载（下载并发条连接）→ 顺序哈希 → 上传线程并行写天翼（每片取址 + 重试）。上传线程在任务里设置（1-32），与下载并发互相独立。</p>
           <p class="muted small">内存「巧用磁盘」：分片缓冲内存优先，超过<b>内存预算</b>自动溢出到临时文件（用完即删），内存有硬上限、绝不 OOM；<b>预取深度</b>只决定流水线多激进，越深吞吐越高但磁盘临时占用越大。环境变量 Q2T_READ_CONCURRENCY / Q2T_STREAM_WINDOW / Q2T_MEM_BUDGET_MB / Q2T_TEMP_DIR 可在容器层面覆盖。</p>
           <div class="kv">
             <span>CAS 格式</span>
@@ -258,7 +258,7 @@
           <p class="error-text" id="jobTargetErr"></p>
         </label>
         <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
-        <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="8" value="3"></label>
+        <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
         <label class="field">
           <span>运行方式</span>
           <select id="jobMode">

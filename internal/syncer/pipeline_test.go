@@ -202,3 +202,42 @@ func TestStreamTransferRapidSkipsUpload(t *testing.T) {
 		t.Fatalf("rapid must still commit, commits=%d", commits)
 	}
 }
+
+// TestStallGuardToleratesUploadBackpressure: with a slow upload link the
+// downloader legitimately pauses once the prefetch window is full (healthy
+// backpressure). The stall guard must treat upload progress as liveness and NOT
+// abort/restart the transfer — the old "download-only Touch" misfired here,
+// causing a restart loop and (with mmap buffers) a program crash.
+func TestStallGuardToleratesUploadBackpressure(t *testing.T) {
+	t.Setenv("Q2T_STALL_TIMEOUT", "2")
+	t.Setenv("Q2T_STREAM_WINDOW", "1")
+	const sliceSize = int64(64 * 1024)
+	payload := make([]byte, 4*sliceSize)
+	for i := range payload {
+		payload[i] = byte(i*7 + 1)
+	}
+	fx, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, false)
+	// Each 64 KiB part takes ~3.2 s (> the 2 s stall timeout) to upload, so
+	// without upload-aware liveness the guard would fire mid-part.
+	fx.putBodyDelay = 200 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 1, 1, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("transfer aborted on healthy backpressure (stall guard misfired): %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("transfer timed out")
+	}
+	fx.mu.Lock()
+	parts := len(fx.putParts)
+	fx.mu.Unlock()
+	if parts != 4 {
+		t.Fatalf("uploaded parts = %d, want 4", parts)
+	}
+}

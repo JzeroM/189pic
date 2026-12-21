@@ -100,3 +100,24 @@ func TestClientSuffix(t *testing.T) {
 		t.Fatalf("unexpected suffix: %v", q)
 	}
 }
+
+// TestTransportDisablesHTTP2 ensures the upload client uses HTTP/1.1 with a
+// pool large enough for concurrent part PUTs (upstream NewHttpClient behaviour).
+// HTTP/2 multiplexes every PUT over one TCP connection, sharing a single
+// congestion window and throttling aggregate upload throughput.
+func TestTransportDisablesHTTP2(t *testing.T) {
+	c := New(Options{})
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T, want *http.Transport", c.http.Transport)
+	}
+	if tr.ForceAttemptHTTP2 {
+		t.Fatal("ForceAttemptHTTP2 must be false (HTTP/1.1 per request)")
+	}
+	if tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 {
+		t.Fatalf("TLSNextProto must be an empty non-nil map to hard-disable h2, got %v", tr.TLSNextProto)
+	}
+	if tr.MaxIdleConnsPerHost < 16 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want >= 16 for parallel part PUTs", tr.MaxIdleConnsPerHost)
+	}
+}

@@ -446,7 +446,7 @@
     $('#jobSource').value = job ? job.sourcePath : '';
     $('#jobTarget').value = job ? job.targetPath : '';
     $('#jobExts').value = job ? job.exts : state.defaultExts;
-    $('#jobThreads').value = job ? job.threads : 3;
+    $('#jobThreads').value = job ? job.threads : 8;
     $('#jobMode').value = job && job.triggerMode ? job.triggerMode : (job ? 'cron' : 'interval');
     $('#jobInterval').value = job && typeof job.intervalMinutes === 'number' ? job.intervalMinutes : 60;
     $('#jobCron').value = job ? job.cron : '0 */6 * * *';
@@ -487,7 +487,7 @@
       sourcePath: $('#jobSource').value,
       targetPath: $('#jobTarget').value,
       exts: $('#jobExts').value,
-      threads: Number($('#jobThreads').value) || 3,
+      threads: Number($('#jobThreads').value) || 8,
       triggerMode: mode,
       cron: mode === 'cron' ? $('#jobCron').value : '',
       intervalMinutes: Math.max(0, Number($('#jobInterval').value) || 0),

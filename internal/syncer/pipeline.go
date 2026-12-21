@@ -131,6 +131,12 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	stopMemLog := e.startMemLog(tCtx, ar.RunID)
 	defer stopMemLog()
 
+	// Stall guard cancels ONLY the download stream (gctx); upload parts keep
+	// their own per-part watchdog. Created before the progress ticker so the
+	// ticker can feed it overall pipeline progress (see below).
+	gctx, guard := newStallGuard(tCtx, stallTimeout(), nil)
+	defer guard.close()
+
 	var (
 		downBytes atomic.Int64
 		upBytes   atomic.Int64
@@ -176,6 +182,11 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 				smoothU = alpha*instU + (1-alpha)*smoothU
 				if instD > 0 || instU > 0 {
 					lastMove = now
+					// Either direction moving means the pipeline is alive: slow
+					// uploads legitimately pause the download (prefetch window
+					// full). Feed that into the guard so backpressure is NOT
+					// mistaken for a dead transfer (the old stall-restart loop).
+					guard.touch()
 				}
 				ar.setStalled(now.Sub(lastMove) > 20*time.Second)
 				if onProgress != nil {
@@ -229,8 +240,6 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 
 	// ---- whole-file sequential download (upstream net.Downloader stream) ----
 	// Parallel chunk fetch → ordered stream; StreamSectionReader slices it.
-	gctx, guard := newStallGuard(tCtx, stallTimeout(), nil)
-	defer guard.close()
 	down := udownload.New(udownload.Config{
 		Concurrency: readN,
 		PartSize:    downPartSize,

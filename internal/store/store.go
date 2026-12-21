@@ -343,7 +343,7 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		paused = 1
 	}
 	if j.Threads < 1 {
-		j.Threads = 3
+		j.Threads = 8
 	}
 	if j.TriggerMode == "" {
 		j.TriggerMode = "cron"

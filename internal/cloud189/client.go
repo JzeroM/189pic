@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -145,8 +146,10 @@ func New(opts Options) *Client {
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
 				DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				ForceAttemptHTTP2:     true,
+				ForceAttemptHTTP2:     false,                                                  // HTTP/1.1 per request (upstream NewHttpClient); h2 multiplexing shares one congestion window and throttles concurrent PUTs
+				TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{}, // hard-disable h2 even for https
 				MaxIdleConns:          64,
+				MaxIdleConnsPerHost:   32, // one idle conn per concurrent part PUT so uploads truly parallelise
 				IdleConnTimeout:       90 * time.Second,
 				TLSHandshakeTimeout:   15 * time.Second,
 				ResponseHeaderTimeout: 120 * time.Second, // large part PUTs may take a while to ack

@@ -148,11 +148,17 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 	results := make(chan res, conc)
 
 	jobCh := make(chan chunkJob, conc)
-	var wg sync.WaitGroup
+	var (
+		workersWg    sync.WaitGroup
+		feederDone   = make(chan struct{})
+		resultsDone  = make(chan struct{})
+		assembleDone = make(chan struct{})
+		allDone      = make(chan struct{})
+	)
 	for i := 0; i < conc; i++ {
-		wg.Add(1)
+		workersWg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer workersWg.Done()
 			for job := range jobCh {
 				if wctx.Err() != nil {
 					return
@@ -186,6 +192,7 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		}()
 	}
 	go func() {
+		defer close(feederDone)
 		defer close(jobCh)
 		for _, j := range jobs {
 			select {
@@ -196,14 +203,23 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		}
 	}()
 	go func() {
-		wg.Wait()
+		workersWg.Wait()
 		close(results)
+		close(resultsDone)
 	}()
 
 	// Assembler: reorder out-of-order chunks, write in order, reuse buffers.
 	go func() {
+		defer close(assembleDone)
 		pending := map[int]res{}
 		next := 0
+		// On every exit path return the buffers still owned here, so no buffer
+		// outlives Close (the caller frees the mmap-backed store right after).
+		defer func() {
+			for _, rr := range pending {
+				d.cfg.Buffers.Put(rr.buf)
+			}
+		}()
 		for r := range results {
 			pending[r.idx] = r
 			for {
@@ -214,6 +230,7 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 				delete(pending, next)
 				st.setReadingID(int64(next)) // readingID priority for retries
 				if _, err := io.Copy(pw, io.NewSectionReader(rr.buf, 0, rr.n)); err != nil {
+					d.cfg.Buffers.Put(rr.buf)
 					wcancel()
 					return
 				}
@@ -228,7 +245,17 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		_ = pw.Close()
 	}()
 
-	return &streamReader{ReadCloser: pr, cancel: wcancel, release: release}, nil
+	// Supervisor: closes allDone once EVERY goroutine above has exited. Close
+	// waits on it before the caller frees the backing buffers — otherwise a
+	// late write into an unmapped mmap block is a SIGSEGV (program restart).
+	go func() {
+		<-feederDone
+		<-resultsDone
+		<-assembleDone
+		close(allDone)
+	}()
+
+	return &streamReader{ReadCloser: pr, cancel: wcancel, release: release, done: allDone}, nil
 }
 
 // fetchOnce fetches a single chunk (fast path) with retry and total-size check.
@@ -365,18 +392,26 @@ func (b *bufferReadCloser) Close() error {
 	return nil
 }
 
-// streamReader wraps the pipe reader so Close cancels fetchers and releases the
-// global stream slot; read errors surface the first failure via the pipe.
+// streamReader wraps the pipe reader so Close cancels fetchers, releases the
+// global stream slot AND waits for every internal goroutine to exit before
+// returning. The caller frees the mmap-backed buffer store right after Close,
+// so a late write into an unmapped block must be impossible (that race was the
+// "program restart" SIGSEGV).
 type streamReader struct {
 	io.ReadCloser
 	cancel  context.CancelFunc
 	release func()
+	done    <-chan struct{}
 }
 
 func (s *streamReader) Close() error {
 	s.cancel()
+	err := s.ReadCloser.Close() // unblock the assembler's pipe writes
+	if s.done != nil {
+		<-s.done // wait for feeder/workers/closer/assembler to all exit
+	}
 	if s.release != nil {
 		s.release()
 	}
-	return s.ReadCloser.Close()
+	return err
 }
