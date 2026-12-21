@@ -17,8 +17,8 @@ import (
 
 func TestTransferChannelSelection(t *testing.T) {
 	t.Setenv("Q2T_TRANSFER_MODE", "")
-	if transferChannel("") != "single" || transferChannel("bogus") != "single" {
-		t.Fatal("default must be single")
+	if transferChannel("") != "hybrid" || transferChannel("bogus") != "hybrid" {
+		t.Fatal("default must be hybrid (read a few + parallel upload)")
 	}
 	if transferChannel("parallel") != "parallel" || transferChannel("auto") != "auto" {
 		t.Fatal("explicit modes broken")

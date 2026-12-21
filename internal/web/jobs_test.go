@@ -267,6 +267,33 @@ func TestRunJobModeValidation(t *testing.T) {
 	}
 }
 
+// TestSettingsExposeEveryKnob: every configurable value must be returned by
+// GET /api/settings, otherwise the settings page silently resets it to 0 on
+// the next save (the readConcurrency bug).
+func TestSettingsExposeEveryKnob(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	req := httptest.NewRequest("GET", "/api/settings", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"quarkCookie", "tianyiUsername", "tianyiPassword", "tempDir",
+		"downloadConcurrency", "downloadPartMB", "streamWindow", "fileParallel",
+		"transferMode", "failCooldownMinutes", "readConcurrency",
+	} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("GET /api/settings is missing %q", key)
+		}
+	}
+}
+
 // TestSpeedTestNeedsAccounts: without configured clouds the probe fails
 // fast with a clear message (and never hangs).
 func TestSpeedTestNeedsAccounts(t *testing.T) {

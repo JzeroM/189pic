@@ -39,6 +39,7 @@ type ActiveRun struct {
 	upSpeed    float64
 	rapid      bool
 	stalled    bool
+	channel    string
 	resumeOnly bool
 }
 
@@ -62,6 +63,7 @@ type Snapshot struct {
 	UpSpeed   float64 `json:"upSpeed"`   // upload bytes/sec
 	Rapid     bool    `json:"rapid"`     // current file hit 秒传
 	Stalled   bool    `json:"stalled"`   // no bytes moved on either side recently
+	Channel   string  `json:"channel"`   // active transfer channel, e.g. hybrid/read3
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -501,7 +503,15 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		UpSpeed:   a.upSpeed,
 		Rapid:     a.rapid,
 		Stalled:   a.stalled,
+		Channel:   a.channel,
 	}
+}
+
+// setChannel records which transfer channel is in use.
+func (a *ActiveRun) setChannel(ch string) {
+	a.mu.Lock()
+	a.channel = ch
+	a.mu.Unlock()
 }
 
 func cooldownKey(jobID int64, fid string) string {

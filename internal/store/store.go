@@ -41,6 +41,9 @@ type Config struct {
 	// FailCooldownMinutes is how long a failed file is skipped by later runs
 	// (monitor mode would otherwise retry it every 10 seconds).
 	FailCooldownMinutes int `json:"failCooldownMinutes"`
+	// ReadConcurrency is how many range streams feed the read side of the
+	// hybrid channel (mirrors OpenList's Link.Concurrency). 0 = default (3).
+	ReadConcurrency int `json:"readConcurrency"`
 }
 
 // Job is a sync task.

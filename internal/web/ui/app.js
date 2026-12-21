@@ -633,6 +633,7 @@
       $('#fileParallel').value = s.fileParallel || '';
       $('#transferMode').value = s.transferMode || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
+      $('#readConcurrency').value = s.readConcurrency || '';
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
       $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
       $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
@@ -823,6 +824,7 @@
           fileParallel: Number($('#fileParallel').value) || 0,
           transferMode: $('#transferMode').value,
           failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
+          readConcurrency: Number($('#readConcurrency').value) || 0,
         },
       });
       toast('设置已保存');

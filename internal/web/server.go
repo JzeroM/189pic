@@ -601,6 +601,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"fileParallel":        cfg.FileParallel,
 		"transferMode":        cfg.TransferMode,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
+		"readConcurrency":     cfg.ReadConcurrency,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
 		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -627,6 +628,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		FileParallel        *int    `json:"fileParallel"`
 		TransferMode        *string `json:"transferMode"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
+		ReadConcurrency     *int    `json:"readConcurrency"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -703,6 +705,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 1440
 			}
 			c.FailCooldownMinutes = n
+		}
+		if req.ReadConcurrency != nil {
+			n := *req.ReadConcurrency
+			if n < 0 {
+				n = 0
+			}
+			if n > 16 {
+				n = 16
+			}
+			c.ReadConcurrency = n
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

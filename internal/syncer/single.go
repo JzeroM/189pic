@@ -1,14 +1,9 @@
 package syncer
 
 import (
-	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/base64"
 	"fmt"
 	"io"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,26 +12,6 @@ import (
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/quark"
 )
-
-// transferChannel resolves which read channel to use for a file.
-//
-//	"single"   — one TCP stream (OpenList / taosync approach): jitter does
-//	             not get amplified by many connections;
-//	"parallel" — N range streams (highest throughput on a good link);
-//	"auto"     — parallel first, automatic fallback to single on failure.
-func transferChannel(preferred string) string {
-	if v := os.Getenv("Q2T_TRANSFER_MODE"); v != "" {
-		preferred = v
-	}
-	switch strings.ToLower(strings.TrimSpace(preferred)) {
-	case "parallel":
-		return "parallel"
-	case "auto":
-		return "auto"
-	default:
-		return "single"
-	}
-}
 
 // backoffDelays is the escalating retry ladder (2s / 6s / 15s / 60s).
 var backoffDelays = []time.Duration{
@@ -75,17 +50,24 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		// single-stream read.
 		if attempt == 1 && channel == "auto" {
 			channel = "single"
-			e.logs.Warn(ar.RunID, "%s：并发通道失败，自动切换为单流通道", f.entry.Name)
+			e.logs.Warn(ar.RunID, "%s：自动降级为单流通道", f.entry.Name)
 		}
 
 		var (
 			res *streamResult
 			err error
 		)
-		if channel == "parallel" {
+		switch channel {
+		case "parallel":
 			res, err = e.streamTransfer(ctx, ar, q, c, f, parentID, sliceSize, threads, onProgress)
-		} else {
+		case "single":
 			res, err = e.streamTransferSingle(ctx, ar, q, c, f, parentID, sliceSize, threads, onProgress)
+		default: // hybrid / auto
+			readN := readConcurrency(0)
+			if e.st != nil {
+				readN = readConcurrency(e.st.Config().ReadConcurrency)
+			}
+			res, err = e.streamTransferHybrid(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, onProgress)
 		}
 		if err == nil {
 			return res, nil
@@ -311,103 +293,4 @@ readLoop:
 		res.UpSpeed = int64(float64(upBytes.Load()) / dur)
 	}
 	return res, nil
-}
-
-type singleSlice struct {
-	part int
-	data []byte
-}
-
-// dispatchSlices uploads slices with N workers, fetching signed URLs in
-// batches so the upload side keeps up with the single download stream.
-func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-chan singleSlice, workers int, upBytes *atomic.Int64, fail func(error)) {
-	type job struct {
-		url  cloud189.PartURL
-		data []byte
-	}
-	jobCh := make(chan job, workers*2)
-	var fetchWg sync.WaitGroup
-
-	// URL fetcher: batches up to 8 slices per API call.
-	fetchWg.Add(1)
-	go func() {
-		defer fetchWg.Done()
-		defer close(jobCh)
-		infos := make([]string, 0, 8)
-		batch := make([]singleSlice, 0, 8)
-		flush := func() bool {
-			if len(batch) == 0 {
-				return true
-			}
-			urls, err := session.FetchPartURLs(ctx, infos)
-			if err != nil {
-				fail(fmt.Errorf("获取分片上传地址失败: %w", err))
-				return false
-			}
-			byPart := map[int]cloud189.PartURL{}
-			for _, u := range urls {
-				byPart[u.PartNumber] = u
-			}
-			for _, s := range batch {
-				u, ok := byPart[s.part]
-				if !ok {
-					fail(fmt.Errorf("分片 %d 缺少上传地址", s.part))
-					return false
-				}
-				select {
-				case jobCh <- job{url: u, data: s.data}:
-				case <-ctx.Done():
-					return false
-				}
-			}
-			infos = infos[:0]
-			batch = batch[:0]
-			return true
-		}
-		for s := range in {
-			batch = append(batch, s)
-			infos = append(infos, fmt.Sprintf("%d-%s", s.part, base64SliceMD5(s.data)))
-			if len(batch) >= 8 {
-				if !flush() {
-					return
-				}
-			}
-		}
-		flush()
-	}()
-
-	var putWg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		putWg.Add(1)
-		go func() {
-			defer putWg.Done()
-			for {
-				var (
-					j  job
-					ok bool
-				)
-				select {
-				case j, ok = <-jobCh:
-				case <-ctx.Done():
-					return
-				}
-				if !ok {
-					return
-				}
-				counter := &countingReader{r: bytes.NewReader(j.data), counter: upBytes}
-				if err := session.SendPart(ctx, j.url, counter, int64(len(j.data))); err != nil {
-					fail(fmt.Errorf("上传分片 %d 失败: %w", j.url.PartNumber, err))
-					return
-				}
-			}
-		}()
-	}
-	putWg.Wait()
-	fetchWg.Wait()
-}
-
-// base64SliceMD5 returns the base64(raw md5) of a slice, the 189 partInfo form.
-func base64SliceMD5(data []byte) string {
-	sum := md5.Sum(data)
-	return base64.StdEncoding.EncodeToString(sum[:])
 }

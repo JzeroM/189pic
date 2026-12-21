@@ -190,10 +190,15 @@
             <label class="field">
               <span>传输通道</span>
               <select id="transferMode">
-                <option value="">单流（推荐，最稳，同 OpenList/taosync）</option>
-                <option value="parallel">并发分片（最快，线路好时用）</option>
-                <option value="auto">自动降级（先并发，失败切单流）</option>
+                <option value="">混合（推荐：读3并发 + 写并行，同 OpenList/taosync）</option>
+                <option value="single">单流（读1条，最保守）</option>
+                <option value="parallel">全并发（每片并发读，最快）</option>
+                <option value="auto">自动降级（混合，失败切单流）</option>
               </select>
+            </label>
+            <label class="field">
+              <span>读并发（1-16）</span>
+              <input id="readConcurrency" type="number" min="0" max="16" placeholder="默认 3">
             </label>
             <label class="field">
               <span>失败冷却（分钟）</span>
