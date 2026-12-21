@@ -56,19 +56,32 @@ type Client struct {
 	mu     sync.Mutex
 	cookie string
 	http   *http.Client
+	trans  *http.Transport
 
 	onCookie func(string)
 }
 
 // New creates a client.
 func New(opts Options) *Client {
+	tr := newTransport(30 * time.Second)
 	return &Client{
 		cookie:   strings.TrimSpace(opts.Cookie),
 		onCookie: opts.OnCookie,
+		trans:    tr,
 		http: &http.Client{
 			Timeout:   0, // streaming bodies need no overall timeout
-			Transport: newTransport(60 * time.Second),
+			Transport: tr,
 		},
+	}
+}
+
+// CloseIdleConnections drops pooled keep-alive connections. A stalled or
+// aborted request can leave a half-dead HTTP/2 stream that makes every later
+// request hang until the response-header timeout; dropping the pool forces the
+// next attempt onto a fresh connection. Called before each transfer retry.
+func (c *Client) CloseIdleConnections() {
+	if c.trans != nil {
+		c.trans.CloseIdleConnections()
 	}
 }
 

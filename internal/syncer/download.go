@@ -2,7 +2,9 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -129,9 +131,21 @@ func humanSpeed(bps float64) string {
 	return humanBytes(int64(bps)) + "/s"
 }
 
+// shortErr renders an error for logs, unwrapping *url.Error so the real cause
+// (timeout / reset / EOF) is visible instead of being buried behind a giant
+// signed URL and then truncated away. This is what makes a network failure
+// diagnosable rather than a mystery.
 func shortErr(err error) string {
 	if err == nil {
 		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		host := ue.URL
+		if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
+			host = u.Host
+		}
+		return fmt.Sprintf("%s %s: %v", ue.Op, host, ue.Err)
 	}
 	s := err.Error()
 	if len(s) > 300 {

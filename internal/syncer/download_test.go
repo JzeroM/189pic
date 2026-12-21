@@ -2,9 +2,12 @@ package syncer
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -110,23 +113,52 @@ func TestStallTimeoutEnv(t *testing.T) {
 
 func TestStreamWindowEnv(t *testing.T) {
 	t.Setenv("Q2T_STREAM_WINDOW", "8")
-	if streamWindow(0) != 8 {
-		t.Fatalf("window = %d", streamWindow(0))
+	if streamWindow(0, 3) != 8 {
+		t.Fatalf("window = %d", streamWindow(0, 3))
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "999")
-	if streamWindow(0) != 64 {
-		t.Fatalf("clamp = %d", streamWindow(0))
+	if streamWindow(0, 3) != 64 {
+		t.Fatalf("clamp = %d", streamWindow(0, 3))
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "")
-	if streamWindow(0) != 8 {
-		t.Fatalf("default = %d", streamWindow(0))
+	if streamWindow(0, 5) != 5 {
+		t.Fatalf("default falls back to workers = %d", streamWindow(0, 5))
 	}
-	if streamWindow(3) != 3 {
+	if streamWindow(3, 5) != 3 {
 		t.Fatal("preferred ignored")
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "5")
-	if streamWindow(3) != 5 {
+	if streamWindow(3, 9) != 5 {
 		t.Fatal("env must beat preferred")
+	}
+}
+
+func TestMemBudget(t *testing.T) {
+	t.Setenv("Q2T_MEM_BUDGET_MB", "64")
+	if memBudget(0) != 64<<20 {
+		t.Fatalf("env budget = %d", memBudget(0))
+	}
+	t.Setenv("Q2T_MEM_BUDGET_MB", "")
+	if memBudget(128) != 128<<20 {
+		t.Fatalf("preferred budget = %d", memBudget(128))
+	}
+	if memBudget(0) != 256<<20 {
+		t.Fatalf("default budget = %d", memBudget(0))
+	}
+}
+
+func TestShortErrUnwrapsURL(t *testing.T) {
+	// A net error must surface the real cause (timeout), not the giant URL.
+	inner := &url.Error{Op: "Get", URL: "https://dl-pc-zb.example.com/very/long/signed?token=abc", Err: errors.New("net/http: timeout awaiting response headers")}
+	got := shortErr(fmt.Errorf("下载分片 3 失败: %w", inner))
+	if strings.Contains(got, "token=abc") {
+		t.Fatalf("should not leak the signed URL: %q", got)
+	}
+	if !strings.Contains(got, "timeout awaiting response headers") {
+		t.Fatalf("cause missing: %q", got)
+	}
+	if !strings.Contains(got, "dl-pc-zb.example.com") {
+		t.Fatalf("host missing: %q", got)
 	}
 }
 

@@ -1,0 +1,91 @@
+package syncer
+
+import (
+	"bytes"
+	"io"
+	"testing"
+)
+
+// TestBlockStoreMemoryThenDisk: with a budget of two buffers, the third must
+// spill to a temp file (upstream hybrid_cache disk fallback) and every buffer
+// must round-trip its bytes; Close removes the spill file.
+func TestBlockStoreMemoryThenDisk(t *testing.T) {
+	const sz = 1024
+	dir := t.TempDir()
+	s := newBlockStore(2*sz, dir) // budget: 2 buffers in RAM
+	defer s.Close()
+
+	var blocks []block
+	for i := 0; i < 3; i++ {
+		b, err := s.Get(sz)
+		if err != nil {
+			t.Fatalf("get %d: %v", i, err)
+		}
+		blocks = append(blocks, b)
+	}
+	if !s.Spilled() {
+		t.Fatal("third buffer beyond budget should spill to disk")
+	}
+
+	// Write distinct content and read it back through the streaming reader.
+	for i, b := range blocks {
+		data := bytes.Repeat([]byte{byte('a' + i)}, sz)
+		if _, err := b.WriteAt(data, 0); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	for i, b := range blocks {
+		got, err := io.ReadAll(b.Reader())
+		if err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+		want := bytes.Repeat([]byte{byte('a' + i)}, sz)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("buffer %d round-trip mismatch", i)
+		}
+	}
+}
+
+// TestBlockStoreReusesSameSize: freed buffers are reused (FreeSectionReader
+// semantics), so repeated same-size Gets do not keep allocating.
+func TestBlockStoreReusesSameSize(t *testing.T) {
+	dir := t.TempDir()
+	s := newBlockStore(1<<20, dir)
+	defer s.Close()
+
+	b1, err := s.Get(512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Put(b1)
+	b2, err := s.Get(512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2.Size() != 512 {
+		t.Fatalf("size = %d", b2.Size())
+	}
+	s.Put(b2)
+	if s.Spilled() {
+		t.Fatal("small budget reuse must stay in memory")
+	}
+}
+
+// TestBlockStoreCloseRemovesSpill: the temp file is deleted on Close so a
+// transfer never leaves junk behind.
+func TestBlockStoreCloseRemovesSpill(t *testing.T) {
+	dir := t.TempDir()
+	s := newBlockStore(1, dir) // force spill on first Get
+	b, err := s.Get(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Spilled() {
+		t.Fatal("expected spill with 1-byte budget")
+	}
+	s.Put(b)
+	s.Close()
+	if s.Spilled() {
+		t.Fatal("spill should be cleared on Close")
+	}
+}

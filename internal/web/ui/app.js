@@ -627,6 +627,7 @@
       $('#tianyiUsername').value = s.tianyiUsername || '';
       $('#tianyiPassword').value = s.tianyiPassword || '';
       $('#streamWindow').value = s.streamWindow || '';
+      $('#memBudgetMB').value = s.memBudgetMB || '';
       $('#fileParallel').value = s.fileParallel || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
@@ -814,6 +815,7 @@
         method: 'PUT',
         body: {
           streamWindow: Number($('#streamWindow').value) || 0,
+          memBudgetMB: Number($('#memBudgetMB').value) || 0,
           fileParallel: Number($('#fileParallel').value) || 0,
           failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
           readConcurrency: Number($('#readConcurrency').value) || 0,

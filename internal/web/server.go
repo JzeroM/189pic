@@ -595,6 +595,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"tianyiUsername":      cfg.TianyiUsername,
 		"tianyiPassword":      cfg.TianyiPassword,
 		"streamWindow":        cfg.StreamWindow,
+		"memBudgetMB":         cfg.MemBudgetMB,
 		"fileParallel":        cfg.FileParallel,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
@@ -618,6 +619,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		TianyiUsername      *string `json:"tianyiUsername"`
 		TianyiPassword      *string `json:"tianyiPassword"`
 		StreamWindow        *int    `json:"streamWindow"`
+		MemBudgetMB         *int    `json:"memBudgetMB"`
 		FileParallel        *int    `json:"fileParallel"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 		ReadConcurrency     *int    `json:"readConcurrency"`
@@ -647,6 +649,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 64
 			}
 			c.StreamWindow = n
+		}
+		if req.MemBudgetMB != nil {
+			n := *req.MemBudgetMB
+			if n < 0 {
+				n = 0
+			}
+			if n > 16384 {
+				n = 16384
+			}
+			c.MemBudgetMB = n
 		}
 		if req.FileParallel != nil {
 			n := *req.FileParallel

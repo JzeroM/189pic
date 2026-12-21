@@ -22,9 +22,14 @@ type Config struct {
 	TianyiUsername    string          `json:"tianyiUsername"`
 	TianyiPassword    string          `json:"tianyiPassword"`
 	TianyiToken       *cloud189.Token `json:"tianyiToken,omitempty"`
-	// StreamWindow is the maximum number of in-flight slices held in memory
-	// during streaming (memory ≈ window × slice size). 0 = default (8).
+	// StreamWindow is the pipeline prefetch depth: how many slices may be
+	// downloaded but not yet uploaded at once (upstream errgroup limit).
+	// 0 = default (the upload worker count).
 	StreamWindow int `json:"streamWindow"`
+	// MemBudgetMB caps how much RAM the slice buffer store may use; buffers
+	// beyond it spill to a temp file (upstream hybrid_cache strategy) so a deep
+	// pipeline can never OOM. 0 = default (256 MiB).
+	MemBudgetMB int `json:"memBudgetMB"`
 	// FileParallel is how many files of one job stream at the same time.
 	// 0 = default (2).
 	FileParallel int `json:"fileParallel"`

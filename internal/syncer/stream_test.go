@@ -1,7 +1,6 @@
 package syncer
 
 import (
-	"context"
 	"crypto/aes"
 	"crypto/md5"
 	"encoding/base64"
@@ -13,10 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/JzeroM/189pic/internal/cloud189"
-	"github.com/JzeroM/189pic/internal/logx"
-	"github.com/JzeroM/189pic/internal/quark"
 )
 
 // streamFixture serves a quark-style ranged download and a 189-style
@@ -131,46 +126,6 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return fx, srv
-}
-
-// TestStreamTransferRapidSkipsUpload: on 秒传 no part may be sent, tokens must
-// still be returned (window=1 with multiple slices would deadlock otherwise),
-// and the commit must still happen (CAS generation depends on it).
-func TestStreamTransferRapidSkipsUpload(t *testing.T) {
-	t.Setenv("Q2T_STREAM_WINDOW", "1")
-	const sliceSize = int64(64 * 1024)
-	payload := make([]byte, 4*sliceSize)
-	for i := range payload {
-		payload[i] = byte(i*7 + 1)
-	}
-	fx, srv := newStreamFixture(t, payload, true)
-	fx.acceptSlice = sliceSize
-
-	q := quark.New(quark.Options{Cookie: "a=b"})
-	q.SetTestBase(srv.URL)
-	c := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
-	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
-
-	logs, _ := logx.New("")
-	e := &Engine{logs: logs}
-	ar := &ActiveRun{JobName: "t"}
-	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "r.mkv", Size: int64(len(payload))}}
-	res, err := e.streamTransferHybrid(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
-	if err != nil {
-		t.Fatalf("rapid stream: %v", err)
-	}
-	if !res.Rapid {
-		t.Fatal("expected rapid")
-	}
-	fx.mu.Lock()
-	puts, commits := len(fx.putParts), fx.commits
-	fx.mu.Unlock()
-	if puts != 0 {
-		t.Fatalf("rapid must not upload parts, got %d", puts)
-	}
-	if commits != 1 {
-		t.Fatalf("rapid must still commit, commits=%d", commits)
-	}
 }
 
 // decryptParts mirrors the client's params encryption to recover the

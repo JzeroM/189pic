@@ -168,12 +168,16 @@
           <div class="card-head">传输与性能</div>
           <div class="form-grid">
             <label class="field">
-              <span>读并发（下载流数，1-16）</span>
+              <span>下载并发（每片分块请求数，1-16）</span>
               <input id="readConcurrency" type="number" min="0" max="16" placeholder="默认 3">
             </label>
             <label class="field">
-              <span>内存窗口（在途分片数）</span>
-              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 8">
+              <span>流水线预取深度（在途分片数，1-64）</span>
+              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 = 上传线程数">
+            </label>
+            <label class="field">
+              <span>内存预算（MiB，超出落盘）</span>
+              <input id="memBudgetMB" type="number" min="0" max="16384" placeholder="默认 256">
             </label>
             <label class="field">
               <span>并行文件数（1-4）</span>
@@ -187,8 +191,8 @@
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>
           </div>
-          <p class="muted small">留空使用默认值。混合通道：读并发条夸克下载流 + 上传线程并行写入（上传线程在任务里设置）。内存窗口限制在途分片数（内存 ≈ 窗口 × 分片大小，默认 8；20 MiB 片 ≈ 160 MiB），下载快于上传时反压等待，不会无限涨内存。</p>
-          <p class="muted small">纯流式不落盘：分片在内存中按序哈希并即时上传天翼，完成后只保留 .cas 元数据。环境变量 Q2T_READ_CONCURRENCY / Q2T_STREAM_WINDOW / Q2T_FILE_PARALLEL 可在容器层面强制覆盖。</p>
+          <p class="muted small">流程照搬上游 OpenList/189pc：单读流严格按序取片 → 分块并发下载（下载并发条连接）→ 顺序哈希 → 上传线程并行写天翼（每片取址 + 重试）。上传线程在任务里设置（1-8），与下载并发互相独立。</p>
+          <p class="muted small">内存「巧用磁盘」：分片缓冲内存优先，超过<b>内存预算</b>自动溢出到临时文件（用完即删），内存有硬上限、绝不 OOM；<b>预取深度</b>只决定流水线多激进，越深吞吐越高但磁盘临时占用越大。环境变量 Q2T_READ_CONCURRENCY / Q2T_STREAM_WINDOW / Q2T_MEM_BUDGET_MB / Q2T_TEMP_DIR 可在容器层面覆盖。</p>
           <div class="kv">
             <span>CAS 格式</span>
             <code>base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})</code>

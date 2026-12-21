@@ -1,0 +1,315 @@
+package syncer
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
+	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/quark"
+)
+
+// readConcurrency resolves how many parallel range chunks fetch one slice.
+// This mirrors upstream OpenList's Link.Concurrency (3): a handful of parallel
+// reads while the target upload runs its own workers.
+func readConcurrency(preferred int) int {
+	if v := os.Getenv("Q2T_READ_CONCURRENCY"); v != "" {
+		var n int
+		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
+			return clampReadConcurrency(n)
+		}
+	}
+	if preferred > 0 {
+		return clampReadConcurrency(preferred)
+	}
+	return 3
+}
+
+func clampReadConcurrency(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
+// uploadJob is one hashed slice handed from the sequential reader to an upload
+// worker (upstream 189pc's Before → Do split).
+type uploadJob struct {
+	part int
+	blk  block
+	b64  string // base64(raw slice md5), the 189 partInfo digest
+	size int64
+}
+
+// streamTransferOrdered mirrors upstream OpenList's 189pc StreamUpload flow:
+//
+//	read:  ONE sequential reader pulls slices in order (StreamSectionReader),
+//	       each slice fetched via `readN` concurrent range chunks (net.Downloader)
+//	       into a reusable buffer (hybrid_cache: memory-first, disk spill);
+//	hash:  every slice is hashed in order, so the CAS digests match a plain
+//	       sequential read;
+//	write: hashed slices go to `threads` upload workers which fetch a signed URL
+//	       and PUT (with retry) — exactly upstream's Do step.
+//
+// Nothing keeps a whole file in memory: at most `window` slice buffers are in
+// flight (reused via the block store), and buffers beyond the memory budget
+// live on a temp file instead of the heap. Memory ≈ budget + readN×10MiB.
+func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads, readN int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
+	size := f.entry.Size
+	if size <= 0 || sliceSize <= 0 {
+		return nil, fmt.Errorf("无效的文件大小: %d", size)
+	}
+	if readN < 1 {
+		readN = 1
+	}
+	ar.setChannel(fmt.Sprintf("顺序流水线/读%d", readN))
+
+	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
+	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
+	linkCancel()
+	if err != nil {
+		return nil, fmt.Errorf("获取下载地址失败: %w", err)
+	}
+	info := quark.DownloadInfo{URL: link, Header: headers}
+
+	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, size, sliceSize)
+	if err != nil {
+		return nil, err
+	}
+	if acceptedSlice > 0 && acceptedSlice != sliceSize {
+		// The endpoint rejected the preferred slice size; adopt the accepted
+		// one so part count, digests and partInfo all agree.
+		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
+			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
+		sliceSize = acceptedSlice
+	}
+	rapid := session.Rapid
+	partCount := cas.ExpectedParts(size, sliceSize)
+	if rapid {
+		ar.setRapid(true)
+		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
+	}
+
+	upWorkers := clampUploadWorkers(threads)
+	preferredWindow, preferredBudget := 0, 0
+	if e.st != nil {
+		cfg := e.st.Config()
+		preferredWindow = cfg.StreamWindow
+		preferredBudget = cfg.MemBudgetMB
+	}
+	window := streamWindow(preferredWindow, upWorkers)
+	budget := memBudget(preferredBudget)
+	e.logs.Info(ar.RunID, "开始传输：%s（分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
+		f.entry.Name, humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(budget))
+
+	tCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopMemLog := e.startMemLog(tCtx, ar.RunID)
+	defer stopMemLog()
+
+	var (
+		downBytes atomic.Int64
+		upBytes   atomic.Int64
+		failErr   error
+		failOnce  sync.Once
+	)
+	fail := func(err error) {
+		failOnce.Do(func() {
+			failErr = err
+			cancel()
+		})
+	}
+
+	start := time.Now()
+
+	// ---- progress ticker: smoothed dual speeds + stall badge ----
+	progressDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		var lastDown, lastUp int64
+		last := time.Now()
+		var smoothD, smoothU float64
+		lastMove := time.Now()
+		for {
+			select {
+			case <-progressDone:
+				return
+			case <-tCtx.Done():
+				return
+			case <-ticker.C:
+				now := time.Now()
+				elapsed := now.Sub(last).Seconds()
+				d, u := downBytes.Load(), upBytes.Load()
+				instD, instU := 0.0, 0.0
+				if elapsed >= 0.05 {
+					instD = float64(d-lastDown) / elapsed
+					instU = float64(u-lastUp) / elapsed
+				}
+				lastDown, lastUp, last = d, u, now
+				const alpha = 0.35
+				smoothD = alpha*instD + (1-alpha)*smoothD
+				smoothU = alpha*instU + (1-alpha)*smoothU
+				if instD > 0 || instU > 0 {
+					lastMove = now
+				}
+				ar.setStalled(now.Sub(lastMove) > 20*time.Second)
+				if onProgress != nil {
+					onProgress(d, u, smoothD, smoothU)
+				}
+			}
+		}
+	}()
+	defer close(progressDone)
+
+	hasher := cas.NewHasher(sliceSize)
+	store := newBlockStore(budget, spillDir())
+	defer store.Close()
+
+	// slots bounds how many slice buffers are alive at once (prefetch depth).
+	slots := make(chan struct{}, window)
+	releaseSlot := func() { <-slots }
+
+	// Upload side: `threads` workers, each slice uploaded (with retry) and its
+	// buffer returned to the store (upstream FreeSectionReader).
+	jobCh := make(chan uploadJob, upWorkers)
+	var upWg sync.WaitGroup
+	if !rapid {
+		for i := 0; i < upWorkers; i++ {
+			upWg.Add(1)
+			go func() {
+				defer upWg.Done()
+				for job := range jobCh {
+					rc := &seekCounter{r: job.blk.Reader(), counter: &upBytes}
+					err := session.UploadPart(tCtx, job.part, job.b64, rc, job.size)
+					store.Put(job.blk)
+					releaseSlot()
+					if err != nil {
+						fail(fmt.Errorf("上传分片 %d 失败: %w", job.part, err))
+						return
+					}
+				}
+			}()
+		}
+	} else {
+		// 秒传: still read + hash (the CAS needs the digests) but send nothing.
+		upWg.Add(1)
+		go func() {
+			defer upWg.Done()
+			for job := range jobCh {
+				store.Put(job.blk)
+				releaseSlot()
+			}
+		}()
+	}
+
+	// ---- read side: ONE sequential reader, strictly in slice order ----
+	readErr := func() error {
+		for idx := 0; idx < partCount; idx++ {
+			if tCtx.Err() != nil {
+				return tCtx.Err()
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-tCtx.Done():
+				return tCtx.Err()
+			}
+			startOff := int64(idx) * sliceSize
+			segLen := sliceSize
+			if startOff+segLen > size {
+				segLen = size - startOff
+			}
+			blk, err := store.Get(segLen)
+			if err != nil {
+				releaseSlot()
+				return fmt.Errorf("分配分片缓冲失败: %w", err)
+			}
+			if err := fetchSliceInto(tCtx, q, info, startOff, blk, readN, &downBytes); err != nil {
+				store.Put(blk)
+				releaseSlot()
+				return fmt.Errorf("下载分片 %d 失败: %w", idx+1, err)
+			}
+			// Hash strictly in order and derive this part's digest in one pass.
+			h := md5.New()
+			if _, err := io.Copy(io.MultiWriter(hasher, h), blk.Reader()); err != nil {
+				store.Put(blk)
+				releaseSlot()
+				return fmt.Errorf("哈希分片 %d: %w", idx+1, err)
+			}
+			if rapid {
+				store.Put(blk)
+				releaseSlot()
+				continue
+			}
+			job := uploadJob{part: idx + 1, blk: blk, b64: base64.StdEncoding.EncodeToString(h.Sum(nil)), size: segLen}
+			select {
+			case jobCh <- job:
+			case <-tCtx.Done():
+				store.Put(blk)
+				releaseSlot()
+				return tCtx.Err()
+			}
+		}
+		return nil
+	}()
+	if readErr != nil {
+		fail(readErr)
+	}
+
+	close(jobCh)
+	upWg.Wait()
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if failErr != nil {
+		return nil, failErr
+	}
+	if readErr != nil && !errors.Is(readErr, context.Canceled) {
+		return nil, readErr
+	}
+	hashes := hasher.Hashes()
+	if hashes == nil || hashes.MD5 == "" {
+		return nil, fmt.Errorf("哈希结果为空")
+	}
+	entry, err := session.Commit(ctx, hashes.MD5, hashes.SliceMD5, true)
+	if err != nil {
+		return nil, err
+	}
+	if onProgress != nil {
+		onProgress(size, size, 0, 0)
+	}
+	dur := time.Since(start).Seconds()
+	res := &streamResult{
+		Hashes:     hashes,
+		UploadedID: entry.ID,
+		Rapid:      rapid,
+		SliceSize:  sliceSize,
+	}
+	if dur > 0 {
+		res.DownSpeed = int64(float64(downBytes.Load()) / dur)
+		res.UpSpeed = int64(float64(upBytes.Load()) / dur)
+	}
+	return res, nil
+}
+
+func clampUploadWorkers(n int) int {
+	if n < 1 {
+		return 3
+	}
+	if n > 32 {
+		return 32
+	}
+	return n
+}

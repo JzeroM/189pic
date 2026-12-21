@@ -1,17 +1,10 @@
 package syncer
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"os"
-	"runtime"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
-	"github.com/JzeroM/189pic/internal/quark"
 )
 
 // streamResult is the outcome of one streaming transfer.
@@ -26,10 +19,11 @@ type streamResult struct {
 	SliceSize int64
 }
 
-// streamWindow bounds how many slices are held in memory at once
-// (memory ≈ window × slice size). Default 8 keeps a 20 MiB-slice transfer
-// around 160 MiB of heap; the old 16 default was too much for small VPS.
-func streamWindow(preferred int) int {
+// streamWindow resolves the pipeline prefetch depth: how many slices may be
+// downloaded-but-not-yet-uploaded at once. This is upstream's errgroup limit
+// (one buffer per in-flight task). When unset it defaults to the upload worker
+// count — the exact upstream memory shape. Env > web setting > workers.
+func streamWindow(preferred, fallback int) int {
 	if v := os.Getenv("Q2T_STREAM_WINDOW"); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
@@ -39,7 +33,7 @@ func streamWindow(preferred int) int {
 	if preferred > 0 {
 		return clampWindow(preferred)
 	}
-	return 8
+	return clampWindow(fallback)
 }
 
 func clampWindow(n int) int {
@@ -50,6 +44,32 @@ func clampWindow(n int) int {
 		return 64
 	}
 	return n
+}
+
+// memBudget resolves the buffer-store memory budget in bytes. Slices beyond
+// this are spilled to a temp file instead of the heap (hybrid_cache strategy),
+// so a deep pipeline can never OOM the container. Env (MiB) > web setting (MiB)
+// > default 256 MiB.
+func memBudget(preferredMB int) int64 {
+	if v := os.Getenv("Q2T_MEM_BUDGET_MB"); v != "" {
+		var n int64
+		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
+			return n << 20
+		}
+	}
+	if preferredMB > 0 {
+		return int64(preferredMB) << 20
+	}
+	return 256 << 20
+}
+
+// spillDir is where overflow slice buffers go when the memory budget is
+// exceeded. Env Q2T_TEMP_DIR overrides; defaults to the OS temp dir.
+func spillDir() string {
+	if v := os.Getenv("Q2T_TEMP_DIR"); v != "" {
+		return v
+	}
+	return os.TempDir()
 }
 
 // fileParallel resolves how many files stream concurrently (env > web
@@ -75,82 +95,4 @@ func clampFileParallel(n int) int {
 		return 4
 	}
 	return n
-}
-
-// fetchSliceOnce downloads one slice with stall detection.
-func (e *Engine) fetchSliceOnce(ctx context.Context, q *quark.Client, info quark.DownloadInfo, start, end, length int64, downBytes *atomic.Int64) ([]byte, error) {
-	fCtx, guard := newStallGuard(ctx, stallTimeout(), nil)
-	defer guard.close()
-	rc, err := q.OpenRange(fCtx, info, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	counter := &countingReader{r: rc, guard: guard, counter: downBytes}
-	raw, err := io.ReadAll(counter)
-	if serr := guard.stalledErr(); serr != nil {
-		return nil, serr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) != length {
-		return nil, fmt.Errorf("分段长度不符: %d != %d", len(raw), length)
-	}
-	return raw, nil
-}
-
-// countingReader feeds the stall guard and a shared byte counter.
-type countingReader struct {
-	r       io.Reader
-	guard   *stallGuard
-	counter *atomic.Int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	if n > 0 {
-		if c.guard != nil {
-			c.guard.touch()
-		}
-		if c.counter != nil {
-			c.counter.Add(int64(n))
-		}
-	}
-	return n, err
-}
-
-// memLogEnabled reports whether periodic heap logging is on (Q2T_MEM_LOG=1).
-// Useful for diagnosing container OOM restarts.
-func memLogEnabled() bool {
-	v := os.Getenv("Q2T_MEM_LOG")
-	return v == "1" || v == "true" || v == "yes"
-}
-
-// startMemLog periodically logs heap usage while a transfer runs so memory
-// growth can be correlated with restarts. It is off unless Q2T_MEM_LOG is set.
-func (e *Engine) startMemLog(ctx context.Context, runID int64) func() {
-	if !memLogEnabled() || e.logs == nil {
-		return func() {}
-	}
-	done := make(chan struct{})
-	go func() {
-		t := time.NewTicker(30 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				var ms runtime.MemStats
-				runtime.ReadMemStats(&ms)
-				e.logs.Info(runID, "内存：堆 %.1f MiB · 系统 %.1f MiB · GC %d 次",
-					float64(ms.HeapAlloc)/(1024*1024), float64(ms.Sys)/(1024*1024), ms.NumGC)
-			}
-		}
-	}()
-	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }
 }

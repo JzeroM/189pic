@@ -17,9 +17,10 @@ var backoffDelays = []time.Duration{
 	60 * time.Second,
 }
 
-// streamFileWithRetry runs one file through the hybrid channel with an
-// escalating backoff. The download link is re-fetched on every attempt
-// because quark URLs carry an expiry.
+// streamFileWithRetry runs one file through the sequential pipeline with an
+// escalating backoff. The download link is re-fetched on every attempt (quark
+// URLs carry an expiry) and idle/wedged connections are dropped first, so a
+// retry always starts on a fresh connection instead of a possibly-dead one.
 func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	attempts := len(backoffDelays) + 1
 	var lastErr error
@@ -45,8 +46,12 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 			ar.setSpeed(0, 0)
 			ar.setStalled(false)
 		}
+		// Drop pooled connections before each attempt: a stalled/aborted
+		// request can leave a half-dead HTTP/2 stream that would make every
+		// subsequent request hang until the response-header timeout.
+		q.CloseIdleConnections()
 
-		res, err := e.streamTransferHybrid(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, onProgress)
+		res, err := e.streamTransferOrdered(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, onProgress)
 		if err == nil {
 			return res, nil
 		}
