@@ -37,25 +37,6 @@ func rangeServer(t *testing.T, payload []byte, failFirst *int64) *httptest.Serve
 	return srv
 }
 
-// TestFetchRangeRetryAfterFailure: a chunk whose range GET fails a couple of
-// times is retried and eventually fills the buffer instead of aborting.
-func TestFetchRangeRetryAfterFailure(t *testing.T) {
-	payload := []byte("0123456789abcdef")
-	failFirst := int64(2)
-	srv := rangeServer(t, payload, &failFirst)
-	q := quark.New(quark.Options{Cookie: "a=b"})
-	q.SetTestBase(srv.URL)
-	info := quark.DownloadInfo{URL: srv.URL + "/data"}
-
-	buf := make([]byte, len(payload))
-	if err := fetchRangeRetry(context.Background(), q, info, 0, buf, nil); err != nil {
-		t.Fatalf("fetchRangeRetry: %v", err)
-	}
-	if !bytes.Equal(buf, payload) {
-		t.Fatalf("buf = %q, want %q", buf, payload)
-	}
-}
-
 // TestFetchSliceIntoChunked: a slice is split into chunks written at the right
 // offsets of the block, and the result equals the source bytes.
 func TestFetchSliceIntoChunked(t *testing.T) {
@@ -79,11 +60,30 @@ func TestFetchSliceIntoChunked(t *testing.T) {
 	}
 }
 
+// TestFetchSliceIntoRetriesTransient: transient 503s are retried (via the
+// Downloader) until the slice fills correctly.
+func TestFetchSliceIntoRetriesTransient(t *testing.T) {
+	payload := []byte("0123456789abcdef")
+	failFirst := int64(2)
+	srv := rangeServer(t, payload, &failFirst)
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	info := quark.DownloadInfo{URL: srv.URL + "/data"}
+
+	blk := &memBlock{buf: make([]byte, len(payload))}
+	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 1, nil); err != nil {
+		t.Fatalf("fetchSliceInto should retry through transient errors: %v", err)
+	}
+	got, _ := blkReadAll(t, blk)
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("got %q, want %q", got, payload)
+	}
+}
+
 func blkReadAll(t *testing.T, b block) ([]byte, error) {
 	t.Helper()
-	r := b.Reader()
 	out := make([]byte, b.Size())
-	if _, err := r.Read(out); err != nil {
+	if _, err := b.Reader().Read(out); err != nil {
 		return nil, err
 	}
 	return out, nil

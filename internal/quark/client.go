@@ -9,13 +9,14 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/uhttp"
 )
 
 const (
@@ -26,19 +27,11 @@ const (
 		"Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
 )
 
-// newTransport builds an HTTP transport with sane timeouts so a wedged
-// connection errors out instead of hanging a sync run forever.
+// newTransport delegates to the shared uhttp transport: HTTP/1.1 (no HTTP/2,
+// the fix for "http2: timeout awaiting response headers"), SSRF-guarded dial,
+// and sane timeouts so a wedged connection errors out instead of hanging.
 func newTransport(responseHeaderTimeout time.Duration) *http.Transport {
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: responseHeaderTimeout,
-		ExpectContinueTimeout: 2 * time.Second,
-	}
+	return uhttp.NewTransport(responseHeaderTimeout)
 }
 
 // DriveRoot is the Quark root folder id.
@@ -469,28 +462,16 @@ func (c *Client) SupportsRange(ctx context.Context, info DownloadInfo) bool {
 	return resp.StatusCode == http.StatusPartialContent
 }
 
-// OpenRange opens the inclusive byte range [start, end] of the download.
+// OpenRange opens the inclusive byte range [start, end] of the download,
+// delegating to uhttp.DoRange (Range validation + 200-fallback + HTTP/1.1).
 func (c *Client) OpenRange(ctx context.Context, info DownloadInfo, start, end int64) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, vs := range info.Header {
-		for _, v := range vs {
-			req.Header.Add(k, v)
-		}
-	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		resp.Body.Close()
-		return nil, fmt.Errorf("分段下载失败: HTTP %d %.200s", resp.StatusCode, string(body))
-	}
-	return resp.Body, nil
+	return uhttp.DoRange(ctx, c.http, info.URL, info.Header, start, end-start+1)
+}
+
+// FetchRange returns a reader over [start, start+length), the FetchFunc shape
+// the Downloader needs. Same validated path as OpenRange.
+func (c *Client) FetchRange(ctx context.Context, info DownloadInfo, start, length int64) (io.ReadCloser, error) {
+	return uhttp.DoRange(ctx, c.http, info.URL, info.Header, start, length)
 }
 
 // SupportsRange reports whether the CDN honours HTTP range requests.
