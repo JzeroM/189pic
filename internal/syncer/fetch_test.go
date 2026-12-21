@@ -37,13 +37,9 @@ func rangeServer(t *testing.T, payload []byte, failFirst *int64) *httptest.Serve
 	return srv
 }
 
-// TestFetchSliceIntoChunked: a slice is split into chunks written at the right
-// offsets of the block, and the result equals the source bytes.
+// TestFetchSliceIntoChunked: a slice is split into `concurrency` chunks written
+// at the right offsets of the block, and the result equals the source bytes.
 func TestFetchSliceIntoChunked(t *testing.T) {
-	old := dlPartSize
-	dlPartSize = 8 // two 8-byte chunks for a 16-byte slice
-	defer func() { dlPartSize = old }()
-
 	payload := []byte("0123456789abcdef")
 	srv := rangeServer(t, payload, nil)
 	q := quark.New(quark.Options{Cookie: "a=b"})
@@ -87,4 +83,42 @@ func blkReadAll(t *testing.T, b block) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// TestFetchSliceIntoUsesConcurrencyChunks: the slice is split into exactly
+// `concurrency` chunks (one range GET each), so readN really opens N parallel
+// download connections instead of being capped by a fixed PartSize.
+func TestFetchSliceIntoUsesConcurrencyChunks(t *testing.T) {
+	var reqs int64
+	payload := make([]byte, 30*1024) // 30 KiB
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/data", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&reqs, 1)
+		var s, e int64
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &s, &e)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[s : e+1])
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	info := quark.DownloadInfo{URL: srv.URL + "/data"}
+
+	blk := &memBlock{buf: make([]byte, len(payload))}
+	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 3, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt64(&reqs); got != 3 {
+		t.Fatalf("expected 3 chunk requests (one per read-concurrency slot), got %d", got)
+	}
+	got, _ := blkReadAll(t, blk)
+	if !bytes.Equal(got, payload) {
+		t.Fatal("chunked assembly mismatch")
+	}
 }

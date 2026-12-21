@@ -83,7 +83,9 @@ func TestPipelineWindowBackpressure(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
+		// readN=1 → one chunk per slice, so dataStarts counts slices directly
+		// (window backpressure is about in-flight slices, not chunks).
+		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 1, nil)
 		done <- err
 	}()
 

@@ -15,10 +15,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// dlPartSize is the per-request download range, mirroring upstream
-// net.Downloader's PartSize (quark link uses 10 MiB).
-var dlPartSize int64 = 10 << 20 // 10 MiB
-
 // connLimiter caps total concurrent chunk fetches across the process (upstream
 // net.ConcurrencyLimit + MaxConnections). Rebuilt when the configured limit
 // changes.
@@ -73,9 +69,19 @@ func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInf
 	gctx, guard := newStallGuard(ctx, stallTimeout(), nil)
 	defer guard.close()
 
+	// Split the slice into `concurrency` chunks (not a fixed PartSize) so the
+	// read-concurrency setting is fully effective: a 20 MiB slice with readN=3
+	// becomes 3 parallel range GETs, matching upstream's effective parallelism
+	// and smoothing per-connection CDN throttling. (A fixed 10 MiB PartSize
+	// would yield only 2 chunks for a 20 MiB slice — half the intended
+	// parallelism and much burstier.)
+	partSize := (size + int64(concurrency) - 1) / int64(concurrency)
+	if partSize < 1 {
+		partSize = 1
+	}
 	d := udownload.New(udownload.Config{
 		Concurrency: concurrency,
-		PartSize:    dlPartSize,
+		PartSize:    partSize,
 		Limiter:     globalConnLimiter(),
 		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
 			rc, err := q.FetchRange(ctx, info, s, l)
