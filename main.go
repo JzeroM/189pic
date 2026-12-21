@@ -33,7 +33,6 @@ func main() {
 	defer st.Close()
 
 	cfg := st.Config()
-	changed := false
 	if cfg.AdminPasswordHash == "" {
 		initial := envOr("ADMIN_PASSWORD", "admin")
 		hash, err := bcrypt.GenerateFromPassword([]byte(initial), bcrypt.DefaultCost)
@@ -41,17 +40,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "初始化密码失败: %v\n", err)
 			os.Exit(1)
 		}
-		cfg.AdminPasswordHash = string(hash)
-		changed = true
-	}
-	if cfg.TempDir == "" {
-		cfg.TempDir = filepath.Join(dataDir, "tmp")
-		changed = true
-	}
-	if changed {
 		if err := st.UpdateConfig(func(c *store.Config) {
-			c.AdminPasswordHash = cfg.AdminPasswordHash
-			c.TempDir = cfg.TempDir
+			c.AdminPasswordHash = string(hash)
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "保存配置失败: %v\n", err)
 			os.Exit(1)

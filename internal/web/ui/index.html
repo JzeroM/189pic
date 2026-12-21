@@ -165,40 +165,19 @@
         </div>
 
         <div class="card">
-          <div class="card-head">存储与格式</div>
-          <label class="field">
-            <span>临时目录</span>
-            <input id="tempDir" type="text" placeholder="默认 data/tmp">
-          </label>
+          <div class="card-head">传输与性能</div>
           <div class="form-grid">
             <label class="field">
-              <span>下载并发（1-16）</span>
-              <input id="dlConcurrency" type="number" min="0" max="16" placeholder="默认 4">
-            </label>
-            <label class="field">
-              <span>下载分段（MiB）</span>
-              <input id="dlPartMB" type="number" min="0" max="256" placeholder="默认 10">
+              <span>读并发（下载流数，1-16）</span>
+              <input id="readConcurrency" type="number" min="0" max="16" placeholder="默认 3">
             </label>
             <label class="field">
               <span>内存窗口（在途分片数）</span>
-              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 16">
+              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 8">
             </label>
             <label class="field">
               <span>并行文件数（1-4）</span>
               <input id="fileParallel" type="number" min="0" max="4" placeholder="默认 2">
-            </label>
-            <label class="field">
-              <span>传输通道</span>
-              <select id="transferMode">
-                <option value="">混合（推荐：读3并发 + 写并行，同 OpenList/taosync）</option>
-                <option value="single">单流（读1条，最保守）</option>
-                <option value="parallel">全并发（每片并发读，最快）</option>
-                <option value="auto">自动降级（混合，失败切单流）</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>读并发（1-16）</span>
-              <input id="readConcurrency" type="number" min="0" max="16" placeholder="默认 3">
             </label>
             <label class="field">
               <span>失败冷却（分钟）</span>
@@ -208,15 +187,15 @@
           <div class="row">
             <button id="saveGeneralBtn" class="btn primary">保存</button>
           </div>
-          <p class="muted small">留空使用默认值。并发数越大下载越快（夸克按连接限速），但占用更多连接；环境变量 Q2T_DL_CONCURRENCY / Q2T_DL_PART_MB 可在容器层面强制覆盖。</p>
-          <p class="muted small">下载的文件会先落盘到临时目录，上传并生成 CAS 后自动删除。请确保空间足够容纳单个最大视频。</p>
+          <p class="muted small">留空使用默认值。混合通道：读并发条夸克下载流 + 上传线程并行写入（上传线程在任务里设置）。内存窗口限制在途分片数（内存 ≈ 窗口 × 分片大小，默认 8；20 MiB 片 ≈ 160 MiB），下载快于上传时反压等待，不会无限涨内存。</p>
+          <p class="muted small">纯流式不落盘：分片在内存中按序哈希并即时上传天翼，完成后只保留 .cas 元数据。环境变量 Q2T_READ_CONCURRENCY / Q2T_STREAM_WINDOW / Q2T_FILE_PARALLEL 可在容器层面强制覆盖。</p>
           <div class="kv">
             <span>CAS 格式</span>
             <code>base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})</code>
           </div>
           <div class="kv">
             <span>分片策略</span>
-            <code>≤999 片用 10 MiB；更大文件从 50 MiB 起，最多 1999 片</code>
+            <code>≤9.76 GiB 用 10 MiB；≤19.98 GiB 用 20 MiB；更大按 1999 片上限向上取整（被拒时自动探测阶梯）</code>
           </div>
         </div>
 

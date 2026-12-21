@@ -386,12 +386,9 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 	}
 
-	mode := ""
 	cooldown := time.Duration(0)
 	if e.st != nil {
-		cfg := e.st.Config()
-		mode = cfg.TransferMode
-		cooldown = time.Duration(cfg.FailCooldownMinutes) * time.Minute
+		cooldown = time.Duration(e.st.Config().FailCooldownMinutes) * time.Minute
 	}
 	if cooldown <= 0 {
 		cooldown = 10 * time.Minute
@@ -405,7 +402,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		return "skipped"
 	}
 
-	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, mode, onProgress)
+	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {

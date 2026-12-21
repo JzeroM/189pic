@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,40 +58,20 @@ func uploadFetchBatch() int {
 	return 2
 }
 
-// transferChannel resolves the read strategy:
-//
-//	"hybrid"   — readConcurrency ordered range streams + parallel uploader
-//	             (the structure OpenList/taosync effectively use). Default.
-//	"single"   — one stream, most conservative;
-//	"parallel" — every slice fetched concurrently (raw max throughput);
-//	"auto"     — hybrid that falls back to single after a failure.
-func transferChannel(preferred string) string {
-	if v := os.Getenv("Q2T_TRANSFER_MODE"); v != "" {
-		preferred = v
-	}
-	switch strings.ToLower(strings.TrimSpace(preferred)) {
-	case "parallel":
-		return "parallel"
-	case "single":
-		return "single"
-	case "auto":
-		return "auto"
-	case "hybrid":
-		return "hybrid"
-	default:
-		return "hybrid"
-	}
-}
-
 // singleSlice is one complete slice handed from the reader to the uploader.
+// release returns its memory-window token and must be called exactly once
+// after the slice's buffer is no longer needed (upload finished, or dropped
+// on the rapid/drain path).
 type singleSlice struct {
-	part int
-	data []byte
+	part    int
+	data    []byte
+	release func()
 }
 
 type fetchedSliceData struct {
-	idx  int
-	data []byte
+	idx     int
+	data    []byte
+	release func()
 }
 
 // streamTransferHybrid is the merged read/write pipeline:
@@ -102,7 +81,10 @@ type fetchedSliceData struct {
 //	write: each completed slice is queued immediately, upload workers fetch
 //	       signed URLs in small batches and PUT them in parallel.
 //
-// Nothing touches disk, and the reader never waits for the uploader.
+// Nothing touches disk. A token pool of `window` slots bounds how many
+// slices may be fetched but not yet uploaded; when the uploader is slower
+// the readers block until a slot is released, so memory stays bounded at
+// roughly window × slice size instead of growing with the whole file.
 func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads, readN int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	size := f.entry.Size
 	if size <= 0 || sliceSize <= 0 {
@@ -139,8 +121,19 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
 	}
 
+	preferredWindow := 0
+	if e.st != nil {
+		preferredWindow = e.st.Config().StreamWindow
+	}
+	window := streamWindow(preferredWindow)
+	upWorkers := clampUploadWorkers(threads)
+	e.logs.Info(ar.RunID, "开始传输：%s（分片 %s · %d 片，读并发 %d，上传线程 %d，内存窗口 %d ≈ %s）",
+		f.entry.Name, humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(int64(window)*sliceSize))
+
 	tCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	stopMemLog := e.startMemLog(tCtx, ar.RunID)
+	defer stopMemLog()
 
 	var (
 		downBytes atomic.Int64
@@ -199,27 +192,36 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 
 	hasher := cas.NewHasher(sliceSize)
 
+	// Memory window: tokens are acquired before a slice is fetched and
+	// returned only after it has been uploaded (or hashed, for 秒传). This
+	// caps in-flight slice buffers at `window` regardless of file size.
+	slots := make(chan struct{}, window)
+	releaseSlot := func() { <-slots }
+
 	// Upload side.
-	sliceCh := make(chan singleSlice, partCount)
+	sliceCh := make(chan singleSlice, window)
 	var upWg sync.WaitGroup
 	if !rapid {
 		upWg.Add(1)
 		go func() {
 			defer upWg.Done()
-			dispatchSlices(tCtx, session, sliceCh, threads, &upBytes, fail)
+			dispatchSlices(tCtx, session, sliceCh, upWorkers, window, &upBytes, fail)
 		}()
 	} else {
-		// Rapid: drain the queue without uploading.
+		// Rapid: drain the queue and return tokens without uploading.
 		upWg.Add(1)
 		go func() {
 			defer upWg.Done()
-			for range sliceCh {
+			for s := range sliceCh {
+				if s.release != nil {
+					s.release()
+				}
 			}
 		}()
 	}
 
 	// ---- read side: readN ordered range streams ----
-	results := make(chan fetchedSliceData, readN*2)
+	results := make(chan fetchedSliceData, readN)
 	idxCh := make(chan int)
 	var fetchWg sync.WaitGroup
 	workers := readN
@@ -231,7 +233,10 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 		go func() {
 			defer fetchWg.Done()
 			for idx := range idxCh {
+				// The window token was acquired in index order by the feeder
+				// before this index was handed out.
 				if tCtx.Err() != nil {
+					releaseSlot()
 					return
 				}
 				startOff := int64(idx) * sliceSize
@@ -241,12 +246,14 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 				}
 				data, err := e.fetchSliceOnce(tCtx, q, info, startOff, endOff, endOff-startOff+1, &downBytes)
 				if err != nil {
+					releaseSlot()
 					fail(fmt.Errorf("下载分片 %d 失败: %w", idx+1, err))
 					return
 				}
 				select {
-				case results <- fetchedSliceData{idx: idx, data: data}:
+				case results <- fetchedSliceData{idx: idx, data: data, release: releaseSlot}:
 				case <-tCtx.Done():
+					releaseSlot()
 					return
 				}
 			}
@@ -255,9 +262,18 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 	go func() {
 		defer close(idxCh)
 		for i := 0; i < partCount; i++ {
+			// Acquire tokens strictly in index order. A worker may finish
+			// out of order, but the next slice the assembler needs is
+			// guaranteed to own a token, so small windows cannot deadlock.
+			select {
+			case slots <- struct{}{}:
+			case <-tCtx.Done():
+				return
+			}
 			select {
 			case idxCh <- i:
 			case <-tCtx.Done():
+				releaseSlot()
 				return
 			}
 		}
@@ -273,27 +289,48 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 		defer close(assembled)
 		defer close(sliceCh)
 		pending := map[int][]byte{}
+		pendingRel := map[int]func(){}
+		releasePending := func() {
+			for _, rel := range pendingRel {
+				if rel != nil {
+					rel()
+				}
+			}
+			pendingRel = map[int]func(){}
+		}
 		next := 0
 		for res := range results {
 			pending[res.idx] = res.data
+			pendingRel[res.idx] = res.release
 			for {
 				data, ok := pending[next]
 				if !ok {
 					break
 				}
+				rel := pendingRel[next]
 				delete(pending, next)
+				delete(pendingRel, next)
 				if _, err := hasher.Write(data); err != nil {
+					if rel != nil {
+						rel()
+					}
+					releasePending()
 					fail(fmt.Errorf("哈希分片 %d: %w", next+1, err))
 					return
 				}
 				select {
-				case sliceCh <- singleSlice{part: next + 1, data: data}:
+				case sliceCh <- singleSlice{part: next + 1, data: data, release: rel}:
 				case <-tCtx.Done():
+					if rel != nil {
+						rel()
+					}
+					releasePending()
 					return
 				}
 				next++
 			}
 		}
+		releasePending()
 	}()
 
 	<-assembled
@@ -334,14 +371,26 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 }
 
 // dispatchSlices uploads slices with N workers, fetching signed URLs in small
-// batches (uploadFetchBatch) so uploads start as soon as slices arrive.
-func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-chan singleSlice, workers int, upBytes *atomic.Int64, fail func(error)) {
+// batches (uploadFetchBatch) so uploads start as soon as slices arrive. Each
+// slice owns a memory-window token; it is returned as soon as the slice's PUT
+// finishes (or the batch is abandoned on error/cancel).
+func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-chan singleSlice, workers, window int, upBytes *atomic.Int64, fail func(error)) {
 	type job struct {
-		url  cloud189.PartURL
-		data []byte
+		url     cloud189.PartURL
+		data    []byte
+		release func()
 	}
 	workers = clampUploadWorkers(workers)
 	batchSize := uploadFetchBatch()
+	if batchSize > window {
+		// Every slice in a fetch batch holds a window token until its PUT
+		// finishes; a batch larger than the window could wait forever for
+		// slices that cannot be fetched yet.
+		batchSize = window
+	}
+	if batchSize < 1 {
+		batchSize = 1
+	}
 	jobCh := make(chan job, workers*2)
 	var fetchWg sync.WaitGroup
 
@@ -351,12 +400,22 @@ func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-c
 		defer close(jobCh)
 		batch := make([]singleSlice, 0, batchSize)
 		infos := make([]string, 0, batchSize)
+		releaseAll := func() {
+			for _, s := range batch {
+				if s.release != nil {
+					s.release()
+				}
+			}
+			batch = batch[:0]
+			infos = infos[:0]
+		}
 		flush := func() bool {
 			if len(batch) == 0 {
 				return true
 			}
 			urls, err := session.FetchPartURLs(ctx, infos)
 			if err != nil {
+				releaseAll()
 				fail(fmt.Errorf("获取分片上传地址失败: %w", err))
 				return false
 			}
@@ -364,15 +423,29 @@ func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-c
 			for _, u := range urls {
 				byPart[u.PartNumber] = u
 			}
-			for _, s := range batch {
+			for i, s := range batch {
 				u, ok := byPart[s.part]
 				if !ok {
+					for _, rest := range batch[i:] {
+						if rest.release != nil {
+							rest.release()
+						}
+					}
+					batch = batch[:0]
+					infos = infos[:0]
 					fail(fmt.Errorf("分片 %d 缺少上传地址", s.part))
 					return false
 				}
 				select {
-				case jobCh <- job{url: u, data: s.data}:
+				case jobCh <- job{url: u, data: s.data, release: s.release}:
 				case <-ctx.Done():
+					for _, rest := range batch[i:] {
+						if rest.release != nil {
+							rest.release()
+						}
+					}
+					batch = batch[:0]
+					infos = infos[:0]
 					return false
 				}
 			}
@@ -411,7 +484,11 @@ func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-c
 					return
 				}
 				counter := &countingReader{r: bytes.NewReader(j.data), counter: upBytes}
-				if err := session.SendPart(ctx, j.url, counter, int64(len(j.data))); err != nil {
+				err := session.SendPart(ctx, j.url, counter, int64(len(j.data)))
+				if j.release != nil {
+					j.release()
+				}
+				if err != nil {
 					fail(fmt.Errorf("上传分片 %d 失败: %w", j.url.PartNumber, err))
 					return
 				}
@@ -420,6 +497,13 @@ func dispatchSlices(ctx context.Context, session *cloud189.UploadSession, in <-c
 	}
 	putWg.Wait()
 	fetchWg.Wait()
+	// On error/cancel some queued jobs may not have been picked up; return
+	// their tokens so the window accounting stays balanced.
+	for j := range jobCh {
+		if j.release != nil {
+			j.release()
+		}
+	}
 }
 
 func clampUploadWorkers(n int) int {

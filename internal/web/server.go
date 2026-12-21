@@ -594,12 +594,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"quarkCookie":         cfg.QuarkCookie,
 		"tianyiUsername":      cfg.TianyiUsername,
 		"tianyiPassword":      cfg.TianyiPassword,
-		"tempDir":             cfg.TempDir,
-		"downloadConcurrency": cfg.DownloadConcurrency,
-		"downloadPartMB":      cfg.DownloadPartMB,
 		"streamWindow":        cfg.StreamWindow,
 		"fileParallel":        cfg.FileParallel,
-		"transferMode":        cfg.TransferMode,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
@@ -621,12 +617,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		QuarkCookie         *string `json:"quarkCookie"`
 		TianyiUsername      *string `json:"tianyiUsername"`
 		TianyiPassword      *string `json:"tianyiPassword"`
-		TempDir             *string `json:"tempDir"`
-		DownloadConcurrency *int    `json:"downloadConcurrency"`
-		DownloadPartMB      *int    `json:"downloadPartMB"`
 		StreamWindow        *int    `json:"streamWindow"`
 		FileParallel        *int    `json:"fileParallel"`
-		TransferMode        *string `json:"transferMode"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 		ReadConcurrency     *int    `json:"readConcurrency"`
 	}
@@ -645,29 +637,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		if req.TianyiPassword != nil && *req.TianyiPassword != old.TianyiPassword {
 			c.TianyiPassword = *req.TianyiPassword
 			c.TianyiToken = nil
-		}
-		if req.TempDir != nil {
-			c.TempDir = strings.TrimSpace(*req.TempDir)
-		}
-		if req.DownloadConcurrency != nil {
-			n := *req.DownloadConcurrency
-			if n < 0 {
-				n = 0
-			}
-			if n > 16 {
-				n = 16
-			}
-			c.DownloadConcurrency = n
-		}
-		if req.DownloadPartMB != nil {
-			n := *req.DownloadPartMB
-			if n < 0 {
-				n = 0
-			}
-			if n > 256 {
-				n = 256
-			}
-			c.DownloadPartMB = n
 		}
 		if req.StreamWindow != nil {
 			n := *req.StreamWindow
@@ -688,13 +657,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 4
 			}
 			c.FileParallel = n
-		}
-		if req.TransferMode != nil {
-			m := strings.TrimSpace(*req.TransferMode)
-			switch m {
-			case "", "single", "parallel", "auto":
-				c.TransferMode = m
-			}
 		}
 		if req.FailCooldownMinutes != nil {
 			n := *req.FailCooldownMinutes

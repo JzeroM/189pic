@@ -9,25 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/quark"
 )
-
-func TestTransferChannelSelection(t *testing.T) {
-	t.Setenv("Q2T_TRANSFER_MODE", "")
-	if transferChannel("") != "hybrid" || transferChannel("bogus") != "hybrid" {
-		t.Fatal("default must be hybrid (read a few + parallel upload)")
-	}
-	if transferChannel("parallel") != "parallel" || transferChannel("auto") != "auto" {
-		t.Fatal("explicit modes broken")
-	}
-	t.Setenv("Q2T_TRANSFER_MODE", "parallel")
-	if transferChannel("single") != "parallel" {
-		t.Fatal("env must override setting")
-	}
-}
 
 func TestBackoffLadder(t *testing.T) {
 	want := []time.Duration{2 * time.Second, 6 * time.Second, 15 * time.Second, 60 * time.Second}
@@ -80,68 +65,6 @@ func TestCooldownLifecycle(t *testing.T) {
 	}
 }
 
-// TestSingleStreamMatchesParallelHashes pins the core promise of the merged
-// design: the OpenList-style single stream and the parallel channel must
-// produce identical digests (and identical CAS payloads).
-func TestSingleStreamMatchesParallelHashes(t *testing.T) {
-	payload := make([]byte, 2*1024*1024+4097) // 2 slices + tail at 1 MiB
-	for i := range payload {
-		payload[i] = byte(i*29 + 11)
-	}
-	const sliceSize = int64(1024 * 1024)
-
-	singleFx, singleSrv := newStreamFixture(t, payload, false)
-	singleFx.acceptSlice = sliceSize
-	singleQ := quark.New(quark.Options{Cookie: "a=b"})
-	singleQ.SetTestBase(singleSrv.URL)
-	singleC := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
-	singleC.SetTestBase(singleSrv.URL, singleSrv.URL, singleSrv.URL, singleSrv.URL)
-
-	parallelFx, parallelSrv := newStreamFixture(t, payload, false)
-	parallelFx.acceptSlice = sliceSize
-	parallelQ := quark.New(quark.Options{Cookie: "a=b"})
-	parallelQ.SetTestBase(parallelSrv.URL)
-	parallelC := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
-	parallelC.SetTestBase(parallelSrv.URL, parallelSrv.URL, parallelSrv.URL, parallelSrv.URL)
-
-	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "m.mkv", Size: int64(len(payload))}}
-
-	logs, _ := logx.New("")
-	e := &Engine{logs: logs}
-	ar := &ActiveRun{JobName: "t"}
-
-	single, err := e.streamTransferSingle(context.Background(), ar, singleQ, singleC, f, "-11", sliceSize, 3, nil)
-	if err != nil {
-		t.Fatalf("single stream: %v", err)
-	}
-	parallel, err := e.streamTransfer(context.Background(), ar, parallelQ, parallelC, f, "-11", sliceSize, 3, nil)
-	if err != nil {
-		t.Fatalf("parallel stream: %v", err)
-	}
-
-	if single.Hashes.MD5 != parallel.Hashes.MD5 {
-		t.Fatalf("md5 differs: %s vs %s", single.Hashes.MD5, parallel.Hashes.MD5)
-	}
-	if single.Hashes.SliceMD5 != parallel.Hashes.SliceMD5 {
-		t.Fatalf("slice md5 differs: %s vs %s", single.Hashes.SliceMD5, parallel.Hashes.SliceMD5)
-	}
-	if len(single.Hashes.SliceMD5s) != len(parallel.Hashes.SliceMD5s) {
-		t.Fatalf("slice_md5s count differs: %d vs %d", len(single.Hashes.SliceMD5s), len(parallel.Hashes.SliceMD5s))
-	}
-	// Both equal a plain sequential hash.
-	h := cas.NewHasher(sliceSize)
-	if _, err := h.Write(payload); err != nil {
-		t.Fatal(err)
-	}
-	want := h.Hashes()
-	if single.Hashes.MD5 != want.MD5 || single.Hashes.SliceMD5 != want.SliceMD5 {
-		t.Fatal("single stream hash != sequential hash")
-	}
-	if !strings.EqualFold(single.Hashes.SliceMD5s[0], want.SliceMD5s[0]) {
-		t.Fatal("first slice digest differs")
-	}
-}
-
 // TestStreamFileWithRetryReFetchesLink: a failing channel is retried and the
 // download link is requested again on every attempt.
 func TestStreamFileWithRetryReFetchesLink(t *testing.T) {
@@ -162,7 +85,7 @@ func TestStreamFileWithRetryReFetchesLink(t *testing.T) {
 	ar := &ActiveRun{JobName: "t"}
 	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "x.mkv", Size: 1024}}
 
-	_, err := e.streamFileWithRetry(context.Background(), ar, q, c, f, "-11", 1024, 2, "single", nil)
+	_, err := e.streamFileWithRetry(context.Background(), ar, q, c, f, "-11", 1024, 2, nil)
 	if err == nil {
 		t.Fatal("expected failure")
 	}

@@ -21,33 +21,6 @@ func stallTimeout() time.Duration {
 	return 60 * time.Second
 }
 
-// dlConcurrency resolves the parallel range connections used for downloads:
-// explicit environment variable wins, then the per-instance web setting,
-// then the built-in default. Quark's CDN throttles per connection, so one
-// stream is slow.
-func dlConcurrency(preferred int) int {
-	if v := os.Getenv("Q2T_DL_CONCURRENCY"); v != "" {
-		var n int
-		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
-			return clampConcurrency(n)
-		}
-	}
-	if preferred > 0 {
-		return clampConcurrency(preferred)
-	}
-	return 4
-}
-
-func clampConcurrency(n int) int {
-	if n < 1 {
-		return 1
-	}
-	if n > 16 {
-		return 16
-	}
-	return n
-}
-
 // stallGuard aborts a transfer when no bytes moved for stallTimeout().
 type stallGuard struct {
 	lastActivity atomic.Int64

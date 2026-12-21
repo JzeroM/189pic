@@ -23,18 +23,18 @@ func TestConfigRoundTrip(t *testing.T) {
 	if err := st.UpdateConfig(func(c *Config) {
 		c.AdminPasswordHash = "hash"
 		c.QuarkCookie = "__puus=abc"
-		c.TempDir = "/tmp/x"
-		c.DownloadConcurrency = 8
-		c.DownloadPartMB = 16
+		c.StreamWindow = 8
+		c.ReadConcurrency = 4
+		c.FileParallel = 3
 	}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := st.Config()
-	if cfg.QuarkCookie != "__puus=abc" || cfg.TempDir != "/tmp/x" {
+	if cfg.QuarkCookie != "__puus=abc" {
 		t.Fatalf("config not persisted: %+v", cfg)
 	}
-	if cfg.DownloadConcurrency != 8 || cfg.DownloadPartMB != 16 {
-		t.Fatalf("download config not persisted: %+v", cfg)
+	if cfg.StreamWindow != 8 || cfg.ReadConcurrency != 4 || cfg.FileParallel != 3 {
+		t.Fatalf("tuning config not persisted: %+v", cfg)
 	}
 }
 

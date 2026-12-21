@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,13 +34,8 @@ func newTestServer(t *testing.T) (*Server, *store.Store, *logx.Hub) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp := filepath.Join(dir, "tmp")
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.UpdateConfig(func(c *store.Config) {
 		c.AdminPasswordHash = string(hash)
-		c.TempDir = tmp
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,9 +278,8 @@ func TestSettingsExposeEveryKnob(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{
-		"quarkCookie", "tianyiUsername", "tianyiPassword", "tempDir",
-		"downloadConcurrency", "downloadPartMB", "streamWindow", "fileParallel",
-		"transferMode", "failCooldownMinutes", "readConcurrency",
+		"quarkCookie", "tianyiUsername", "tianyiPassword", "streamWindow",
+		"fileParallel", "failCooldownMinutes", "readConcurrency",
 	} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("GET /api/settings is missing %q", key)
@@ -306,31 +299,39 @@ func TestSpeedTestNeedsAccounts(t *testing.T) {
 	}
 }
 
-// TestSettingsDownloadConfig: the download tuning values round-trip through
+// TestSettingsTuningConfig: the transfer tuning values round-trip through
 // the web settings API and are clamped.
-func TestSettingsDownloadConfig(t *testing.T) {
+func TestSettingsTuningConfig(t *testing.T) {
 	srv, st, _ := newTestServer(t)
 	handler := srv.Handler()
 	ck := loginCookie(t, handler)
 
 	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
-		"downloadConcurrency": 999,
-		"downloadPartMB": 64,
-		"streamWindow": 20,
-		"fileParallel": 3
+		"readConcurrency": 99,
+		"streamWindow": 200,
+		"fileParallel": 9,
+		"failCooldownMinutes": 5000
 	}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
 	}
 	cfg := st.Config()
-	if cfg.DownloadConcurrency != 16 {
-		t.Fatalf("concurrency not clamped: %d", cfg.DownloadConcurrency)
+	if cfg.ReadConcurrency != 16 || cfg.StreamWindow != 64 || cfg.FileParallel != 4 || cfg.FailCooldownMinutes != 1440 {
+		t.Fatalf("tuning not clamped: %+v", cfg)
 	}
-	if cfg.DownloadPartMB != 64 {
-		t.Fatalf("part = %d", cfg.DownloadPartMB)
+
+	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{
+		"readConcurrency": 4,
+		"streamWindow": 6,
+		"fileParallel": 3,
+		"failCooldownMinutes": 15
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
 	}
-	if cfg.StreamWindow != 20 || cfg.FileParallel != 3 {
-		t.Fatalf("window/parallel = %d/%d", cfg.StreamWindow, cfg.FileParallel)
+	cfg = st.Config()
+	if cfg.ReadConcurrency != 4 || cfg.StreamWindow != 6 || cfg.FileParallel != 3 || cfg.FailCooldownMinutes != 15 {
+		t.Fatalf("tuning not persisted: %+v", cfg)
 	}
 
 	req := httptest.NewRequest("GET", "/api/settings", nil)
@@ -339,17 +340,23 @@ func TestSettingsDownloadConfig(t *testing.T) {
 	handler.ServeHTTP(out, req)
 	var got map[string]any
 	_ = json.Unmarshal(out.Body.Bytes(), &got)
-	if got["downloadConcurrency"] != float64(16) || got["downloadPartMB"] != float64(64) {
+	if got["readConcurrency"] != float64(4) || got["streamWindow"] != float64(6) ||
+		got["fileParallel"] != float64(3) || got["failCooldownMinutes"] != float64(15) {
 		t.Fatalf("settings readback = %v", got)
 	}
-	if got["streamWindow"] != float64(20) || got["fileParallel"] != float64(3) {
-		t.Fatalf("settings readback window/parallel = %v", got)
+	for _, legacy := range []string{"tempDir", "downloadConcurrency", "downloadPartMB", "transferMode"} {
+		if _, ok := got[legacy]; ok {
+			t.Fatalf("legacy setting %q still exposed", legacy)
+		}
 	}
 
 	// Zero restores the defaults without error.
-	doJSON(t, handler, "PUT", "/api/settings", `{"downloadConcurrency":0,"downloadPartMB":0}`, ck)
+	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{"readConcurrency":0,"streamWindow":0,"fileParallel":0,"failCooldownMinutes":0}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d", rec.Code)
+	}
 	cfg = st.Config()
-	if cfg.DownloadConcurrency != 0 || cfg.DownloadPartMB != 0 {
+	if cfg.ReadConcurrency != 0 || cfg.StreamWindow != 0 || cfg.FileParallel != 0 || cfg.FailCooldownMinutes != 0 {
 		t.Fatalf("reset failed: %+v", cfg)
 	}
 }

@@ -22,22 +22,12 @@ type Config struct {
 	TianyiUsername    string          `json:"tianyiUsername"`
 	TianyiPassword    string          `json:"tianyiPassword"`
 	TianyiToken       *cloud189.Token `json:"tianyiToken,omitempty"`
-	TempDir           string          `json:"tempDir"`
-	// DownloadConcurrency is the parallel range connections used for large
-	// downloads (1-16). 0 falls back to the environment / built-in default.
-	DownloadConcurrency int `json:"downloadConcurrency"`
-	// DownloadPartMB is the size of one downloaded range in MiB. 0 = default.
-	DownloadPartMB int `json:"downloadPartMB"`
-	// StreamWindow is the number of in-flight slices buffered in memory
-	// during streaming. 0 = default (16).
+	// StreamWindow is the maximum number of in-flight slices held in memory
+	// during streaming (memory ≈ window × slice size). 0 = default (8).
 	StreamWindow int `json:"streamWindow"`
 	// FileParallel is how many files of one job stream at the same time.
 	// 0 = default (2).
 	FileParallel int `json:"fileParallel"`
-	// TransferMode selects the read channel: "single" (one stream, the
-	// OpenList/taosync approach, default), "parallel" (N range streams) or
-	// "auto" (parallel that falls back to single after repeated failures).
-	TransferMode string `json:"transferMode"`
 	// FailCooldownMinutes is how long a failed file is skipped by later runs
 	// (monitor mode would otherwise retry it every 10 seconds).
 	FailCooldownMinutes int `json:"failCooldownMinutes"`

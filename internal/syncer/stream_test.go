@@ -11,9 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
-	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -30,12 +30,19 @@ type streamFixture struct {
 	rapid       bool
 	putParts    map[int]int // partNumber -> bytes received
 	commits     int
+
+	// Hooks for memory-window backpressure tests.
+	dataStarts atomic.Int64
+	putGate    <-chan struct{} // if set, PUT replies wait until closed
+	putStarted chan<- struct{} // notified after a PUT body is received
+	failPut    bool
 }
 
 func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture, *httptest.Server) {
 	fx := &streamFixture{payload: payload, rapid: rapid, putParts: map[int]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/data", func(w http.ResponseWriter, r *http.Request) {
+		fx.dataStarts.Add(1)
 		rng := r.Header.Get("Range")
 		start, end := int64(0), int64(len(payload))-1
 		if rng != "" {
@@ -94,6 +101,23 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 			fx.mu.Lock()
 			fx.putParts[len(fx.putParts)+1] = b.Len()
 			fx.mu.Unlock()
+			if fx.putStarted != nil {
+				select {
+				case fx.putStarted <- struct{}{}:
+				default:
+				}
+			}
+			if fx.putGate != nil {
+				select {
+				case <-fx.putGate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			if fx.failPut {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		case strings.HasSuffix(r.URL.Path, "/commitMultiUploadFile"):
 			fx.mu.Lock()
@@ -109,82 +133,18 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 	return fx, srv
 }
 
-// TestStreamTransferPipesSlices: the streamed pipeline must produce the same
-// digests as a sequential hash and deliver every byte to 189 — without ever
-// touching disk.
-func TestStreamTransferPipesSlices(t *testing.T) {
-	payload := make([]byte, 3*1024*1024+12345) // 3 slices at 1 MiB + tail
-	for i := range payload {
-		payload[i] = byte(i*17 + 3)
-	}
-	fx, srv := newStreamFixture(t, payload, false)
-
-	q := quark.New(quark.Options{Cookie: "a=b"})
-	q.SetTestBase(srv.URL)
-	c := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
-	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
-
-	logs, _ := logx.New("")
-	e := &Engine{logs: logs}
-	ar := &ActiveRun{JobName: "t"}
-	f := sourceFile{
-		entry: quark.Entry{FID: "FID", Name: "movie.mkv", Size: int64(len(payload))},
-	}
-	const sliceSize = int64(1024 * 1024)
-	fx.acceptSlice = sliceSize // the fake endpoint accepts only what we slice with
-	var gotDown, gotUp int64
-	res, err := e.streamTransfer(context.Background(), ar, q, c, f, "-11", sliceSize, 3,
-		func(down, up int64, ds, us float64) {
-			gotDown, gotUp = down, up
-		})
-	if err != nil {
-		t.Fatalf("streamTransfer: %v", err)
-	}
-	if res.UploadedID == "" {
-		t.Fatal("no uploaded id")
-	}
-	if res.Rapid {
-		t.Fatal("should not be rapid")
-	}
-
-	// Digests must equal a plain sequential hash of the payload.
-	h := cas.NewHasher(sliceSize)
-	if _, err := h.Write(payload); err != nil {
-		t.Fatal(err)
-	}
-	want := h.Hashes()
-	if res.Hashes.MD5 != want.MD5 || res.Hashes.SliceMD5 != want.SliceMD5 {
-		t.Fatalf("digest mismatch: %s/%s vs %s/%s", res.Hashes.MD5, res.Hashes.SliceMD5, want.MD5, want.SliceMD5)
-	}
-	if len(res.Hashes.SliceMD5s) != len(want.SliceMD5s) {
-		t.Fatalf("slice_md5s %d != %d", len(res.Hashes.SliceMD5s), len(want.SliceMD5s))
-	}
-
-	// Every byte must have been uploaded and counted.
-	fx.mu.Lock()
-	total := 0
-	for _, n := range fx.putParts {
-		total += n
-	}
-	commits := fx.commits
-	fx.mu.Unlock()
-	if total != len(payload) {
-		t.Fatalf("uploaded %d bytes, want %d", total, len(payload))
-	}
-	if commits != 1 {
-		t.Fatalf("commits = %d", commits)
-	}
-	if gotDown != int64(len(payload)) || gotUp != int64(len(payload)) {
-		t.Fatalf("progress ends at down=%d up=%d", gotDown, gotUp)
-	}
-
-}
-
-// TestStreamTransferRapidSkipsUpload: on 秒传 no part may be sent but the
-// commit must still happen (CAS generation depends on it).
+// TestStreamTransferRapidSkipsUpload: on 秒传 no part may be sent, tokens must
+// still be returned (window=1 with multiple slices would deadlock otherwise),
+// and the commit must still happen (CAS generation depends on it).
 func TestStreamTransferRapidSkipsUpload(t *testing.T) {
-	payload := []byte("hello rapid world")
+	t.Setenv("Q2T_STREAM_WINDOW", "1")
+	const sliceSize = int64(64 * 1024)
+	payload := make([]byte, 4*sliceSize)
+	for i := range payload {
+		payload[i] = byte(i*7 + 1)
+	}
 	fx, srv := newStreamFixture(t, payload, true)
+	fx.acceptSlice = sliceSize
 
 	q := quark.New(quark.Options{Cookie: "a=b"})
 	q.SetTestBase(srv.URL)
@@ -195,7 +155,7 @@ func TestStreamTransferRapidSkipsUpload(t *testing.T) {
 	e := &Engine{logs: logs}
 	ar := &ActiveRun{JobName: "t"}
 	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "r.mkv", Size: int64(len(payload))}}
-	res, err := e.streamTransfer(context.Background(), ar, q, c, f, "-11", cas.DefaultSliceSize, 2, nil)
+	res, err := e.streamTransferHybrid(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
 	if err != nil {
 		t.Fatalf("rapid stream: %v", err)
 	}

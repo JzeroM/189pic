@@ -626,12 +626,8 @@
       $('#quarkCookie').value = s.quarkCookie || '';
       $('#tianyiUsername').value = s.tianyiUsername || '';
       $('#tianyiPassword').value = s.tianyiPassword || '';
-      $('#tempDir').value = s.tempDir || '';
-      $('#dlConcurrency').value = s.downloadConcurrency || '';
-      $('#dlPartMB').value = s.downloadPartMB || '';
       $('#streamWindow').value = s.streamWindow || '';
       $('#fileParallel').value = s.fileParallel || '';
-      $('#transferMode').value = s.transferMode || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
@@ -817,12 +813,8 @@
       await api('/api/settings', {
         method: 'PUT',
         body: {
-          tempDir: $('#tempDir').value,
-          downloadConcurrency: Number($('#dlConcurrency').value) || 0,
-          downloadPartMB: Number($('#dlPartMB').value) || 0,
           streamWindow: Number($('#streamWindow').value) || 0,
           fileParallel: Number($('#fileParallel').value) || 0,
-          transferMode: $('#transferMode').value,
           failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
           readConcurrency: Number($('#readConcurrency').value) || 0,
         },

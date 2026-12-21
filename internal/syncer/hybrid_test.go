@@ -16,22 +16,6 @@ import (
 	"github.com/JzeroM/189pic/internal/quark"
 )
 
-func TestTransferChannelDefaultsToHybrid(t *testing.T) {
-	t.Setenv("Q2T_TRANSFER_MODE", "")
-	if got := transferChannel(""); got != "hybrid" {
-		t.Fatalf("default channel = %q, want hybrid", got)
-	}
-	for _, mode := range []string{"single", "parallel", "auto", "hybrid"} {
-		if got := transferChannel(mode); got != mode {
-			t.Fatalf("transferChannel(%q) = %q", mode, got)
-		}
-	}
-	t.Setenv("Q2T_TRANSFER_MODE", "parallel")
-	if got := transferChannel("hybrid"); got != "parallel" {
-		t.Fatal("env must override the setting")
-	}
-}
-
 func TestReadConcurrencyConfig(t *testing.T) {
 	t.Setenv("Q2T_READ_CONCURRENCY", "")
 	if got := readConcurrency(0); got != 3 {
@@ -229,5 +213,123 @@ func TestHybridUploadStartsEarly(t *testing.T) {
 	}
 	if res.Hashes.MD5 == "" {
 		t.Fatal("missing hash")
+	}
+}
+
+// TestHybridWindowBackpressure: the memory window must cap how many slices
+// are downloaded-but-not-yet-uploaded. With window=2 and blocked PUTs, only
+// two slice fetches may start; releasing the PUTs lets the rest flow through.
+func TestHybridWindowBackpressure(t *testing.T) {
+	t.Setenv("Q2T_STREAM_WINDOW", "2")
+	const sliceSize = int64(64 * 1024)
+	payload := make([]byte, 8*sliceSize) // 8 slices
+	for i := range payload {
+		payload[i] = byte(i*31 + 7)
+	}
+	fx, srv := newStreamFixture(t, payload, false)
+	fx.acceptSlice = sliceSize
+	gate := make(chan struct{})
+	started := make(chan struct{}, 16)
+	fx.putGate = gate
+	fx.putStarted = started
+
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	c := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
+	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
+
+	logs, _ := logx.New("")
+	e := &Engine{logs: logs}
+	ar := &ActiveRun{JobName: "t"}
+	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "b.mkv", Size: int64(len(payload))}}
+
+	type result struct {
+		res *streamResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := e.streamTransferHybrid(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
+		done <- result{res, err}
+	}()
+
+	// Wait until two PUTs are blocked holding both window tokens.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for PUT %d to start", i+1)
+		}
+	}
+	// A third fetch would exceed the window since neither PUT has finished.
+	time.Sleep(250 * time.Millisecond)
+	if got := fx.dataStarts.Load(); got > 2 {
+		t.Fatalf("window=2 but %d slice downloads started while uploads were blocked", got)
+	}
+	select {
+	case <-started:
+		t.Fatal("a third PUT started while both window slots were held")
+	default:
+	}
+
+	close(gate)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("transfer: %v", r.err)
+		}
+		if r.res == nil || r.res.UploadedID == "" {
+			t.Fatal("missing upload result")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("transfer did not finish after releasing PUTs")
+	}
+
+	fx.mu.Lock()
+	total, parts, commits := 0, len(fx.putParts), fx.commits
+	for _, n := range fx.putParts {
+		total += n
+	}
+	fx.mu.Unlock()
+	if parts != 8 || total != len(payload) || commits != 1 {
+		t.Fatalf("parts=%d bytes=%d commits=%d, want 8/%d/1", parts, total, commits, len(payload))
+	}
+	if got := fx.dataStarts.Load(); got != 8 {
+		t.Fatalf("slice downloads = %d, want 8", got)
+	}
+}
+
+// TestHybridWindowReleasedOnUploadError: a failed PUT must tear the transfer
+// down promptly (window=1 would otherwise leak its only token).
+func TestHybridWindowReleasedOnUploadError(t *testing.T) {
+	t.Setenv("Q2T_STREAM_WINDOW", "1")
+	const sliceSize = int64(32 * 1024)
+	payload := make([]byte, 4*sliceSize)
+	fx, srv := newStreamFixture(t, payload, false)
+	fx.acceptSlice = sliceSize
+	fx.failPut = true
+
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	c := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
+	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
+
+	logs, _ := logx.New("")
+	e := &Engine{logs: logs}
+	ar := &ActiveRun{JobName: "t"}
+	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "e.mkv", Size: int64(len(payload))}}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.streamTransferHybrid(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "上传分片") {
+			t.Fatalf("err = %v, want upload failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("transfer hung after PUT failure")
 	}
 }

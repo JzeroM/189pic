@@ -1,7 +1,6 @@
 package syncer
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -23,13 +22,7 @@ func newPauseEngine(t *testing.T) (*Engine, *store.Store, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(logs.Close)
-	if err := st.UpdateConfig(func(c *store.Config) { c.TempDir = filepath.Join(dir, "tmp") }); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return New(st, logs), st, filepath.Join(dir, "tmp")
+	return New(st, logs), st, dir
 }
 
 func runCount(t *testing.T, st *store.Store, jobID int64) int {

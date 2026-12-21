@@ -108,24 +108,6 @@ func TestStallTimeoutEnv(t *testing.T) {
 	}
 }
 
-func TestDlConfigPriority(t *testing.T) {
-	t.Setenv("Q2T_DL_CONCURRENCY", "")
-	if dlConcurrency(0) != 4 {
-		t.Fatalf("default = %d", dlConcurrency(0))
-	}
-	if dlConcurrency(8) != 8 {
-		t.Fatalf("preferred = %d", dlConcurrency(8))
-	}
-	t.Setenv("Q2T_DL_CONCURRENCY", "6")
-	if dlConcurrency(8) != 6 {
-		t.Fatalf("env override = %d", dlConcurrency(8))
-	}
-	t.Setenv("Q2T_DL_CONCURRENCY", "999")
-	if dlConcurrency(0) != 16 {
-		t.Fatalf("clamp = %d", dlConcurrency(0))
-	}
-}
-
 func TestStreamWindowEnv(t *testing.T) {
 	t.Setenv("Q2T_STREAM_WINDOW", "8")
 	if streamWindow(0) != 8 {
@@ -136,7 +118,7 @@ func TestStreamWindowEnv(t *testing.T) {
 		t.Fatalf("clamp = %d", streamWindow(0))
 	}
 	t.Setenv("Q2T_STREAM_WINDOW", "")
-	if streamWindow(0) != 16 {
+	if streamWindow(0) != 8 {
 		t.Fatalf("default = %d", streamWindow(0))
 	}
 	if streamWindow(3) != 3 {
