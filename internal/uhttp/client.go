@@ -17,6 +17,17 @@ import (
 // endpoint (upstream safeTransport SSRF guard).
 var ErrBlockedIP = errors.New("拒绝访问云元数据/链路本地地址")
 
+// StatusError is a non-success HTTP status from DoRange/DoFull, carrying the
+// code so callers can classify retryable vs permanent failures.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("HTTP %d %.200s", e.Code, e.Body)
+}
+
 // IsBlockedIP reports whether ip is a cloud-metadata / link-local address we
 // must never dial (169.254.0.0/16 covers 169.254.169.254).
 func IsBlockedIP(ip net.IP) bool {
@@ -152,6 +163,6 @@ func DoRange(ctx context.Context, client *http.Client, rawURL string, header htt
 	default:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("下载失败: HTTP %d %.200s", resp.StatusCode, string(body))
+		return nil, &StatusError{Code: resp.StatusCode, Body: string(body)}
 	}
 }
