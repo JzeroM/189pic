@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -113,6 +114,42 @@ func SetProxy(c *http.Client, proxyURL string) error {
 	return nil
 }
 
+// RangeReader is a range response body that also carries the server-declared
+// total size (from Content-Range / Content-Length), used for upstream-style
+// checkTotalBytes validation.
+type RangeReader interface {
+	io.ReadCloser
+	TotalBytes() int64
+}
+
+type rangeBody struct {
+	io.ReadCloser
+	total int64
+}
+
+func (b *rangeBody) TotalBytes() int64 { return b.total }
+
+// parseTotal extracts the declared total size from Content-Range ("bytes s-e/total")
+// or Content-Length, matching upstream checkTotalBytes. Returns -1 when unknown.
+func parseTotal(resp *http.Response) int64 {
+	cr := resp.Header.Get("Content-Range")
+	if cr != "" {
+		if i := strings.LastIndex(cr, "/"); i >= 0 {
+			if total, err := strconv.ParseInt(strings.TrimSpace(cr[i+1:]), 10, 64); err == nil {
+				return total
+			}
+		}
+	}
+	if resp.ContentLength > 0 {
+		// For a 206 chunk Content-Length is the chunk length, not the total —
+		// do not treat it as the total. Only 200 (full body) is reliable here.
+		if resp.StatusCode == http.StatusOK {
+			return resp.ContentLength
+		}
+	}
+	return -1
+}
+
 // DoRange issues a validated range GET for [start, start+length).
 //
 // It returns a reader positioned at `start` covering exactly `length` bytes.
@@ -151,15 +188,19 @@ func DoRange(ctx context.Context, client *http.Client, rawURL string, header htt
 			_ = resp.Body.Close()
 			return nil, fmt.Errorf("Range 响应起点不符（Content-Range != %d）", start)
 		}
-		return resp.Body, nil
+		return &rangeBody{ReadCloser: resp.Body, total: parseTotal(resp)}, nil
 	case http.StatusOK:
 		// Server ignored Range: skip to offset and cap the length.
+		var rc io.ReadCloser
 		if length < 0 {
-			rc, err := GetRangedHttpReader(resp.Body, start, 1<<62)
-			return rc, err
+			rc, err = GetRangedHttpReader(resp.Body, start, 1<<62)
+		} else {
+			rc, err = GetRangedHttpReader(resp.Body, start, length)
 		}
-		rc, err := GetRangedHttpReader(resp.Body, start, length)
-		return rc, err
+		if err != nil {
+			return nil, err
+		}
+		return &rangeBody{ReadCloser: rc, total: parseTotal(resp)}, nil
 	default:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		_ = resp.Body.Close()

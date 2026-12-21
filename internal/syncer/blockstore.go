@@ -19,6 +19,7 @@ import (
 type block interface {
 	Size() int64
 	WriteAt(p []byte, off int64) (int, error)
+	ReadAt(p []byte, off int64) (int, error)
 	// Reader returns a fresh reader positioned at 0, for hashing then upload.
 	Reader() io.ReadSeeker
 }
@@ -35,6 +36,13 @@ func (b *memBlock) WriteAt(p []byte, off int64) (int, error) {
 	return copy(b.buf[off:], p), nil
 }
 
+func (b *memBlock) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(b.buf)) {
+		return 0, io.EOF
+	}
+	return copy(p, b.buf[off:]), nil
+}
+
 func (b *memBlock) Reader() io.ReadSeeker { return bytes.NewReader(b.buf) }
 
 // fileBlock is a region of a shared spill file (the disk fallback).
@@ -47,6 +55,10 @@ func (b *fileBlock) Size() int64 { return b.n }
 
 func (b *fileBlock) WriteAt(p []byte, off int64) (int, error) {
 	return b.f.WriteAt(p, b.off+off)
+}
+
+func (b *fileBlock) ReadAt(p []byte, off int64) (int, error) {
+	return b.f.ReadAt(p, b.off+off)
 }
 
 func (b *fileBlock) Reader() io.ReadSeeker {
@@ -78,9 +90,13 @@ func newBlockStore(memBudget int64, tmpDir string) *blockStore {
 	return &blockStore{memBudget: memBudget, tmpDir: tmpDir}
 }
 
+// heapTierMax: buffers at or below this use the Go heap (upstream BufferStore
+// tier for small data); larger ones use mmap (GuardedMemory), and anything over
+// budget spills to disk (FileStore).
+const heapTierMax = 64 << 10
+
 // Get returns a buffer of exactly size bytes, reusing a freed block when one of
-// the same size is available, else allocating from memory (if under budget) or
-// from the spill file.
+// the same size is available, else allocating from the tiered store.
 func (s *blockStore) Get(size int64) (block, error) {
 	s.mu.Lock()
 	for i, b := range s.free {
@@ -92,9 +108,16 @@ func (s *blockStore) Get(size int64) (block, error) {
 	}
 	s.mu.Unlock()
 
-	// Memory first (hybrid_cache strategy 1/2): mmap while under budget AND the
-	// system really has free RAM (umem.GrowCheck). Otherwise fall to disk.
+	// Memory first: small buffers on the Go heap (BufferStore tier), larger
+	// buffers via mmap (GuardedMemory) — both only while under budget AND the
+	// system has free RAM. Otherwise fall to disk.
 	if s.memUsed+size <= s.memBudget {
+		if size <= heapTierMax {
+			s.mu.Lock()
+			s.memUsed += size
+			s.mu.Unlock()
+			return &memBlock{buf: make([]byte, size)}, nil // no mmap free func
+		}
 		if buf, freeFn, err := umem.Alloc(size); err == nil {
 			s.mu.Lock()
 			s.memUsed += size

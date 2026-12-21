@@ -2,31 +2,134 @@ package udownload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/uhttp"
 )
+
+// Sentinel retry classifications, mirroring upstream net/downloader's
+// errNeedRetry / errCancelConcurrency / errInfiniteRetry.
+var (
+	errNeedRetry         = errors.New("need retry")         // transient: retry with jitter
+	errCancelConcurrency = errors.New("cancel concurrency") // overload: shrink concurrency, retry
+	errInfiniteRetry     = errors.New("infinite retry")     // reader's chunk: retry immediately
+)
+
+// streamState carries the adaptive concurrency and the id of the chunk the
+// reader is currently waiting on (upstream d.concurrency / d.readingID).
+type streamState struct {
+	mu          sync.Mutex
+	concurrency int64
+	active      int64
+	readingID   int64
+}
+
+func newStreamState(conc int) *streamState {
+	return &streamState{concurrency: int64(conc), readingID: -1}
+}
+
+// gate reserves one active fetch slot, backing off while active >= concurrency.
+func (s *streamState) gate(ctx context.Context) bool {
+	for {
+		s.mu.Lock()
+		if s.active < s.concurrency {
+			s.active++
+			s.mu.Unlock()
+			return true
+		}
+		s.mu.Unlock()
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (s *streamState) ungate() {
+	s.mu.Lock()
+	s.active--
+	s.mu.Unlock()
+}
+
+// shrink reduces allowed concurrency on overload (upstream d.concurrency = -n).
+func (s *streamState) shrink() {
+	s.mu.Lock()
+	if s.concurrency > 1 {
+		s.concurrency--
+	}
+	s.mu.Unlock()
+}
+
+func (s *streamState) setReadingID(id int64) {
+	s.mu.Lock()
+	s.readingID = id
+	s.mu.Unlock()
+}
+
+func (s *streamState) isReading(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readingID == id
+}
 
 // Download returns a sequential reader over [start, start+length): the range is
 // fetched in parallel PartSize chunks (out-of-order completion is fine) but
 // emitted strictly in order — upstream net.Downloader → multiReadCloser
-// semantics. Memory stays bounded (~Concurrency × PartSize) because the
-// bounded results channel back-pressures the fetchers, so chunks are never
-// buffered wholesale.
+// semantics. Chunk buffers come from Config.Buffers (memory-first + disk spill),
+// so memory stays bounded and this never OOMs; buffers are reused via Put.
 func (d *Downloader) Download(ctx context.Context, start, length int64) (io.ReadCloser, error) {
 	if length <= 0 {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
+	// Global connection limit held for the whole stream (upstream download()
+	// Acquire at entry, Release when the body is closed).
+	if err := d.cfg.Limiter.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { d.cfg.Limiter.Release() }) }
+
+	// maxPart + single-chunk fast path (upstream download() maxPart==1).
+	maxPart := 1
+	if length > d.cfg.PartSize {
+		maxPart = int((length + d.cfg.PartSize - 1) / d.cfg.PartSize)
+	}
+	conc := d.cfg.Concurrency
+	if conc > maxPart {
+		conc = maxPart
+	}
+	if maxPart == 1 {
+		rc, err := d.fetchOnce(ctx, start, length, 0, length)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		return &releaseReader{ReadCloser: rc, release: release}, nil
+	}
+
 	wctx, wcancel := context.WithCancel(ctx)
 	pr, pw := io.Pipe()
+	st := newStreamState(conc)
+
+	var errOnce sync.Once
+	fail := func(err error) {
+		errOnce.Do(func() {
+			_ = pw.CloseWithError(err)
+			wcancel()
+		})
+	}
 
 	type chunkJob struct {
 		idx    int
 		off, n int64
 	}
-	var jobs []chunkJob
+	jobs := make([]chunkJob, 0, maxPart)
 	idx := 0
 	for off := int64(0); off < length; off += d.cfg.PartSize {
 		n := d.cfg.PartSize
@@ -37,47 +140,46 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		idx++
 	}
 
-	var errOnce sync.Once
-	fail := func(err error) {
-		errOnce.Do(func() {
-			_ = pw.CloseWithError(err)
-			wcancel()
-		})
-	}
-
 	type res struct {
-		idx  int
-		data []byte
+		idx int
+		buf Buffer
+		n   int64
 	}
-	results := make(chan res, d.cfg.Concurrency)
+	results := make(chan res, conc)
 
-	// Fetchers: pull chunk jobs, fetch each into a buffer with retry, push to
-	// the bounded results channel (back-pressure keeps memory in check).
-	jobCh := make(chan chunkJob)
-	var fetchWg sync.WaitGroup
-	workers := d.cfg.Concurrency
-	if workers > len(jobs) {
-		workers = len(jobs)
-	}
-	for i := 0; i < workers; i++ {
-		fetchWg.Add(1)
+	jobCh := make(chan chunkJob, conc)
+	var wg sync.WaitGroup
+	for i := 0; i < conc; i++ {
+		wg.Add(1)
 		go func() {
-			defer fetchWg.Done()
+			defer wg.Done()
 			for job := range jobCh {
 				if wctx.Err() != nil {
 					return
 				}
-				data := make([]byte, job.n)
-				if err := d.fetchChunkBytes(wctx, start+job.off, data); err != nil {
-					fail(fmt.Errorf("下载分块 %d 失败: %w", job.idx, err))
+				if !st.gate(wctx) {
+					return
+				}
+				buf, err := d.cfg.Buffers.Get(job.n)
+				if err != nil {
+					st.ungate()
+					fail(fmt.Errorf("分配分块缓冲失败: %w", err))
+					return
+				}
+				ferr := d.fetchChunkBuffer(wctx, start+job.off, buf, job.idx, job.n, length, st)
+				st.ungate()
+				if ferr != nil {
+					d.cfg.Buffers.Put(buf)
+					fail(fmt.Errorf("下载分块 %d 失败: %w", job.idx, ferr))
 					return
 				}
 				if d.cfg.OnBytes != nil {
 					d.cfg.OnBytes(job.n)
 				}
 				select {
-				case results <- res{job.idx, data}:
+				case results <- res{job.idx, buf, job.n}:
 				case <-wctx.Done():
+					d.cfg.Buffers.Put(buf)
 					return
 				}
 			}
@@ -93,34 +195,32 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 			}
 		}
 	}()
-	// Close results once every fetcher is done.
 	go func() {
-		fetchWg.Wait()
+		wg.Wait()
 		close(results)
 	}()
 
-	// Assembler: reorder out-of-order chunks and write them to the pipe in
-	// order (the sequential reader downstream never sees the shuffle).
+	// Assembler: reorder out-of-order chunks, write in order, reuse buffers.
 	go func() {
-		pending := map[int][]byte{}
+		pending := map[int]res{}
 		next := 0
 		for r := range results {
-			pending[r.idx] = r.data
+			pending[r.idx] = r
 			for {
-				data, ok := pending[next]
+				rr, ok := pending[next]
 				if !ok {
 					break
 				}
 				delete(pending, next)
-				if _, err := pw.Write(data); err != nil {
-					// Downstream reader closed / failed.
+				st.setReadingID(int64(next)) // readingID priority for retries
+				if _, err := io.Copy(pw, io.NewSectionReader(rr.buf, 0, rr.n)); err != nil {
 					wcancel()
 					return
 				}
+				d.cfg.Buffers.Put(rr.buf) // block reuse (upstream finishBuf)
 				next++
 			}
 		}
-		// results closed: all fetchers finished.
 		if wctx.Err() != nil {
 			_ = pw.CloseWithError(wctx.Err())
 			return
@@ -128,64 +228,155 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		_ = pw.Close()
 	}()
 
-	// Return a reader that releases the derived context on Close; read errors
-	// surface the first fetch failure through the pipe.
-	return &streamReader{ReadCloser: pr, cancel: wcancel}, nil
+	return &streamReader{ReadCloser: pr, cancel: wcancel, release: release}, nil
 }
 
-// streamReader wraps the pipe reader so Close also cancels the fetchers.
-type streamReader struct {
-	io.ReadCloser
-	cancel context.CancelFunc
+// fetchOnce fetches a single chunk (fast path) with retry and total-size check.
+func (d *Downloader) fetchOnce(ctx context.Context, start, length int64, idx int, total int64) (io.ReadCloser, error) {
+	buf, err := d.cfg.Buffers.Get(length)
+	if err != nil {
+		return nil, err
+	}
+	st := newStreamState(1)
+	if err := d.fetchChunkBuffer(ctx, start, buf, idx, length, total, st); err != nil {
+		d.cfg.Buffers.Put(buf)
+		return nil, err
+	}
+	if d.cfg.OnBytes != nil {
+		d.cfg.OnBytes(length)
+	}
+	return &bufferReadCloser{buf: buf, reader: buf.Reader(), store: d.cfg.Buffers}, nil
 }
 
-func (s *streamReader) Close() error {
-	s.cancel()
-	return s.ReadCloser.Close()
-}
-
-// fetchChunkBytes downloads [absStart, absStart+len(buf)) into buf with the
-// upstream retry classification + jitter + overload back-off.
-func (d *Downloader) fetchChunkBytes(ctx context.Context, absStart int64, buf []byte) error {
+// fetchChunkBuffer downloads [absStart, absStart+n) into buf with the upstream
+// three-state retry classification, 429 overload back-off, total-size check,
+// and readingID priority (the reader's chunk retries immediately).
+func (d *Downloader) fetchChunkBuffer(ctx context.Context, absStart int64, buf Buffer, idx int, n, total int64, st *streamState) error {
 	var lastErr error
 	for attempt := 0; attempt <= maxChunkRetries; attempt++ {
 		if attempt > 0 {
-			delay := d.jitter(attempt)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(delay):
+			// errInfiniteRetry: the chunk the reader waits on retries without jitter.
+			if !st.isReading(int64(idx)) {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(d.jitter(attempt)):
+				}
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := d.cfg.Limiter.Acquire(ctx); err != nil {
+		// errCancelConcurrency: 429 over the global budget → shrink + retry.
+		if err := d.cfg.Limiter.TryAcquire(); err != nil {
+			if errors.Is(err, ErrTooManyRequests) {
+				st.shrink()
+				d.noteOverload()
+				lastErr = err
+				continue
+			}
 			return err
 		}
-		rc, err := d.cfg.Fetch(ctx, absStart, int64(len(buf)))
+		rc, err := d.cfg.Fetch(ctx, absStart, n)
 		if err != nil {
 			d.cfg.Limiter.Release()
 			if isPermanent(err) {
 				return err
 			}
+			class := d.classify(err)
+			if class == errCancelConcurrency {
+				st.shrink()
+			}
 			d.noteOverload()
 			lastErr = err
 			continue
 		}
+		// checkTotalBytes: verify the server-declared total matches (first chunk).
+		if idx == 0 {
+			if rr, ok := rc.(uhttp.RangeReader); ok {
+				if declared := rr.TotalBytes(); declared > 0 && declared != total {
+					_ = rc.Close()
+					d.cfg.Limiter.Release()
+					return fmt.Errorf("总字节数不符: 声明 %d != 期望 %d", declared, total)
+				}
+			}
+		}
+		ow := io.NewOffsetWriter(buf, 0)
 		cr := &countingReader{r: rc, touch: d.cfg.Touch}
-		_, rerr := io.ReadFull(cr, buf)
+		got, rerr := io.CopyBuffer(ow, cr, make([]byte, 32*1024))
 		_ = rc.Close()
 		d.cfg.Limiter.Release()
-		if rerr == nil {
+		if rerr == nil && got == n {
 			d.noteSuccess()
 			return nil
 		}
-		if isPermanent(rerr) {
+		if rerr != nil && isPermanent(rerr) {
 			return rerr
 		}
+		if class := d.classify(rerr); class == errCancelConcurrency {
+			st.shrink()
+		}
 		d.noteOverload()
-		lastErr = rerr
+		if rerr != nil {
+			lastErr = rerr
+		} else {
+			lastErr = fmt.Errorf("分块短读: %d != %d", got, n)
+		}
 	}
 	return fmt.Errorf("重试 %d 次后仍失败: %w", maxChunkRetries, lastErr)
+}
+
+// classify maps a transient error to the upstream retry state.
+func (d *Downloader) classify(err error) error {
+	if err == nil {
+		return errNeedRetry
+	}
+	var se *uhttp.StatusError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case 429, 503, 502, 504, 500:
+			return errCancelConcurrency // overload → reduce concurrency
+		}
+	}
+	return errNeedRetry
+}
+
+// releaseReader releases the global stream slot on Close.
+type releaseReader struct {
+	io.ReadCloser
+	release func()
+}
+
+func (r *releaseReader) Close() error {
+	r.release()
+	return r.ReadCloser.Close()
+}
+
+// bufferReadCloser returns a buffer to its store on Close (single-chunk path).
+type bufferReadCloser struct {
+	buf    Buffer
+	reader io.ReadSeeker
+	store  BufferStore
+}
+
+func (b *bufferReadCloser) Read(p []byte) (int, error) { return b.reader.Read(p) }
+func (b *bufferReadCloser) Close() error {
+	b.store.Put(b.buf)
+	return nil
+}
+
+// streamReader wraps the pipe reader so Close cancels fetchers and releases the
+// global stream slot; read errors surface the first failure via the pipe.
+type streamReader struct {
+	io.ReadCloser
+	cancel  context.CancelFunc
+	release func()
+}
+
+func (s *streamReader) Close() error {
+	s.cancel()
+	if s.release != nil {
+		s.release()
+	}
+	return s.ReadCloser.Close()
 }

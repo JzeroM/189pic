@@ -1,6 +1,7 @@
 package udownload
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -21,10 +22,12 @@ type Block interface {
 // memBlock is a heap Block.
 type memBlock struct{ buf []byte }
 
-// NewMemBlock allocates a heap Block of n bytes.
-func NewMemBlock(n int64) Block { return &memBlock{buf: make([]byte, n)} }
+// NewMemBlock allocates a heap Buffer of n bytes.
+func NewMemBlock(n int64) Buffer { return &memBlock{buf: make([]byte, n)} }
 
 func (b *memBlock) Size() int64 { return int64(len(b.buf)) }
+
+func (b *memBlock) Reader() io.ReadSeeker { return bytes.NewReader(b.buf) }
 
 func (b *memBlock) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off >= int64(len(b.buf)) {

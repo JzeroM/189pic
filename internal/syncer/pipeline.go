@@ -235,6 +235,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		Concurrency: readN,
 		PartSize:    downPartSize,
 		Limiter:     globalConnLimiter(),
+		Buffers:     bufferStoreAdapter{store}, // chunk buffers obey the memory budget + disk spill
 		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
 			rc, err := q.FetchRange(ctx, info, s, l)
 			if err != nil {

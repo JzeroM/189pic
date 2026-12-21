@@ -105,7 +105,7 @@ func TestSpillWhenLowRealMemory(t *testing.T) {
 	dir := t.TempDir()
 	s := newBlockStore(1<<30, dir) // huge budget, but RAM is "low"
 	defer s.Close()
-	b, err := s.Get(64)
+	b, err := s.Get(128 << 10) // > heapTierMax, so it must consult memory tier → spill
 	if err != nil {
 		t.Fatal(err)
 	}

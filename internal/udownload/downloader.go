@@ -21,6 +21,7 @@ type Config struct {
 	Concurrency int                 // parallel chunk fetches (link.Concurrency)
 	PartSize    int64               // chunk size (link.PartSize)
 	Limiter     *ConcurrencyLimiter // global cap on concurrent fetches (optional)
+	Buffers     BufferStore         // chunk buffer pool (memory-first + disk spill); nil → heap
 	Fetch       FetchFunc
 	Touch       func()      // optional stall-guard heartbeat called during reads
 	OnBytes     func(int64) // optional, called after each chunk lands
@@ -46,10 +47,14 @@ func New(cfg Config) *Downloader {
 	if cfg.PartSize <= 0 {
 		cfg.PartSize = 10 << 20
 	}
+	if cfg.Buffers == nil {
+		cfg.Buffers = defaultBufferStore()
+	}
 	return &Downloader{cfg: cfg}
 }
 
-const maxChunkRetries = 4
+// maxChunkRetries follows upstream net.DefaultPartBodyMaxRetries.
+const maxChunkRetries = 3
 
 // FetchRange fills dst with the bytes [start, start+length). dst offset 0
 // corresponds to `start`. Chunks are fetched concurrently and each retried
