@@ -5,11 +5,11 @@ services:
     container_name: 189pic
     restart: unless-stopped
     ports:
-      - "8023:8023"
+      - "9696:9696"
     volumes:
       - ./data:/data
     environment:
       - TZ=Asia/Shanghai
-      - PORT=8023
+      - PORT=9696
       # 首次启动的管理密码，登录后请立即在设置中修改
       - ADMIN_PASSWORD=admin

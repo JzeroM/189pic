@@ -160,7 +160,7 @@ services:
     container_name: 189pic
     restart: unless-stopped
     ports:
-      - "8023:8023"
+      - "9696:9696"
     volumes:
       - ./data:/data
     environment:
@@ -176,7 +176,7 @@ docker compose up -d
 
 ```bash
 docker run -d --restart unless-stopped \
-  -p 8023:8023 \
+  -p 9696:9696 \
   -v "$PWD/data:/data" \
   -e TZ=Asia/Shanghai \
   -e ADMIN_PASSWORD=admin \
@@ -184,7 +184,7 @@ docker run -d --restart unless-stopped \
   miuior/189pic:latest
 ```
 
-打开 `http://服务器IP:8023`，默认账号无用户名，密码为 `ADMIN_PASSWORD`（默认 `admin`，首次登录后请立即修改）。
+打开 `http://服务器IP:9696`，默认账号无用户名，密码为 `ADMIN_PASSWORD`（默认 `admin`，首次登录后请立即修改）。
 
 ### 直接运行
 
@@ -193,7 +193,7 @@ docker run -d --restart unless-stopped \
 git clone https://github.com/JzeroM/189pic.git
 cd 189pic
 CGO_ENABLED=0 go build -o q2tcas .
-DATA_DIR=./data PORT=8023 ./q2tcas
+DATA_DIR=./data PORT=9696 ./q2tcas
 ```
 
 ### 环境变量
@@ -201,7 +201,7 @@ DATA_DIR=./data PORT=8023 ./q2tcas
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `DATA_DIR` | `./data` | 数据库与日志目录 |
-| `PORT` | `8023` | Web 端口 |
+| `PORT` | `9696` | Web 端口 |
 | `ADMIN_PASSWORD` | `admin` | 仅首次初始化时写入数据库 |
 | `TZ` | 系统时区 | 定时任务使用的时区 |
 | `Q2T_SLICE_SIZE` | 空 | 强制覆盖上传分片大小（字节），排障用 |

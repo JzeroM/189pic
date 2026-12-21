@@ -20,12 +20,12 @@ LABEL org.opencontainers.image.title="Quark2Tianyi CAS" \
       org.opencontainers.image.version="${VERSION}"
 RUN apk add --no-cache ca-certificates tzdata
 ENV DATA_DIR=/data \
-    PORT=8023 \
+    PORT=9696 \
     TZ=Asia/Shanghai
 COPY --from=build /out/q2tcas /usr/local/bin/q2tcas
 RUN mkdir -p /data
 VOLUME ["/data"]
-EXPOSE 8023
+EXPOSE 9696
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:${PORT}/healthz || exit 1
 ENTRYPOINT ["/usr/local/bin/q2tcas"]

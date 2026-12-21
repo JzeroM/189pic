@@ -23,7 +23,7 @@ var version = "0.1.0-dev"
 
 func main() {
 	dataDir := envOr("DATA_DIR", "./data")
-	port := envOr("PORT", "8023")
+	port := envOr("PORT", "9696")
 
 	st, err := store.Open(filepath.Join(dataDir, "data.db"))
 	if err != nil {
