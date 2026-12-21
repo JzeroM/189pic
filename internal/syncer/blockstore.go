@@ -2,9 +2,12 @@ package syncer
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"sync"
+
+	"github.com/JzeroM/189pic/internal/umem"
 )
 
 // block is one slice's storage. It is memory-backed while the memory budget
@@ -20,8 +23,11 @@ type block interface {
 	Reader() io.ReadSeeker
 }
 
-// memBlock is a heap-backed slice buffer.
-type memBlock struct{ buf []byte }
+// memBlock is a mmap/heap-backed slice buffer (guarded on unix via umem).
+type memBlock struct {
+	buf  []byte
+	free func()
+}
 
 func (b *memBlock) Size() int64 { return int64(len(b.buf)) }
 
@@ -55,6 +61,7 @@ func (b *fileBlock) Reader() io.ReadSeeker {
 type blockStore struct {
 	mu        sync.Mutex
 	free      []block
+	frees     []func() // mmap free funcs, called on Close
 	memBudget int64
 	memUsed   int64
 	spill     *os.File
@@ -85,12 +92,19 @@ func (s *blockStore) Get(size int64) (block, error) {
 	}
 	s.mu.Unlock()
 
-	// Memory first (hybrid_cache strategy 1/2): allocate while under budget.
+	// Memory first (hybrid_cache strategy 1/2): mmap while under budget AND the
+	// system really has free RAM (umem.GrowCheck). Otherwise fall to disk.
 	if s.memUsed+size <= s.memBudget {
-		s.mu.Lock()
-		s.memUsed += size
-		s.mu.Unlock()
-		return &memBlock{buf: make([]byte, size)}, nil
+		if buf, freeFn, err := umem.Alloc(size); err == nil {
+			s.mu.Lock()
+			s.memUsed += size
+			s.frees = append(s.frees, freeFn)
+			s.mu.Unlock()
+			return &memBlock{buf: buf, free: freeFn}, nil
+		} else if !errors.Is(err, umem.ErrNotEnoughMemory) {
+			return nil, err
+		}
+		// ErrNotEnoughMemory → spill below (adaptive memory).
 	}
 
 	// Overflow → disk (hybrid_cache strategy 3: initFileCache fallback).
@@ -126,11 +140,18 @@ func (s *blockStore) Spilled() bool {
 	return s.spill != nil
 }
 
-// Close removes the spill file (if any). Buffers become invalid afterwards.
+// Close removes the spill file (if any) and releases mmap regions. Buffers
+// become invalid afterwards.
 func (s *blockStore) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.free = nil
+	for _, f := range s.frees {
+		if f != nil {
+			f()
+		}
+	}
+	s.frees = nil
 	if s.spill != nil {
 		name := s.spill.Name()
 		_ = s.spill.Close()

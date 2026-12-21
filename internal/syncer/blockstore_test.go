@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"io"
 	"testing"
+
+	"github.com/JzeroM/189pic/internal/umem"
 )
 
 // TestBlockStoreMemoryThenDisk: with a budget of two buffers, the third must
 // spill to a temp file (upstream hybrid_cache disk fallback) and every buffer
 // must round-trip its bytes; Close removes the spill file.
 func TestBlockStoreMemoryThenDisk(t *testing.T) {
+	umem.SetMinFree(1) // isolate from real free-memory
 	const sz = 1024
 	dir := t.TempDir()
 	s := newBlockStore(2*sz, dir) // budget: 2 buffers in RAM
@@ -49,6 +52,7 @@ func TestBlockStoreMemoryThenDisk(t *testing.T) {
 // TestBlockStoreReusesSameSize: freed buffers are reused (FreeSectionReader
 // semantics), so repeated same-size Gets do not keep allocating.
 func TestBlockStoreReusesSameSize(t *testing.T) {
+	umem.SetMinFree(1)
 	dir := t.TempDir()
 	s := newBlockStore(1<<20, dir)
 	defer s.Close()
@@ -88,4 +92,30 @@ func TestBlockStoreCloseRemovesSpill(t *testing.T) {
 	if s.Spilled() {
 		t.Fatal("spill should be cleared on Close")
 	}
+}
+
+// TestSpillWhenLowRealMemory: even with a huge budget, a low real free-memory
+// forces a disk spill (umem.GrowCheck / MemoryGrowCheck) — the OOM guard.
+func TestSpillWhenLowRealMemory(t *testing.T) {
+	old := umem.Available()
+	_ = old
+	umem.SetMinFree(1 << 62) // pretend RAM is exhausted
+	defer umem.SetMinFree(1)
+
+	dir := t.TempDir()
+	s := newBlockStore(1<<30, dir) // huge budget, but RAM is "low"
+	defer s.Close()
+	b, err := s.Get(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Spilled() {
+		t.Fatal("must spill to disk when real memory is low")
+	}
+	b.WriteAt([]byte("hello"), 0)
+	got, _ := io.ReadAll(b.Reader())
+	if string(got[:5]) != "hello" {
+		t.Fatalf("disk block round-trip failed: %q", got)
+	}
+	s.Put(b)
 }
