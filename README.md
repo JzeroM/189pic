@@ -71,31 +71,39 @@
 
 ---
 
-## 关于 InvalidPartSize（本项目的关键修复）
+## 分片策略与 InvalidPartSize
 
 天翼 189 上传接口对分片数量/分片大小有硬性限制：
 
 | 分片大小 | 最多片数 | 可覆盖文件大小 |
 | --- | --- | --- |
 | 10 MiB | 999 | ≤ 9.7559 GiB |
+| 20 MiB | 999 | ≤ 19.9825 GiB |
 | ≥ 50 MiB（10 MiB 的整数倍） | 1999 | 更大文件 |
 
-OpenList-CAS 沿用的上游实现中，文件刚超过 `999 × 10 MiB` 时会切到 **20 MiB** 分片。天翼服务端不接受 20 MiB 分片，于是 `initMultiUpload` 直接返回：
-
-```
-code: InvalidPartSize, msg: ... invalid part Size
-```
-
-9.5 GiB 能传、9.8 GiB 必失败，正是卡在这个阈值上。
-
-本项目的分片策略：
+本项目 `cas.SliceSize` **与上游 OpenList 的 `torrent.CASSliceSize`（即 189pc 的 `partSize`）逐字一致**：
 
 ```
 size ≤ 999 × 10 MiB          → 10 MiB
-size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保证 ≤ 1999 片
+size ≤ 999 × 20 MiB          → 20 MiB
+size > 999 × 20 MiB          → max(ceil(size / 1999 / 10 MiB), 5) × 10 MiB
 ```
 
-同时，生成的 `.cas` 在标准五字段之外增加了 **`slice_size`** 字段，恢复时不需要再根据文件大小反推分片大小。测试覆盖了 9.759 GiB、9.8 GiB、200 GiB 等边界（见 `internal/cas/cas_test.go`）。仍可通过环境变量 `Q2T_SLICE_SIZE`（字节）临时覆盖分片大小，便于排查。
+第三档不是写死的"50 MiB 档"，而是**按 1999 片上限向上取整**的结果：50 / 60 / 70 / 80 / … MiB 都是该公式在不同尺寸下的输出（下限钳为 5 × 10 MiB）。例如 19.53 GiB → `ceil(19.53 GiB / 1999 / 10 MiB) = 2`，钳为 5 → **50 MiB（416 片）**，与上游完全同值。
+
+### 服务端拒绝公式值时：自动探测阶梯
+
+实测中，189 端点的 `InvalidPartSize` 校验并不只由"片数是否超标"决定（例如 19.53 GiB 用公式值 50 MiB 仍被拒）。因此上传在 `initMultiUpload` 被拒时按以下顺序自动重试，取服务端真正接受的值，并把实际值写入 `.cas` 的 `slice_size`（恢复端据此对齐）：
+
+```
+20 MiB → 公式值（如 50 MiB）→ 60 → 70 → 80 → 100 → 200 → 400 → 800 → 1600 MiB
+```
+
+- **20 MiB 优先**：对 19.53 GiB 这类文件，20 MiB 恰好是 1000 片（合法），比公式跳到的 50 MiB 更可能被接受；
+- 每个候选都校验 `ceil(size / cand) ≤ 1999`，超限自动剔除；
+- 阶梯顺序由 `cas.SliceSizeCandidates` 定义，可用 `Q2T_SLICE_SIZE_MB`（逗号分隔，如 `20,50,100`）完全覆盖，或用 `Q2T_SLICE_SIZE`（字节）固定单一值。
+
+`slice_size` 必须写入 `.cas`：分片大小改变会改变尾片长度与 `slice_md5s`，恢复端若按公式反推且公式值被服务端拒绝/与实测不一致，就会失配。
 
 `.cas` 内容示例（解码后，字段 key 与上游 OpenList 的 x-cas 扩展逐字一致）：
 
@@ -116,19 +124,19 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
 
 文件本体是上述 JSON 的 base64（无换行）。标准五字段的旧 CAS 仍可被解析。
 
-> **大文件分片自动探测**：189 端点对 `sliceSize` 的校验并不等于"片数达标"（例如 19.5 GiB 用 50 MiB 会被拒 `InvalidPartSize`）。本项目在 `initMultiUpload` 被拒时按档位阶梯（50 → 100 → 200 → 400 → 800 MiB）自动重试，取服务端真正接受的值，并把该值写入 `.cas` 的 `slice_size`（恢复端据此对齐）。也可用 `Q2T_SLICE_SIZE_MB` 直接固定档位。
+> **大文件分片自动探测**：`initMultiUpload` 报 `InvalidPartSize` 时按阶梯（20 → 公式值 → 60 → 70 → 80 → 100 → 200 → 400 → 800 → 1600 MiB，均校验 ≤1999 片）自动重试，取服务端接受值并写入 `.cas` 的 `slice_size`。也可用 `Q2T_SLICE_SIZE_MB` 直接指定候选序列。
 >
 > 注意：`.cas` 只保存秒传特征，不保存文件数据。云端数据被清理或风控后可能无法恢复；请勿把 `.cas` 当作唯一备份。
 
 ### 用 OpenList-CAS / 上游 OpenList 恢复的兼容性
 
-上游（含 OpenList-CAS 魔改版）恢复时**不读** `slice_size`，按文件大小反推分片（`CASSliceSize`），且其 9.76~19.5 GiB 档用 20 MiB——服务端不接受（就是本项目修掉的 `InvalidPartSize`）。对照矩阵：
+上游（含 OpenList-CAS 魔改版）恢复时**不读** `slice_size`，按文件大小反推分片（`CASSliceSize`）。本项目优先采用上传时实测被接受的分片值（正常情况即公式值，公式被拒时可能是 20 MiB 等阶梯值）。对照矩阵：
 
-| 文件大小 | 本项目生成 | 上游公式 | 用上游/魔改版恢复 |
+| 文件大小 | 本项目默认（公式被接受时） | 上游公式 | 用上游/魔改版恢复 |
 | --- | --- | --- | --- |
-| ≤ 9.76 GiB | 10 MiB | 10 MiB | ✅ 兼容 |
-| 9.76 ~ 19.5 GiB | 50 MiB | 20 MiB | ❌ 主路径失配（其旧式整文件 MD5 兜底可能救回） |
-| > 19.5 GiB | 50 MiB 起 | 50 MiB 起 | ✅ 兼容 |
+| ≤ 9.7559 GiB | 10 MiB | 10 MiB | ✅ 兼容 |
+| 9.7559 ~ 19.9825 GiB | 20 MiB | 20 MiB | ✅ 兼容 |
+| > 19.9825 GiB | `max(ceil(size/1999/10 MiB),5)×10 MiB` | 同左 | ✅ 公式一致；若本项目靠阶梯探测采用了不同值，则需下方补丁 |
 
 **一行补丁**（打在上游/OpenList-CAS 的 `drivers/189pc/seed_rapid.go`，让恢复优先使用载荷里的 `slice_size`，打上后三档全兼容）：
 
@@ -141,7 +149,7 @@ if sliceSize <= 0 { sliceSize = torrent.CASSliceSize(req.Size) }
 obj, err := d.rapidUploadByCAS(..., sliceSize, overwrite)
 ```
 
-（`rapidUploadByCAS` 本身就"优先使用传入的分片大小"，请求结构 `SeedRapidUploadRequest.SliceSize` 也已携带该值，只需别无视它。）
+（`rapidUploadByCAS` 本身就"优先使用传入的分片大小"，请求结构 `SeedRapidUploadRequest.SliceSize` 也已携带该值，只需别无视它。打上后无论本项目探测到哪个分片值都能对齐。）
 
 ---
 
@@ -331,7 +339,7 @@ internal/web        HTTP API + 内嵌 Web 控制台
 某文件传输失败后，10 分钟内后续运行（含全天监控模式）会跳过它并记录剩余时间，冷却结束自动重试，避免监控模式每 10 秒重复撞同一个失败。
 
 **流式传输是怎么工作的？还会占用磁盘吗？**
-不落盘。文件按 10 MiB（超大文件 50 MiB）分片流水处理：并发下载分片到内存 → 严格按序喂给哈希器（保证 CAS 摘要与顺序下载一致）→ 每个分片哈希一产出立刻上传，下载与上传时间重叠。内存占用 ≈ `Q2T_STREAM_WINDOW` × 分片大小（默认约 40 MiB，可在环境变量调）。代价：失败重试从头传（无断点续传）。
+不落盘。文件按公式分片（10 / 20 / ≥50 MiB，被拒时自动探测阶梯）流水处理：并发下载分片到内存 → 严格按序喂给哈希器（保证 CAS 摘要与顺序下载一致）→ 每个分片哈希一产出立刻上传，下载与上传时间重叠。内存占用 ≈ `Q2T_STREAM_WINDOW` × 分片大小（默认约 40 MiB，可在环境变量调）。代价：失败重试从头传（无断点续传）。
 
 **传输速度很慢怎么办？**
 夸克 CDN 对单个 TCP 连接限速（常见 100 KiB/s 左右），v0.1.5 起大文件自动用 4 路并发分段下载提速。若仍不理想：

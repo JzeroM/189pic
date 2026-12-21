@@ -18,38 +18,40 @@ func TestSliceSizeLadder(t *testing.T) {
 		desc string
 	}{
 		{0, 10 * mib, "empty"},
-		{280, 10 * mib, "tiny file (upstream regression)"},
+		{280, 10 * mib, "tiny file"},
 		{9 * mib, 10 * mib, "below one slice"},
-		{999 * 10 * mib, 10 * mib, "exactly 999 parts"},
-		{999*10*mib + 1, 50 * mib, "one byte over 999 parts -> 50 MiB tier"},
-		{10478655095, 50 * mib, "the reported 9.759 GiB file that hit InvalidPartSize"},
-		{10035 * mib, 50 * mib, "9.8 GiB"},
+		{999 * 10 * mib, 10 * mib, "exactly 999 parts at 10 MiB"},
+		{999*10*mib + 1, 20 * mib, "one byte over 999 parts -> 20 MiB tier (upstream)"},
+		{10478655095, 20 * mib, "9.759 GiB -> 20 MiB (upstream value)"},
+		{999 * 20 * mib, 20 * mib, "exactly 999 parts at 20 MiB"},
+		{999*20*mib + 1, 50 * mib, "one byte over 999 parts at 20 MiB -> 1999-part tier"},
+		{20970205348, 50 * mib, "19.530 GiB -> 50 MiB (same as upstream)"},
 		{1999 * 50 * mib, 50 * mib, "exactly 1999 parts at 50 MiB"},
+		{1024 * 1024 * mib, 530 * mib, "1 TiB -> ceil(1TiB/1999/10MiB)=53 x 10 MiB"},
 	}
 	for _, c := range cases {
 		got := SliceSize(c.size)
 		if got != c.want {
 			t.Errorf("%s: SliceSize(%d) = %d, want %d", c.desc, c.size, got, c.want)
 		}
-		if parts := ExpectedParts(c.size, got); parts > MaxPartsLarge {
-			t.Errorf("%s: %d parts exceed limit %d", c.desc, parts, MaxPartsLarge)
-		}
 	}
-
-	// Large files must also stay inside the 1999 part limit.
+	// The computed tier must always stay within the 1999-part ceiling and be a
+	// multiple of the 10 MiB unit.
 	for _, size := range []int64{
-		100 * 1024 * mib,
-		200 * 1024 * mib,
-		1024 * 1024 * mib,
+		100 * 1024 * mib, 200 * 1024 * mib, 1024 * 1024 * mib,
 	} {
 		slice := SliceSize(size)
-		parts := ExpectedParts(size, slice)
-		if parts > MaxPartsLarge {
-			t.Errorf("size %d -> slice %d -> %d parts, exceeds %d", size, slice, parts, MaxPartsLarge)
+		if parts := ExpectedParts(size, slice); parts > MaxPartsLarge {
+			t.Errorf("size %d -> slice %d -> %d parts (>%d)", size, slice, parts, MaxPartsLarge)
 		}
 		if slice%DefaultSliceSize != 0 {
 			t.Errorf("size %d: slice %d is not a multiple of 10 MiB", size, slice)
 		}
+	}
+	// The 20 MiB tier boundary is 999*20 MiB, not 999*10 MiB.
+	const at20 = int64(999) * 20 * mib
+	if SliceSize(at20) != 20*mib || SliceSize(at20+1) != 50*mib {
+		t.Fatal("20 MiB tier boundary is wrong")
 	}
 }
 
@@ -73,45 +75,58 @@ func naiveDigests(data []byte, sliceSize int64) (string, string) {
 	return fileMD5, hex.EncodeToString(final[:])
 }
 
-// TestSliceSizeCandidates covers the 19.5 GiB failure: the formula's 50 MiB
-// was rejected by the endpoint, so candidates must escalate while staying
-// inside the 1999-part limit.
+// TestSliceSizeCandidates covers the 19.5 GiB failure: the 20 MiB tier is
+// legal there (1000 parts) but upstream skips it, so the probe ladder must
+// start at 20 MiB and keep escalating within the 1999-part ceiling.
 func TestSliceSizeCandidates(t *testing.T) {
 	const mib = int64(1024 * 1024)
-	size := int64(20970205348) // 19.53 GiB, the file that failed
+	const size = int64(20970205348) // 19.530 GiB, the failing file
+
 	cands := SliceSizeCandidates(size)
-	if len(cands) < 2 {
-		t.Fatalf("expected several candidates, got %v", cands)
+	if len(cands) < 3 {
+		t.Fatalf("want an escalation ladder, got %v", cands)
 	}
-	if cands[0] != SliceSize(size) {
-		t.Fatalf("first candidate = %d, want the formula value %d", cands[0], SliceSize(size))
+	if cands[0] != 20*mib {
+		t.Fatalf("first candidate = %d MiB, want 20 MiB", cands[0]/mib)
 	}
+	// The 19.53 GiB file must fit in 1000 parts at 20 MiB.
+	if parts := (size + 20*mib - 1) / (20 * mib); parts != 1000 {
+		t.Fatalf("20 MiB yields %d parts, want 1000", parts)
+	}
+	// The formula value (50 MiB) must still be present so behaviour matches
+	// upstream when it is accepted.
+	found50 := false
 	seen := map[int64]bool{}
-	var prev int64
 	for _, c := range cands {
 		if seen[c] {
 			t.Fatalf("duplicate candidate %d", c)
 		}
 		seen[c] = true
-		if c < prev {
-			t.Fatalf("candidates must not shrink: %v", cands)
+		if c == 50*mib {
+			found50 = true
 		}
-		prev = c
 		if c%mib*10 != 0 {
 			t.Fatalf("candidate %d is not a multiple of 10 MiB", c)
 		}
-		parts := (size + c - 1) / c
-		if parts > 1999 {
-			t.Fatalf("candidate %d yields %d parts (>1999)", c, parts)
+		if parts := (size + c - 1) / c; parts > MaxPartsLarge {
+			t.Fatalf("candidate %d -> %d parts (>%d)", c, parts, MaxPartsLarge)
 		}
 	}
-	if len(cands) < 3 {
-		t.Fatalf("want an escalation ladder, got %v", cands)
+	if !found50 {
+		t.Fatalf("formula value 50 MiB missing from %v", cands)
 	}
 
 	// Small files keep the single 10 MiB value.
 	if got := SliceSizeCandidates(5 * mib); len(got) != 1 || got[0] != 10*mib {
 		t.Fatalf("small file candidates = %v", got)
+	}
+
+	// Enormous files must not produce candidates above the part ceiling.
+	huge := int64(1024) * 1024 * mib // 1 TiB
+	for _, c := range SliceSizeCandidates(huge) {
+		if (huge+c-1)/c > MaxPartsLarge {
+			t.Fatalf("1 TiB candidate %d exceeds the part ceiling", c)
+		}
 	}
 }
 

@@ -90,13 +90,15 @@ func TestSingleStreamMatchesParallelHashes(t *testing.T) {
 	}
 	const sliceSize = int64(1024 * 1024)
 
-	_, singleSrv := newStreamFixture(t, payload, false)
+	singleFx, singleSrv := newStreamFixture(t, payload, false)
+	singleFx.acceptSlice = sliceSize
 	singleQ := quark.New(quark.Options{Cookie: "a=b"})
 	singleQ.SetTestBase(singleSrv.URL)
 	singleC := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
 	singleC.SetTestBase(singleSrv.URL, singleSrv.URL, singleSrv.URL, singleSrv.URL)
 
-	_, parallelSrv := newStreamFixture(t, payload, false)
+	parallelFx, parallelSrv := newStreamFixture(t, payload, false)
+	parallelFx.acceptSlice = sliceSize
 	parallelQ := quark.New(quark.Options{Cookie: "a=b"})
 	parallelQ.SetTestBase(parallelSrv.URL)
 	parallelC := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})

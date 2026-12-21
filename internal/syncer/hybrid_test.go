@@ -74,7 +74,8 @@ func TestHybridMatchesSequentialHash(t *testing.T) {
 	}
 	const sliceSize = int64(1024 * 1024)
 
-	_, srv := newStreamFixture(t, payload, false)
+	fx, srv := newStreamFixture(t, payload, false)
+	fx.acceptSlice = sliceSize
 	q := quark.New(quark.Options{Cookie: "a=b"})
 	q.SetTestBase(srv.URL)
 	c := cloud189.New(cloud189.Options{Token: &cloud189.Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
@@ -148,6 +149,16 @@ func TestHybridUploadStartsEarly(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 		case strings.HasSuffix(r.URL.Path, "/initMultiUpload"):
+			var got int64
+			for _, kv := range strings.Split(decodeParamsText(r.URL.Query().Get("params")), "&") {
+				if strings.HasPrefix(kv, "sliceSize=") {
+					fmt.Sscanf(strings.TrimPrefix(kv, "sliceSize="), "%d", &got)
+				}
+			}
+			if got != sliceSize {
+				fmt.Fprint(w, `{"code":"InvalidPartSize","msg":"invalid part Size"}`)
+				return
+			}
 			fmt.Fprint(w, `{"data":{"uploadType":1,"uploadFileId":"U1","fileDataExists":0}}`)
 		case strings.HasSuffix(r.URL.Path, "/getMultiUploadUrls"):
 			parts := decryptParts(r.URL.Query().Get("params"))

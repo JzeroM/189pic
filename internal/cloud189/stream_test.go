@@ -136,9 +136,9 @@ func decryptParams(enc string) []int {
 	return nums
 }
 
-// TestBeginUploadProbesSliceSizes: the endpoint rejects the formula's slice
-// size (InvalidPartSize) and accepts a larger one; BeginUpload must escalate
-// and report the accepted size.
+// TestBeginUploadProbesSliceSizes: the endpoint rejects the first probes
+// (InvalidPartSize) and accepts a larger one; BeginUpload must escalate and
+// report the accepted size.
 func TestBeginUploadProbesSliceSizes(t *testing.T) {
 	var mu sync.Mutex
 	var tried []int64
@@ -184,8 +184,17 @@ func TestBeginUploadProbesSliceSizes(t *testing.T) {
 	if len(tried) < 2 {
 		t.Fatalf("expected several probes, got %v", tried)
 	}
-	if tried[0] != preferred {
-		t.Fatalf("first probe = %d, want preferred %d", tried[0], preferred)
+	if tried[0] != 20*1024*1024 {
+		t.Fatalf("first probe = %d MiB, want 20", tried[0]/(1024*1024))
+	}
+	foundPreferred := false
+	for _, v := range tried {
+		if v == preferred {
+			foundPreferred = true
+		}
+	}
+	if !foundPreferred {
+		t.Fatalf("preferred %d missing from probes %v", preferred, tried)
 	}
 }
 
@@ -247,10 +256,32 @@ func TestSliceSizeCandidatesEnvPin(t *testing.T) {
 		}
 	}
 
-	// Unset: preferred first, then the escalation ladder.
+	// Unset: 20 MiB first, then the formula value and larger multiples.
 	t.Setenv("Q2T_SLICE_SIZE_MB", "")
 	got = sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) < 2 || got[0] != 50*1024*1024 {
+	if len(got) < 2 || got[0] != 20*1024*1024 || got[1] != 50*1024*1024 {
 		t.Fatalf("default ladder = %v", got)
+	}
+}
+
+// TestSliceSizeCandidatesPriority: 20 MiB is probed first (1000 legal parts
+// for 19.53 GiB), with the formula value 50 MiB as the second attempt.
+func TestSliceSizeCandidatesPriority(t *testing.T) {
+	const size = int64(20970205348)
+	t.Setenv("Q2T_SLICE_SIZE_MB", "")
+	got := sliceSizeCandidates(size, 50*1024*1024)
+	if len(got) < 2 {
+		t.Fatalf("ladder = %v", got)
+	}
+	if got[0] != 20*1024*1024 {
+		t.Fatalf("first probe = %d MiB, want 20", got[0]/(1024*1024))
+	}
+	if got[1] != 50*1024*1024 {
+		t.Fatalf("second probe = %d MiB, want the formula value 50", got[1]/(1024*1024))
+	}
+	for _, c := range got {
+		if (size+c-1)/c > 1999 {
+			t.Fatalf("candidate %d exceeds the part ceiling", c)
+		}
 	}
 }

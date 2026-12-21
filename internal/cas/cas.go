@@ -130,66 +130,76 @@ func Decode(data []byte) (*Info, error) {
 
 // SliceSize returns the upload slice size for a file of the given size.
 //
-// 189 only accepts a narrow set of slice sizes:
-//   - 10 MiB slices for at most 999 parts (files up to ~9.76 GiB)
-//   - >= 50 MiB slices for at most 1999 parts (larger files)
+// This is a word-for-word port of upstream OpenList's pkg/torrent.CASSliceSize
+// (which is in turn 189pc's partSize): the slice size is determined solely by
+// the file size.
 //
-// The upstream OpenList driver used a 20 MiB tier for files just above
-// 999*10 MiB, which the server rejects with "invalid part Size". It also
-// never used the 50 MiB tier, so files larger than 999*20 MiB failed too.
+//	<= 999 x 10 MiB                -> 10 MiB
+//	<= 999 x 20 MiB                -> 20 MiB
+//	larger                         -> ceil(size / 1999 / 10 MiB) x 10 MiB,
+//	                                  clamped to at least 5 x 10 MiB (50 MiB)
+//
+// The last tier is computed from the 1999-part ceiling rather than a fixed
+// constant, so 50/60/70/80 MiB are outputs of the formula, not separate tiers.
+// When the endpoint rejects a value, SliceSizeCandidates supplies the probe
+// order (20 MiB first, then the formula value and larger multiples).
+// Upload, rapid-upload and CAS generation must share this value or the slice
+// digests will not match what the cloud stored.
 func SliceSize(size int64) int64 {
-	if size <= DefaultSliceSize*MaxPartsSmall {
-		return DefaultSliceSize
+	const mib = DefaultSliceSize
+	if size > mib*2*MaxPartsSmall {
+		multiplier := (size + int64(MaxPartsLarge)*mib - 1) / (int64(MaxPartsLarge) * mib)
+		if multiplier < 5 {
+			multiplier = 5
+		}
+		return multiplier * mib
 	}
-	multiplier := (size + int64(MaxPartsLarge)*DefaultSliceSize - 1) / (int64(MaxPartsLarge) * DefaultSliceSize)
-	if multiplier < 5 {
-		multiplier = 5
+	if size > mib*MaxPartsSmall {
+		return mib * 2 // 20 MiB
 	}
-	return multiplier * DefaultSliceSize
+	return mib
 }
 
-// SliceSizeCandidates lists the slice sizes worth trying for a file, from the
-// ideal one upwards. The 189 endpoint rejects some slice sizes with
-// InvalidPartSize even when the part count looks legal (e.g. 50 MiB for a
-// 19.5 GiB file), so the uploader probes these in order and keeps the first
-// accepted value.
+// SliceSizeCandidates lists the slice sizes worth trying for a file, in the
+// order they should be probed.
+//
+// The 189 endpoint rejects some slice sizes with InvalidPartSize even when the
+// part count looks legal (19.53 GiB with the formula's 50 MiB is a real
+// example), and the reference implementation skips the 20 MiB tier entirely
+// above 999x20 MiB. The ladder therefore starts at 20 MiB (which keeps that
+// 19.53 GiB file at 1000 legal parts), then escalates through 10 MiB
+// multiples. Every candidate must stay within the 1999-part ceiling; the
+// formula value is included so behaviour still matches upstream when accepted.
 func SliceSizeCandidates(size int64) []int64 {
-	base := SliceSize(size)
 	if size <= DefaultSliceSize*MaxPartsSmall {
-		return []int64{base}
+		return []int64{DefaultSliceSize}
 	}
-	// Upwards ladder: 1x, 2x, 4x, 8x, 16x of the 10 MiB unit, all multiples
-	// of 10 MiB so the slice digest rule stays valid.
-	out := make([]int64, 0, 6)
+	out := make([]int64, 0, 8)
 	seen := map[int64]bool{}
-	for mult := int64(5); mult <= 160; mult *= 2 {
-		cand := mult * DefaultSliceSize
-		if size > DefaultSliceSize*MaxPartsSmall {
-			parts := (size + cand - 1) / cand
-			if parts > MaxPartsLarge {
-				continue
-			}
+	add := func(cand int64) {
+		if cand <= 0 || seen[cand] {
+			return
 		}
-		if !seen[cand] {
-			seen[cand] = true
-			out = append(out, cand)
+		if (size+cand-1)/cand > MaxPartsLarge {
+			return // would exceed the part ceiling
 		}
+		seen[cand] = true
+		out = append(out, cand)
+	}
+
+	// 1) 20 MiB first: legal for anything up to 999x20 MiB and, unlike the
+	//    upstream ladder, also reachable for slightly larger files.
+	add(DefaultSliceSize * 2)
+	// 2) The formula value (>= 50 MiB for the big tier).
+	add(SliceSize(size))
+	// 3) Escalation ladder of 10 MiB multiples.
+	for _, mult := range []int64{5, 6, 7, 8, 10, 20, 40, 80, 160} {
+		add(mult * DefaultSliceSize)
 	}
 	if len(out) == 0 {
-		return []int64{base}
-	}
-	// Prefer the formula result first when it is non-zero.
-	if out[0] != base {
-		idx := -1
-		for i, c := range out {
-			if c == base {
-				idx = i
-				break
-			}
-		}
-		if idx > 0 {
-			out[0], out[idx] = out[idx], out[0]
-		}
+		// Every candidate exceeded the ceiling; fall back to the formula value
+		// so the caller still gets a usable (if doomed) size.
+		out = append(out, SliceSize(size))
 	}
 	return out
 }

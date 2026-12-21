@@ -39,15 +39,17 @@ func sliceSizeCandidates(size, preferred int64) []int64 {
 			return out
 		}
 	}
-	if preferred > 0 {
-		out = append(out, preferred)
-		seen[preferred] = true
-	}
+	// Probe order (operator decision): 20 MiB first because it keeps the
+	// 19.5 GiB class of files at 1000 legal parts, then the formula value,
+	// then larger multiples — all bounded by the 1999-part ceiling.
 	for _, c := range cas.SliceSizeCandidates(size) {
 		if c > 0 && !seen[c] {
 			seen[c] = true
 			out = append(out, c)
 		}
+	}
+	if preferred > 0 && !seen[preferred] {
+		out = append(out, preferred)
 	}
 	if len(out) == 0 {
 		out = []int64{preferred}
