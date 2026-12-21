@@ -30,6 +30,15 @@ type Config struct {
 	// beyond it spill to a temp file (upstream hybrid_cache strategy) so a deep
 	// pipeline can never OOM. 0 = default (256 MiB).
 	MemBudgetMB int `json:"memBudgetMB"`
+	// MinFreeMemMB is the real free-memory floor (umem.MemoryGrowCheck): the
+	// buffer store spills to disk rather than eat below this. 0 = default (256).
+	MinFreeMemMB int `json:"minFreeMemMB"`
+	// MaxConn caps concurrent chunk fetches process-wide (upstream
+	// ConcurrencyLimit). 0 = default (16).
+	MaxConn int `json:"maxConn"`
+	// DownLimitKbps / UpLimitKbps throttle transfer bandwidth (KiB/s, 0 = off).
+	DownLimitKbps int `json:"downLimitKbps"`
+	UpLimitKbps   int `json:"upLimitKbps"`
 	// FileParallel is how many files of one job stream at the same time.
 	// 0 = default (2).
 	FileParallel int `json:"fileParallel"`

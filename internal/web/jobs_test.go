@@ -360,3 +360,42 @@ func TestSettingsTuningConfig(t *testing.T) {
 		t.Fatalf("reset failed: %+v", cfg)
 	}
 }
+
+// TestSettingsMemoryNetworkConfig: the memory/network knobs (budget, min-free,
+// max-conn, rate limits) round-trip and clamp.
+func TestSettingsMemoryNetworkConfig(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
+		"memBudgetMB": 512,
+		"minFreeMemMB": 128,
+		"maxConn": 24,
+		"downLimitKbps": 2048,
+		"upLimitKbps": 1024
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save = %d %s", rec.Code, rec.Body.String())
+	}
+	cfg := st.Config()
+	if cfg.MemBudgetMB != 512 || cfg.MinFreeMemMB != 128 || cfg.MaxConn != 24 ||
+		cfg.DownLimitKbps != 2048 || cfg.UpLimitKbps != 1024 {
+		t.Fatalf("memory/network config not persisted: %+v", cfg)
+	}
+
+	// Clamping: maxConn caps at 128, mem fields at 16384, rate floors at 0.
+	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{
+		"memBudgetMB": 999999,
+		"maxConn": 9999,
+		"downLimitKbps": -5,
+		"upLimitKbps": 0
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save = %d", rec.Code)
+	}
+	cfg = st.Config()
+	if cfg.MemBudgetMB != 16384 || cfg.MaxConn != 128 || cfg.DownLimitKbps != 0 || cfg.UpLimitKbps != 0 {
+		t.Fatalf("clamping wrong: %+v", cfg)
+	}
+}

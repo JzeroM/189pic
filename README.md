@@ -207,6 +207,10 @@ DATA_DIR=./data PORT=9696 ./q2tcas
 | `Q2T_SLICE_SIZE` | 空 | 强制覆盖上传分片大小（字节），排障用 |
 | `Q2T_STREAM_WINDOW` | 网页设置→上传线程数 | 流水线预取深度：在途分片数上限（1~64）；越深吞吐越高、磁盘临时占用越大 |
 | `Q2T_MEM_BUDGET_MB` | 网页设置→`256` | 分片缓冲的内存预算（MiB），超出自动溢出到临时文件（巧用磁盘，绝不 OOM） |
+| `Q2T_MIN_FREE_MEM_MB` | 网页设置→`256` | 系统可用内存底线（MiB）：低于它就落盘而不是吃内存（`MemoryGrowCheck`） |
+| `Q2T_MAX_CONN` | 网页设置→`16` | 全局最大并发连接数（防把 CDN 打爆被限速） |
+| `Q2T_DOWN_LIMIT_KBPS` | 网页设置→`0` | 下载限速（KiB/s，0=不限） |
+| `Q2T_UP_LIMIT_KBPS` | 网页设置→`0` | 上传限速（KiB/s，0=不限） |
 | `Q2T_TEMP_DIR` | 系统临时目录 | 内存预算用尽时溢出缓冲的临时目录 |
 | `Q2T_FILE_PARALLEL` | 网页设置→`2` | 同任务并行传输的文件数（1~4） |
 | `Q2T_READ_CONCURRENCY` | 网页设置→`3` | 下载并发：每片分块并发请求数（1~16，对齐上游 `Link.Concurrency`） |
@@ -339,7 +343,13 @@ docker logs --tail 100 189pic 2>&1 | grep -iE 'fatal|out of memory|signal|panic'
 上游（OpenList 的 189pc `StreamUpload`）用「单流严格按序取片 + 顺序哈希 + 上传线程并发写」的结构，分片由 `StreamSectionReader` 按需提供、上传完即 `FreeSectionReader` 归还复用；下载侧是 `net.Downloader` 分块并发。这套结构久经大文件考验，内存与并发都可控。本项目照搬该流程，移除了旧版的乱序装配/多通道分支，减少行为分叉。
 
 **传输中途失败 / 下载分片报错怎么办？**
-v0.1.19 起下载分块与上传分片**各自独立重试**（单块卡顿不废整个文件），且每次文件级重试前会丢弃可能卡死的连接、重新获取直链。日志不再截断报错：`Get dl-pc-xxx: net/http: timeout awaiting response headers` 这类真实原因会完整显示，便于判断是夸克限速还是网络中断。若仍频繁失败，可调低**下载并发**（`Q2T_READ_CONCURRENCY=2`）减少并发连接、或调低任务**上传线程**，并留意日志里的真实错误码。
+v0.2.0 起传输层全面对齐上游（OpenList/189pc）：
+- **HTTP/1.1**（禁用 HTTP/2）：每个请求独立连接，不再因一条被限速的 HTTP/2 连接拖垮全部（`http2: timeout awaiting response headers` 的根因）；
+- **Range 校验 + 兜底**：校验返回的 `Content-Range` 起点、服务器忽略 Range 时自动跳过 offset，杜绝读错区间导致的数据损坏；
+- **下载分块/上传分片各自独立重试**（含错误分类 429/5xx=瞬时、4xx=永久 + 抖动退避 + 过载自适应加宽）；
+- 每次文件级重试前丢弃可能卡死的连接、重新获取直链；日志**不截断报错**（能看到 `net/http: timeout awaiting response headers` 等真实原因）。
+
+若仍频繁失败，可调低**下载并发**（`Q2T_READ_CONCURRENCY=2`）或**最大并发连接**（`Q2T_MAX_CONN`）减少并发压力，必要时加**上传/下载限速**（`Q2T_UP_LIMIT_KBPS`/`Q2T_DOWN_LIMIT_KBPS`）避免触发 CDN 限速，并留意日志里的真实错误码。
 
 **"失败冷却"是什么？**
 某文件传输失败后，10 分钟内后续运行（含全天监控模式）会跳过它并记录剩余时间，冷却结束自动重试，避免监控模式每 10 秒重复撞同一个失败。

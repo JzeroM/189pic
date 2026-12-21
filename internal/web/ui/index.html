@@ -180,6 +180,22 @@
               <input id="memBudgetMB" type="number" min="0" max="16384" placeholder="默认 256">
             </label>
             <label class="field">
+              <span>内存底线（MiB，低于即落盘）</span>
+              <input id="minFreeMemMB" type="number" min="0" max="16384" placeholder="默认 256">
+            </label>
+            <label class="field">
+              <span>最大并发连接（1-128）</span>
+              <input id="maxConn" type="number" min="0" max="128" placeholder="默认 16">
+            </label>
+            <label class="field">
+              <span>下载限速（KiB/s，0=不限）</span>
+              <input id="downLimitKbps" type="number" min="0" max="1000000" placeholder="默认 0">
+            </label>
+            <label class="field">
+              <span>上传限速（KiB/s，0=不限）</span>
+              <input id="upLimitKbps" type="number" min="0" max="1000000" placeholder="默认 0">
+            </label>
+            <label class="field">
               <span>并行文件数（1-4）</span>
               <input id="fileParallel" type="number" min="0" max="4" placeholder="默认 2">
             </label>

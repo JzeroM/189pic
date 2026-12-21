@@ -15,6 +15,7 @@ import (
 	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/umem"
 )
 
 // readConcurrency resolves how many parallel range chunks fetch one slice.
@@ -103,13 +104,24 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 
 	upWorkers := clampUploadWorkers(threads)
 	preferredWindow, preferredBudget := 0, 0
+	downKB, upKB, minFreeMB, maxConn := 0, 0, 0, 0
 	if e.st != nil {
 		cfg := e.st.Config()
 		preferredWindow = cfg.StreamWindow
 		preferredBudget = cfg.MemBudgetMB
+		downKB, upKB = cfg.DownLimitKbps, cfg.UpLimitKbps
+		minFreeMB, maxConn = cfg.MinFreeMemMB, cfg.MaxConn
 	}
 	window := streamWindow(preferredWindow, upWorkers)
 	budget := memBudget(preferredBudget)
+	if minFreeMB > 0 {
+		umem.SetMinFree(uint64(minFreeMB) << 20) // adaptive-memory floor
+	}
+	if maxConn > 0 {
+		setGlobalMaxConn(maxConn) // process-wide connection cap
+	}
+	dlLim := newRateLimiter(downKB, "Q2T_DOWN_LIMIT_KBPS") // download throttle
+	upLim := newRateLimiter(upKB, "Q2T_UP_LIMIT_KBPS")     // upload throttle
 	e.logs.Info(ar.RunID, "开始传输：%s（分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
 		f.entry.Name, humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(budget))
 
@@ -191,7 +203,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 			go func() {
 				defer upWg.Done()
 				for job := range jobCh {
-					rc := &seekCounter{r: job.blk.Reader(), counter: &upBytes}
+					rc := &seekCounter{ctx: tCtx, r: job.blk.Reader(), counter: &upBytes, lim: upLim}
 					err := session.UploadPart(tCtx, job.part, job.b64, rc, job.size)
 					store.Put(job.blk)
 					releaseSlot()
@@ -235,7 +247,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 				releaseSlot()
 				return fmt.Errorf("分配分片缓冲失败: %w", err)
 			}
-			if err := fetchSliceInto(tCtx, q, info, startOff, blk, readN, &downBytes); err != nil {
+			if err := fetchSliceInto(tCtx, q, info, startOff, blk, readN, &downBytes, dlLim); err != nil {
 				store.Put(blk)
 				releaseSlot()
 				return fmt.Errorf("下载分片 %d 失败: %w", idx+1, err)

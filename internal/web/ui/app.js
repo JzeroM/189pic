@@ -628,6 +628,10 @@
       $('#tianyiPassword').value = s.tianyiPassword || '';
       $('#streamWindow').value = s.streamWindow || '';
       $('#memBudgetMB').value = s.memBudgetMB || '';
+      $('#minFreeMemMB').value = s.minFreeMemMB || '';
+      $('#maxConn').value = s.maxConn || '';
+      $('#downLimitKbps').value = s.downLimitKbps || '';
+      $('#upLimitKbps').value = s.upLimitKbps || '';
       $('#fileParallel').value = s.fileParallel || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
@@ -816,6 +820,10 @@
         body: {
           streamWindow: Number($('#streamWindow').value) || 0,
           memBudgetMB: Number($('#memBudgetMB').value) || 0,
+          minFreeMemMB: Number($('#minFreeMemMB').value) || 0,
+          maxConn: Number($('#maxConn').value) || 0,
+          downLimitKbps: Number($('#downLimitKbps').value) || 0,
+          upLimitKbps: Number($('#upLimitKbps').value) || 0,
           fileParallel: Number($('#fileParallel').value) || 0,
           failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
           readConcurrency: Number($('#readConcurrency').value) || 0,

@@ -596,6 +596,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"tianyiPassword":      cfg.TianyiPassword,
 		"streamWindow":        cfg.StreamWindow,
 		"memBudgetMB":         cfg.MemBudgetMB,
+		"minFreeMemMB":        cfg.MinFreeMemMB,
+		"maxConn":             cfg.MaxConn,
+		"downLimitKbps":       cfg.DownLimitKbps,
+		"upLimitKbps":         cfg.UpLimitKbps,
 		"fileParallel":        cfg.FileParallel,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
@@ -620,6 +624,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		TianyiPassword      *string `json:"tianyiPassword"`
 		StreamWindow        *int    `json:"streamWindow"`
 		MemBudgetMB         *int    `json:"memBudgetMB"`
+		MinFreeMemMB        *int    `json:"minFreeMemMB"`
+		MaxConn             *int    `json:"maxConn"`
+		DownLimitKbps       *int    `json:"downLimitKbps"`
+		UpLimitKbps         *int    `json:"upLimitKbps"`
 		FileParallel        *int    `json:"fileParallel"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 		ReadConcurrency     *int    `json:"readConcurrency"`
@@ -659,6 +667,40 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 16384
 			}
 			c.MemBudgetMB = n
+		}
+		if req.MinFreeMemMB != nil {
+			n := *req.MinFreeMemMB
+			if n < 0 {
+				n = 0
+			}
+			if n > 16384 {
+				n = 16384
+			}
+			c.MinFreeMemMB = n
+		}
+		if req.MaxConn != nil {
+			n := *req.MaxConn
+			if n < 0 {
+				n = 0
+			}
+			if n > 128 {
+				n = 128
+			}
+			c.MaxConn = n
+		}
+		if req.DownLimitKbps != nil {
+			n := *req.DownLimitKbps
+			if n < 0 {
+				n = 0
+			}
+			c.DownLimitKbps = n
+		}
+		if req.UpLimitKbps != nil {
+			n := *req.UpLimitKbps
+			if n < 0 {
+				n = 0
+			}
+			c.UpLimitKbps = n
 		}
 		if req.FileParallel != nil {
 			n := *req.FileParallel

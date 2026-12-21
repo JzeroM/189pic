@@ -12,6 +12,7 @@ import (
 
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/udownload"
+	"golang.org/x/time/rate"
 )
 
 // dlPartSize is the per-request download range, mirroring upstream
@@ -19,32 +20,52 @@ import (
 var dlPartSize int64 = 10 << 20 // 10 MiB
 
 // connLimiter caps total concurrent chunk fetches across the process (upstream
-// net.ConcurrencyLimit + MaxConnections). Built once from config/env.
+// net.ConcurrencyLimit + MaxConnections). Rebuilt when the configured limit
+// changes.
 var (
-	connLimiterOnce sync.Once
-	connLimiter     *udownload.ConcurrencyLimiter
+	connMu  sync.Mutex
+	connLim *udownload.ConcurrencyLimiter
+	connN   int
+	cfgMaxN int // 0 → use env/default
 )
 
 // globalConnLimiter returns the process-wide connection limiter.
 func globalConnLimiter() *udownload.ConcurrencyLimiter {
-	connLimiterOnce.Do(func() {
-		n := 16
+	n := cfgMaxN
+	if n <= 0 {
+		n = 16
 		if v := os.Getenv("Q2T_MAX_CONN"); v != "" {
 			var got int
 			if _, err := fmt.Sscan(v, &got); err == nil && got > 0 {
 				n = got
 			}
 		}
-		connLimiter = udownload.NewConcurrencyLimiter(n)
-	})
-	return connLimiter
+	}
+	connMu.Lock()
+	defer connMu.Unlock()
+	if connLim == nil || connN != n {
+		connLim = udownload.NewConcurrencyLimiter(n)
+		connN = n
+	}
+	return connLim
+}
+
+// setGlobalMaxConn rebuilds the process-wide limiter to n slots (config override).
+func setGlobalMaxConn(n int) {
+	connMu.Lock()
+	defer connMu.Unlock()
+	if n != connN {
+		connLim = udownload.NewConcurrencyLimiter(n)
+		connN = n
+		cfgMaxN = n
+	}
 }
 
 // fetchSliceInto fills blk with the byte range [start, start+blk.Size()) using
 // the upstream-style Downloader: parallel chunk fetches, per-chunk retry with
 // classification + jitter, a global connection cap, and Range validation /
 // 200-fallback (via uhttp) so a misbehaving CDN can never corrupt the slice.
-func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInfo, start int64, blk block, concurrency int, downBytes *atomic.Int64) error {
+func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInfo, start int64, blk block, concurrency int, downBytes *atomic.Int64, dlLim *rate.Limiter) error {
 	size := blk.Size()
 	if size == 0 {
 		return nil
@@ -57,7 +78,11 @@ func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInf
 		PartSize:    dlPartSize,
 		Limiter:     globalConnLimiter(),
 		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
-			return q.FetchRange(ctx, info, s, l)
+			rc, err := q.FetchRange(ctx, info, s, l)
+			if err != nil {
+				return nil, err
+			}
+			return &throttledReader{ctx: ctx, r: rc, lim: dlLim}, nil
 		},
 		Touch: guard.touch,
 		OnBytes: func(n int64) {
@@ -73,18 +98,25 @@ func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInf
 	return err
 }
 
-// seekCounter is a Seekable byte counter: it wraps a block reader so the
-// uploader can seek(0) on retry while we still count uploaded bytes for the
-// live speed display.
+// seekCounter is a Seekable byte counter with optional upload rate limiting:
+// it wraps a block reader so the uploader can seek(0) on retry (keeping the
+// io.Seeker contract) while we count bytes and throttle throughput.
 type seekCounter struct {
+	ctx     context.Context
 	r       io.ReadSeeker
 	counter *atomic.Int64
+	lim     *rate.Limiter
 }
 
 func (c *seekCounter) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	if n > 0 && c.counter != nil {
-		c.counter.Add(int64(n))
+	if n > 0 {
+		if c.counter != nil {
+			c.counter.Add(int64(n))
+		}
+		if c.lim != nil {
+			_ = c.lim.WaitN(c.ctx, n)
+		}
 	}
 	return n, err
 }

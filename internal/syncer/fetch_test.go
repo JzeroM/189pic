@@ -51,7 +51,7 @@ func TestFetchSliceIntoChunked(t *testing.T) {
 	info := quark.DownloadInfo{URL: srv.URL + "/data"}
 
 	blk := &memBlock{buf: make([]byte, len(payload))}
-	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 2, nil); err != nil {
+	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 2, nil, nil); err != nil {
 		t.Fatalf("fetchSliceInto: %v", err)
 	}
 	got, _ := blkReadAll(t, blk)
@@ -71,7 +71,7 @@ func TestFetchSliceIntoRetriesTransient(t *testing.T) {
 	info := quark.DownloadInfo{URL: srv.URL + "/data"}
 
 	blk := &memBlock{buf: make([]byte, len(payload))}
-	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 1, nil); err != nil {
+	if err := fetchSliceInto(context.Background(), q, info, 0, blk, 1, nil, nil); err != nil {
 		t.Fatalf("fetchSliceInto should retry through transient errors: %v", err)
 	}
 	got, _ := blkReadAll(t, blk)
