@@ -135,3 +135,122 @@ func decryptParams(enc string) []int {
 	}
 	return nums
 }
+
+// TestBeginUploadProbesSliceSizes: the endpoint rejects the formula's slice
+// size (InvalidPartSize) and accepts a larger one; BeginUpload must escalate
+// and report the accepted size.
+func TestBeginUploadProbesSliceSizes(t *testing.T) {
+	var mu sync.Mutex
+	var tried []int64
+	accept := int64(100 * 1024 * 1024) // only this one is accepted
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/person/initMultiUpload", func(w http.ResponseWriter, r *http.Request) {
+		slice := int64(0)
+		for _, kv := range strings.Split(decodeParamsAll(r.URL.Query().Get("params")), "&") {
+			if strings.HasPrefix(kv, "sliceSize=") {
+				fmt.Sscanf(strings.TrimPrefix(kv, "sliceSize="), "%d", &slice)
+			}
+		}
+		mu.Lock()
+		tried = append(tried, slice)
+		mu.Unlock()
+		if slice != accept {
+			fmt.Fprint(w, `{"code":"InvalidPartSize","msg":"fileSize=20970205348,invalid part Size"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"uploadType":1,"uploadFileId":"U1","fileDataExists":0}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	c := New(Options{Token: &Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
+	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
+
+	const size = int64(20970205348)
+	preferred := int64(50 * 1024 * 1024)
+	sess, accepted, err := c.BeginUploadWithSize(context.Background(), "-11", "big.mkv", size, preferred)
+	if err != nil {
+		t.Fatalf("BeginUploadWithSize: %v", err)
+	}
+	if accepted != accept {
+		t.Fatalf("accepted = %d, want %d", accepted, accept)
+	}
+	if sess == nil || sess.SliceSize != accept || sess.uploadFileID != "U1" {
+		t.Fatalf("session = %+v", sess)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tried) < 2 {
+		t.Fatalf("expected several probes, got %v", tried)
+	}
+	if tried[0] != preferred {
+		t.Fatalf("first probe = %d, want preferred %d", tried[0], preferred)
+	}
+}
+
+// TestIsInvalidPartSize: detection used by the retry ladder.
+func TestIsInvalidPartSize(t *testing.T) {
+	if !IsInvalidPartSize(fmt.Errorf("x: code: InvalidPartSize, msg: invalid part Size")) {
+		t.Fatal("string form not detected")
+	}
+	if !IsInvalidPartSize(&InvalidPartSizeError{SliceSize: 52428800, Err: fmt.Errorf("boom")}) {
+		t.Fatal("typed form not detected")
+	}
+	if IsInvalidPartSize(fmt.Errorf("network down")) {
+		t.Fatal("unrelated error misdetected")
+	}
+}
+
+func decodeParamsAll(enc string) string {
+	raw, err := hex.DecodeString(strings.TrimSpace(enc))
+	if err != nil {
+		return ""
+	}
+	block, err := aes.NewCipher([]byte("0123456789abcdef"))
+	if err != nil {
+		return ""
+	}
+	out := make([]byte, len(raw))
+	for off := 0; off < len(raw); off += aes.BlockSize {
+		block.Decrypt(out[off:off+aes.BlockSize], raw[off:off+aes.BlockSize])
+	}
+	return string(out)
+}
+
+// TestSliceSizeCandidatesEnvPin: Q2T_SLICE_SIZE_MB pins the probe ladder so an
+// operator can align with the official client's slice size.
+func TestSliceSizeCandidatesEnvPin(t *testing.T) {
+	const size = int64(20970205348)
+	t.Setenv("Q2T_SLICE_SIZE_MB", "128")
+	got := sliceSizeCandidates(size, 50*1024*1024)
+	if len(got) != 1 || got[0] != 128*1024*1024 {
+		t.Fatalf("pinned ladder = %v, want [134217728]", got)
+	}
+
+	t.Setenv("Q2T_SLICE_SIZE_MB", "64, 128")
+	got = sliceSizeCandidates(size, 50*1024*1024)
+	if len(got) != 2 || got[0] != 64*1024*1024 || got[1] != 128*1024*1024 {
+		t.Fatalf("pinned ladder = %v", got)
+	}
+
+	// Values yielding too many parts are rejected; with nothing left the
+	// ladder falls back to the built-in escalation (never an invalid pin).
+	t.Setenv("Q2T_SLICE_SIZE_MB", "10")
+	got = sliceSizeCandidates(size, 50*1024*1024)
+	if len(got) == 0 {
+		t.Fatal("ladder must never be empty")
+	}
+	for _, c := range got {
+		if (size+c-1)/c > 1999 {
+			t.Fatalf("candidate %d exceeds the part limit", c)
+		}
+	}
+
+	// Unset: preferred first, then the escalation ladder.
+	t.Setenv("Q2T_SLICE_SIZE_MB", "")
+	got = sliceSizeCandidates(size, 50*1024*1024)
+	if len(got) < 2 || got[0] != 50*1024*1024 {
+		t.Fatalf("default ladder = %v", got)
+	}
+}

@@ -42,7 +42,9 @@ func (c *Client) listPage(ctx context.Context, folderID string, page int) (*file
 func (c *Client) List(ctx context.Context, folderID string) ([]Entry, error) {
 	out := make([]Entry, 0, 32) // never nil: JSON must be [] not null
 	for page := 1; ; page++ {
-		resp, err := c.listPage(ctx, folderID, page)
+		resp, err := retryNet(ctx, func() (*filesResp, error) {
+			return c.listPage(ctx, folderID, page)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -73,6 +75,50 @@ func (c *Client) List(ctx context.Context, folderID string) ([]Entry, error) {
 	return out, nil
 }
 
+// isTransientNetErr reports whether an error looks like a recoverable failure
+// (gateway timeout, connection reset, 5xx) worth retrying.
+func isTransientNetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"gateway timeout", "timeout", "timed out", "connection reset",
+		"connection refused", "eof", "502", "503", "504", "temporarily",
+		"no such host",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryNet retries fn on transient network errors with a short backoff
+// (0 / 2s / 6s). Business errors are returned immediately.
+func retryNet[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	var zero T
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			case <-time.After(time.Duration(attempt*attempt+1) * time.Second):
+			}
+		}
+		v, err := fn()
+		if err == nil {
+			return v, nil
+		}
+		if !isTransientNetErr(err) {
+			return zero, err
+		}
+		lastErr = err
+	}
+	return zero, lastErr
+}
+
 // Find returns the entry with the given name in a folder.
 func (c *Client) Find(ctx context.Context, folderID, name string) (*Entry, error) {
 	entries, err := c.List(ctx, folderID)
@@ -89,14 +135,18 @@ func (c *Client) Find(ctx context.Context, folderID, name string) (*Entry, error
 
 // Mkdir creates a folder and returns its id.
 func (c *Client) Mkdir(ctx context.Context, parentID, name string) (string, error) {
-	var resp Folder
 	// createFolder expects plain query parameters (not encrypted params).
 	rawURL := c.apiBase + "/createFolder.action?" + url.Values{
 		"folderName":     {name},
 		"relativePath":   {""},
 		"parentFolderId": {parentID},
 	}.Encode()
-	if _, err := c.request(ctx, http.MethodPost, rawURL, nil, nil, &resp); err != nil {
+	resp, err := retryNet(ctx, func() (Folder, error) {
+		var f Folder
+		_, err := c.request(ctx, http.MethodPost, rawURL, nil, nil, &f)
+		return f, err
+	})
+	if err != nil {
 		return "", err
 	}
 	if resp.ID == "" {

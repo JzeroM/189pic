@@ -3,6 +3,7 @@ package cloud189
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -75,5 +76,43 @@ func TestResolveDir(t *testing.T) {
 	raw, _ := json.Marshal(entries)
 	if string(raw) != "[]" {
 		t.Fatalf("empty dir JSON = %s, want []", raw)
+	}
+}
+
+// TestRetryNetRetriesTransient: gateway timeouts are retried; business errors
+// are surfaced immediately.
+func TestRetryNetRetriesTransient(t *testing.T) {
+	calls := 0
+	got, err := retryNet(context.Background(), func() (string, error) {
+		calls++
+		if calls < 3 {
+			return "", fmt.Errorf("error: Gateway Timeout, message: ")
+		}
+		return "ok", nil
+	})
+	if err != nil || got != "ok" || calls != 3 {
+		t.Fatalf("got=%q err=%v calls=%d", got, err, calls)
+	}
+
+	calls = 0
+	_, err = retryNet(context.Background(), func() (string, error) {
+		calls++
+		return "", fmt.Errorf("目录不存在: 影视")
+	})
+	if err == nil || calls != 1 {
+		t.Fatalf("business error should not retry: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestIsTransientNetErr(t *testing.T) {
+	for _, msg := range []string{"Gateway Timeout", "connection reset by peer", "http 503", "i/o timeout"} {
+		if !isTransientNetErr(fmt.Errorf("%s", msg)) {
+			t.Errorf("%q should be transient", msg)
+		}
+	}
+	for _, msg := range []string{"目录不存在", "InvalidPartSize"} {
+		if isTransientNetErr(fmt.Errorf("%s", msg)) {
+			t.Errorf("%q must not be transient", msg)
+		}
 	}
 }

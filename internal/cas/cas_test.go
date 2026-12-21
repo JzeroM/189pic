@@ -73,6 +73,48 @@ func naiveDigests(data []byte, sliceSize int64) (string, string) {
 	return fileMD5, hex.EncodeToString(final[:])
 }
 
+// TestSliceSizeCandidates covers the 19.5 GiB failure: the formula's 50 MiB
+// was rejected by the endpoint, so candidates must escalate while staying
+// inside the 1999-part limit.
+func TestSliceSizeCandidates(t *testing.T) {
+	const mib = int64(1024 * 1024)
+	size := int64(20970205348) // 19.53 GiB, the file that failed
+	cands := SliceSizeCandidates(size)
+	if len(cands) < 2 {
+		t.Fatalf("expected several candidates, got %v", cands)
+	}
+	if cands[0] != SliceSize(size) {
+		t.Fatalf("first candidate = %d, want the formula value %d", cands[0], SliceSize(size))
+	}
+	seen := map[int64]bool{}
+	var prev int64
+	for _, c := range cands {
+		if seen[c] {
+			t.Fatalf("duplicate candidate %d", c)
+		}
+		seen[c] = true
+		if c < prev {
+			t.Fatalf("candidates must not shrink: %v", cands)
+		}
+		prev = c
+		if c%mib*10 != 0 {
+			t.Fatalf("candidate %d is not a multiple of 10 MiB", c)
+		}
+		parts := (size + c - 1) / c
+		if parts > 1999 {
+			t.Fatalf("candidate %d yields %d parts (>1999)", c, parts)
+		}
+	}
+	if len(cands) < 3 {
+		t.Fatalf("want an escalation ladder, got %v", cands)
+	}
+
+	// Small files keep the single 10 MiB value.
+	if got := SliceSizeCandidates(5 * mib); len(got) != 1 || got[0] != 10*mib {
+		t.Fatalf("small file candidates = %v", got)
+	}
+}
+
 func TestHasherMatchesProtocol(t *testing.T) {
 	data := make([]byte, 0)
 	for i := 0; i < 25*1024*1024+123; i++ {

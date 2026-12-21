@@ -148,6 +148,52 @@ func SliceSize(size int64) int64 {
 	return multiplier * DefaultSliceSize
 }
 
+// SliceSizeCandidates lists the slice sizes worth trying for a file, from the
+// ideal one upwards. The 189 endpoint rejects some slice sizes with
+// InvalidPartSize even when the part count looks legal (e.g. 50 MiB for a
+// 19.5 GiB file), so the uploader probes these in order and keeps the first
+// accepted value.
+func SliceSizeCandidates(size int64) []int64 {
+	base := SliceSize(size)
+	if size <= DefaultSliceSize*MaxPartsSmall {
+		return []int64{base}
+	}
+	// Upwards ladder: 1x, 2x, 4x, 8x, 16x of the 10 MiB unit, all multiples
+	// of 10 MiB so the slice digest rule stays valid.
+	out := make([]int64, 0, 6)
+	seen := map[int64]bool{}
+	for mult := int64(5); mult <= 160; mult *= 2 {
+		cand := mult * DefaultSliceSize
+		if size > DefaultSliceSize*MaxPartsSmall {
+			parts := (size + cand - 1) / cand
+			if parts > MaxPartsLarge {
+				continue
+			}
+		}
+		if !seen[cand] {
+			seen[cand] = true
+			out = append(out, cand)
+		}
+	}
+	if len(out) == 0 {
+		return []int64{base}
+	}
+	// Prefer the formula result first when it is non-zero.
+	if out[0] != base {
+		idx := -1
+		for i, c := range out {
+			if c == base {
+				idx = i
+				break
+			}
+		}
+		if idx > 0 {
+			out[0], out[idx] = out[idx], out[0]
+		}
+	}
+	return out
+}
+
 // ExpectedParts returns the number of slices for size/sliceSize.
 func ExpectedParts(size, sliceSize int64) int {
 	if size <= 0 {

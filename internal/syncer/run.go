@@ -427,13 +427,17 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	ar.setETA(-1)
 	ar.setProgress(95)
 
+	casSlice := sliceSize
+	if res.SliceSize > 0 {
+		casSlice = res.SliceSize // the size the endpoint actually accepted
+	}
 	info := &cas.Info{
 		Name:      f.entry.Name,
 		Size:      f.entry.Size,
 		MD5:       strings.ToUpper(res.Hashes.MD5),
 		SliceMD5:  strings.ToUpper(res.Hashes.SliceMD5),
 		SliceMD5s: res.Hashes.SliceMD5s,
-		SliceSize: sliceSize,
+		SliceSize: casSlice,
 	}
 	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
 		// The real file was uploaded but is unusable without its CAS; remove

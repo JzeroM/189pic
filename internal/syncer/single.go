@@ -97,9 +97,14 @@ func (e *Engine) streamTransferSingle(ctx context.Context, ar *ActiveRun, q *qua
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
-	session, err := c.BeginUpload(ctx, parentID, f.entry.Name, size, sliceSize)
+	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, size, sliceSize)
 	if err != nil {
 		return nil, err
+	}
+	if acceptedSlice > 0 && acceptedSlice != sliceSize {
+		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
+			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
+		sliceSize = acceptedSlice
 	}
 	rapid := session.Rapid
 	if rapid {
@@ -287,6 +292,7 @@ readLoop:
 		Hashes:     hashes,
 		UploadedID: entry.ID,
 		Rapid:      rapid,
+		SliceSize:  sliceSize,
 	}
 	if dur > 0 {
 		res.DownSpeed = int64(float64(downBytes.Load()) / dur)

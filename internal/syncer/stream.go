@@ -24,6 +24,9 @@ type streamResult struct {
 	Rapid      bool
 	DownSpeed  int64 // average bytes/sec
 	UpSpeed    int64 // average bytes/sec (0 when rapid)
+	// SliceSize is the slice size actually accepted by the endpoint; the CAS
+	// must record this value (it may differ from the formula's guess).
+	SliceSize int64
 }
 
 // streamWindow bounds how many slices are held in memory at once
@@ -96,7 +99,6 @@ type uploadJob struct {
 // its upload finished (or, on 秒传, until it was hashed).
 func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	size := f.entry.Size
-	partCount := cas.ExpectedParts(size, sliceSize)
 
 	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
 	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
@@ -108,11 +110,19 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 
 	// Open the upload session first: it reports whether the cloud already
 	// has the data (秒传), which lets us skip sending parts entirely.
-	session, err := c.BeginUpload(ctx, parentID, f.entry.Name, size, sliceSize)
+	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, size, sliceSize)
 	if err != nil {
 		return nil, err
 	}
+	if acceptedSlice > 0 && acceptedSlice != sliceSize {
+		// The endpoint rejected the preferred slice size; adopt the accepted
+		// one so part count, digests and partInfo all agree.
+		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
+			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
+		sliceSize = acceptedSlice
+	}
 	rapid := session.Rapid
+	partCount := cas.ExpectedParts(size, sliceSize)
 	if rapid {
 		ar.setRapid(true)
 		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
@@ -399,6 +409,7 @@ func (e *Engine) streamTransfer(ctx context.Context, ar *ActiveRun, q *quark.Cli
 		Hashes:     hashes,
 		UploadedID: entry.ID,
 		Rapid:      rapid,
+		SliceSize:  sliceSize,
 	}
 	if dur > 0 {
 		res.DownSpeed = int64(float64(downBytes.Load()) / dur)

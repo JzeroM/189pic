@@ -105,8 +105,7 @@ type fetchedSliceData struct {
 // Nothing touches disk, and the reader never waits for the uploader.
 func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads, readN int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	size := f.entry.Size
-	partCount := cas.ExpectedParts(size, sliceSize)
-	if partCount == 0 {
+	if size <= 0 || sliceSize <= 0 {
 		return nil, fmt.Errorf("无效的文件大小: %d", size)
 	}
 	if readN < 1 {
@@ -122,11 +121,19 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
-	session, err := c.BeginUpload(ctx, parentID, f.entry.Name, size, sliceSize)
+	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, size, sliceSize)
 	if err != nil {
 		return nil, err
 	}
+	if acceptedSlice > 0 && acceptedSlice != sliceSize {
+		// The endpoint rejected the preferred slice size; adopt the accepted
+		// one so part count, digests and partInfo all agree.
+		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
+			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
+		sliceSize = acceptedSlice
+	}
 	rapid := session.Rapid
+	partCount := cas.ExpectedParts(size, sliceSize)
 	if rapid {
 		ar.setRapid(true)
 		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
@@ -317,6 +324,7 @@ func (e *Engine) streamTransferHybrid(ctx context.Context, ar *ActiveRun, q *qua
 		Hashes:     hashes,
 		UploadedID: entry.ID,
 		Rapid:      rapid,
+		SliceSize:  sliceSize,
 	}
 	if dur > 0 {
 		res.DownSpeed = int64(float64(downBytes.Load()) / dur)

@@ -116,6 +116,8 @@ size > 999 × 10 MiB          → 从 50 MiB 起，按 10 MiB 倍数递增，保
 
 文件本体是上述 JSON 的 base64（无换行）。标准五字段的旧 CAS 仍可被解析。
 
+> **大文件分片自动探测**：189 端点对 `sliceSize` 的校验并不等于"片数达标"（例如 19.5 GiB 用 50 MiB 会被拒 `InvalidPartSize`）。本项目在 `initMultiUpload` 被拒时按档位阶梯（50 → 100 → 200 → 400 → 800 MiB）自动重试，取服务端真正接受的值，并把该值写入 `.cas` 的 `slice_size`（恢复端据此对齐）。也可用 `Q2T_SLICE_SIZE_MB` 直接固定档位。
+>
 > 注意：`.cas` 只保存秒传特征，不保存文件数据。云端数据被清理或风控后可能无法恢复；请勿把 `.cas` 当作唯一备份。
 
 ### 用 OpenList-CAS / 上游 OpenList 恢复的兼容性
@@ -204,6 +206,7 @@ DATA_DIR=./data PORT=8023 ./q2tcas
 | `Q2T_TRANSFER_MODE` | 网页设置→`hybrid` | 传输通道：`hybrid` / `single` / `parallel` / `auto` |
 | `Q2T_READ_CONCURRENCY` | 网页设置→`3` | 混合通道读并发（1~16） |
 | `Q2T_UPLOAD_FETCH_BATCH` | `2` | 每批取几个分片的签名上传地址（越小上传起得越早） |
+| `Q2T_SLICE_SIZE_MB` | 空 | 固定分片档位（逗号分隔，如 `100,200`），用于与官方客户端精确对齐 |
 | `Q2T_STALL_TIMEOUT` | `60` | 传输停滞多少秒后中止重试 |
 
 数据目录结构：
