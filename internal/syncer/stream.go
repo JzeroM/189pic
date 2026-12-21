@@ -7,6 +7,11 @@ import (
 	"github.com/JzeroM/189pic/internal/cas"
 )
 
+// downPartSize is the fixed download chunk size (upstream net.Downloader
+// PartSize; the quark link uses 10 MiB). The whole-file Downloader pipelines
+// `readN` of these chunks continuously.
+const downPartSize = 10 << 20 // 10 MiB
+
 // streamResult is the outcome of one streaming transfer.
 type streamResult struct {
 	Hashes     *cas.Hashes

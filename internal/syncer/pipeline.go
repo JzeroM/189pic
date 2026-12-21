@@ -15,6 +15,7 @@ import (
 	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/udownload"
 	"github.com/JzeroM/189pic/internal/umem"
 )
 
@@ -226,6 +227,33 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		}()
 	}
 
+	// ---- whole-file sequential download (upstream net.Downloader stream) ----
+	// Parallel chunk fetch → ordered stream; StreamSectionReader slices it.
+	gctx, guard := newStallGuard(tCtx, stallTimeout(), nil)
+	defer guard.close()
+	down := udownload.New(udownload.Config{
+		Concurrency: readN,
+		PartSize:    downPartSize,
+		Limiter:     globalConnLimiter(),
+		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
+			rc, err := q.FetchRange(ctx, info, s, l)
+			if err != nil {
+				return nil, err
+			}
+			return &throttledReader{ctx: ctx, r: rc, lim: dlLim}, nil
+		},
+		Touch:   guard.touch,
+		OnBytes: func(n int64) { downBytes.Add(n) },
+	})
+	// ResumableReader (upstream stream.ResumableReader) wraps the whole-file
+	// Downloader stream and auto-resumes from its offset if it breaks mid-file.
+	resum, rerr := udownload.NewResumableReader(gctx, down.Download, 0, size)
+	if rerr != nil {
+		return nil, fmt.Errorf("建立下载流失败: %w", rerr)
+	}
+	defer resum.Close()
+	ssr := newStreamSectionReader(resum, store)
+
 	// ---- read side: ONE sequential reader, strictly in slice order ----
 	readErr := func() error {
 		for idx := 0; idx < partCount; idx++ {
@@ -242,15 +270,10 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 			if startOff+segLen > size {
 				segLen = size - startOff
 			}
-			blk, err := store.Get(segLen)
+			blk, err := ssr.Next(segLen)
 			if err != nil {
 				releaseSlot()
-				return fmt.Errorf("分配分片缓冲失败: %w", err)
-			}
-			if err := fetchSliceInto(tCtx, q, info, startOff, blk, readN, &downBytes, dlLim); err != nil {
-				store.Put(blk)
-				releaseSlot()
-				return fmt.Errorf("下载分片 %d 失败: %w", idx+1, err)
+				return fmt.Errorf("读取分片 %d 失败: %w", idx+1, err)
 			}
 			// Hash strictly in order and derive this part's digest in one pass.
 			h := md5.New()

@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/udownload"
 	"golang.org/x/time/rate"
 )
@@ -55,53 +54,6 @@ func setGlobalMaxConn(n int) {
 		connN = n
 		cfgMaxN = n
 	}
-}
-
-// fetchSliceInto fills blk with the byte range [start, start+blk.Size()) using
-// the upstream-style Downloader: parallel chunk fetches, per-chunk retry with
-// classification + jitter, a global connection cap, and Range validation /
-// 200-fallback (via uhttp) so a misbehaving CDN can never corrupt the slice.
-func fetchSliceInto(ctx context.Context, q *quark.Client, info quark.DownloadInfo, start int64, blk block, concurrency int, downBytes *atomic.Int64, dlLim *rate.Limiter) error {
-	size := blk.Size()
-	if size == 0 {
-		return nil
-	}
-	gctx, guard := newStallGuard(ctx, stallTimeout(), nil)
-	defer guard.close()
-
-	// Split the slice into `concurrency` chunks (not a fixed PartSize) so the
-	// read-concurrency setting is fully effective: a 20 MiB slice with readN=3
-	// becomes 3 parallel range GETs, matching upstream's effective parallelism
-	// and smoothing per-connection CDN throttling. (A fixed 10 MiB PartSize
-	// would yield only 2 chunks for a 20 MiB slice — half the intended
-	// parallelism and much burstier.)
-	partSize := (size + int64(concurrency) - 1) / int64(concurrency)
-	if partSize < 1 {
-		partSize = 1
-	}
-	d := udownload.New(udownload.Config{
-		Concurrency: concurrency,
-		PartSize:    partSize,
-		Limiter:     globalConnLimiter(),
-		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
-			rc, err := q.FetchRange(ctx, info, s, l)
-			if err != nil {
-				return nil, err
-			}
-			return &throttledReader{ctx: ctx, r: rc, lim: dlLim}, nil
-		},
-		Touch: guard.touch,
-		OnBytes: func(n int64) {
-			if downBytes != nil {
-				downBytes.Add(n)
-			}
-		},
-	})
-	err := d.FetchRange(gctx, start, blk, size)
-	if serr := guard.stalledErr(); serr != nil {
-		return serr
-	}
-	return err
 }
 
 // seekCounter is a Seekable byte counter with optional upload rate limiting:
