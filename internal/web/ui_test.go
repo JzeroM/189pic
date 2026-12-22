@@ -220,3 +220,57 @@ func TestIncludeRulesUI(t *testing.T) {
 		}
 	}
 }
+
+// TestFilePhaseLabelsUI pins the extra file phases: preparation, link fetch
+// and retry back-off each get a label, and a running file that stops updating
+// shows the per-file stall badge next to its speeds.
+func TestFilePhaseLabelsUI(t *testing.T) {
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"prepare: '🔍 准备中'",
+		"link: '🔗 获取直链'",
+		"retry: '⏳ 退避重试'",
+		"⚠ 停滞·重试中",
+		"f.stalled",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	// Both renderers must honour the flag: the overview card rows and the
+	// expandable file queue.
+	if strings.Count(string(js), "f.stalled") < 2 {
+		t.Fatal("both renderFiles and renderQueueRow must render the stall badge")
+	}
+}
+
+// TestMaxConnSettingUI: the connection budget keeps its customisation entry
+// (env > web setting > default 64) and the placeholder documents the new
+// default instead of the old 16 that the per-job parallel count outgrew.
+func TestMaxConnSettingUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(html), `id="maxConn"`) {
+		t.Fatal("index.html must keep the 最大并发连接 input")
+	}
+	if !strings.Contains(string(html), "默认 64") {
+		t.Fatal("index.html maxConn placeholder must document the default 64")
+	}
+	if strings.Contains(string(html), "默认 16") {
+		t.Fatal("index.html still documents the stale default 16")
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"maxConn: Number($('#maxConn').value) || 0", "$('#maxConn').value = s.maxConn || ''"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}

@@ -293,13 +293,14 @@
       const state = f.status === 'failed'
         ? '<span class="speed-badge rapid">失败</span>'
         : phaseLabel(f.phase);
+      const stall = f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : '';
       return `<div class="file-row${f.status === 'failed' ? ' bad' : ''}">
         <div class="file-row-head">
           <span class="file-name" title="${esc(f.path || f.name)}">${esc(f.name)}</span>
           <span class="file-pct">${pct}%</span>
         </div>
         <div class="progress thin"><i style="width:${pct}%"></i></div>
-        <div class="file-row-meta">${state} ${speeds.join(' ')}${etaText(f.eta)}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
+        <div class="file-row-meta">${state} ${speeds.join(' ')}${stall}${etaText(f.eta)}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
       </div>`;
     }).join('') + `</div>`;
   }
@@ -420,6 +421,7 @@
     return {
       download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中',
       stream: '⬇/⬆ 流式传输中', cas: '📝 生成 CAS',
+      prepare: '🔍 准备中', link: '🔗 获取直链', retry: '⏳ 退避重试',
     }[phase] || '';
   }
 
@@ -515,7 +517,7 @@
         </span>
       </div>
       <div class="progress thin"><i style="width:${pct}%"></i></div>
-      <div class="file-row-meta">${stateText} ${speeds.join(' ')}${f.eta >= 0 ? etaText(f.eta) : ''}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
+      <div class="file-row-meta">${stateText} ${speeds.join(' ')}${f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : ''}${f.eta >= 0 ? etaText(f.eta) : ''}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
     </div>`;
   }
 

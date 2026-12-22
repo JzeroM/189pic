@@ -24,6 +24,11 @@ const (
 	washDefaultTailBytes int64 = 4096
 )
 
+// MaxConnLimit is the single source of truth for the maximum-connections
+// ceiling: the web form clamps to it and the Q2T_MAX_CONN env var clamps to
+// the same value (the env var used to be unbounded).
+const MaxConnLimit = 128
+
 // Config is the persisted application configuration.
 type Config struct {
 	AdminPasswordHash string          `json:"adminPasswordHash"`
@@ -43,7 +48,7 @@ type Config struct {
 	// buffer store spills to disk rather than eat below this. 0 = default (256).
 	MinFreeMemMB int `json:"minFreeMemMB"`
 	// MaxConn caps concurrent chunk fetches process-wide (upstream
-	// ConcurrencyLimit). 0 = default (16).
+	// ConcurrencyLimit). 0 = default (64); clamped to MaxConnLimit.
 	MaxConn int `json:"maxConn"`
 	// DownLimitKbps / UpLimitKbps throttle transfer bandwidth (KiB/s, 0 = off).
 	DownLimitKbps int `json:"downLimitKbps"`

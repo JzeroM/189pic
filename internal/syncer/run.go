@@ -144,7 +144,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	}
 	st.ledger = ledgerFromScan(files, videoExts, e.st)
 	ar.setTotal(len(files))
-	ar.initFiles(files)
+	ar.initFiles(files, e.jobFileParallelFor(job))
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
@@ -315,6 +315,9 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	ar := st.ar
 	casName := cas.FileName(f.entry.Name)
 	rel := path.Join(f.relDir, f.entry.Name)
+	// Pure computation (no directory id needed), so it can be resolved before
+	// any Tianyi call: failEarly below needs it for the run record.
+	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 	itemID := int64(0)
 
 	// stopOutcome handles a stop that lands before/while the transfer runs:
@@ -335,23 +338,39 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		return sts
 	}
 
+	// failEarly records a failure raised BEFORE the run item exists (target
+	// directory preparation, directory listing). Those paths used to return
+	// "failed" with only a log line: no reason on the file row and no entry at
+	// all in the run record.
+	failEarly := func(msg string) string {
+		if itemID == 0 && e.st != nil {
+			itemID, _ = e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
+		}
+		ar.setFileDetail(rel, msg, "prepare")
+		e.logs.Error(ar.RunID, "%s: %s", f.entry.Name, msg)
+		if itemID > 0 {
+			_ = e.st.UpdateRunItem(itemID, "failed", ar.Snapshot().Progress, msg, true)
+		}
+		return "failed"
+	}
+
+	ar.setFileDetail(rel, "准备目标目录…", "prepare")
 	dirID, err := st.targetDir(ctx, f.relDir)
 	if err != nil {
 		if ctx.Err() != nil {
 			return stopOutcome("")
 		}
-		e.logs.Error(ar.RunID, "准备目录失败 %s: %v", f.relDir, err)
-		return "failed"
+		return failEarly("准备目标目录失败: " + err.Error())
 	}
+	ar.setFileDetail(rel, "读取目标目录文件列表…", "prepare")
 	if lerr := st.loadCASNames(ctx, dirID, f.relDir); lerr != nil {
 		if ctx.Err() != nil {
 			return stopOutcome("")
 		}
-		e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
-		return "failed"
+		return failEarly("读取天翼目录失败: " + lerr.Error())
 	}
-	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 
+	ar.setFileDetail(rel, "检查同步记录…", "prepare")
 	done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
 	if err != nil {
 		e.logs.Warn(ar.RunID, "读取同步记录失败: %v", err)
@@ -402,7 +421,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		ar.updateFile(rel, down, up, downSpeed, upSpeed)
 		ar.setFileDetail(rel, fmt.Sprintf("⬇ %s / %s · %s　⬆ %s · %s",
 			humanBytes(down), humanBytes(f.entry.Size), humanSpeed(downSpeed),
-			humanBytes(up), humanSpeed(upSpeed)), "")
+			humanBytes(up), humanSpeed(upSpeed)), "stream")
 		if time.Since(lastLog) >= uploadLogInterval() {
 			lastLog = time.Now()
 			e.logs.Info(ar.RunID, "传输进度：⬇ %s / %s · %s　⬆ %s · %s",

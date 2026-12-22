@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +46,12 @@ func clampReadConcurrency(n int) int {
 	}
 	return n
 }
+
+// stallHintTimeout is how long a running file may go without a progress
+// update before it is flagged as stalled. It feeds BOTH the job-level stall
+// badge in the progress ticker and the per-file hint computed lazily in
+// ActiveRun.Snapshot, so the two can never disagree.
+const stallHintTimeout = 20 * time.Second
 
 // uploadJob is one hashed slice handed from the sequential reader to an upload
 // worker (upstream 189pc's Before → Do split).
@@ -87,6 +94,8 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}
 	ar.setChannel(fmt.Sprintf("顺序流水线/读%d", readN))
 
+	rel := path.Join(f.relDir, f.entry.Name)
+	ar.setFileDetail(rel, "获取下载直链…", "link")
 	linkCtx, linkCancel := context.WithTimeout(ctx, 60*time.Second)
 	link, headers, err := q.DownloadLink(linkCtx, f.entry.FID)
 	linkCancel()
@@ -95,6 +104,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
+	ar.setFileDetail(rel, "初始化上传会话…", "link")
 	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, finalSize, sliceSize)
 	if err != nil {
 		return nil, err
@@ -128,9 +138,9 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	if minFreeMB > 0 {
 		umem.SetMinFree(uint64(minFreeMB) << 20) // adaptive-memory floor
 	}
-	if maxConn > 0 {
-		setGlobalMaxConn(maxConn) // process-wide connection cap
-	}
+	// Always push the stored setting (0 = unset → env/default) so clearing the
+	// web field takes effect instead of leaving the old cap in place.
+	setGlobalMaxConn(maxConn)
 	dlLim := newRateLimiter(downKB, "Q2T_DOWN_LIMIT_KBPS") // download throttle
 	upLim := newRateLimiter(upKB, "Q2T_UP_LIMIT_KBPS")     // upload throttle
 	if washPlan != nil {
@@ -204,7 +214,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 					// mistaken for a dead transfer (the old stall-restart loop).
 					guard.touch()
 				}
-				ar.setStalled(now.Sub(lastMove) > 20*time.Second)
+				ar.setStalled(now.Sub(lastMove) > stallHintTimeout)
 				if onProgress != nil {
 					onProgress(d, u, smoothD, smoothU)
 				}

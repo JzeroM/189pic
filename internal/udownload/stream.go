@@ -87,13 +87,14 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 	if length <= 0 {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	// Global connection limit held for the whole stream (upstream download()
-	// Acquire at entry, Release when the body is closed).
-	if err := d.cfg.Limiter.Acquire(ctx); err != nil {
-		return nil, err
-	}
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { d.cfg.Limiter.Release() }) }
+	// No global slot is taken for the whole stream: upstream download() holds
+	// one at entry, but it has no per-chunk billing — we do (fetchChunkBuffer /
+	// fetchOnce). Holding an extra stream-lifetime slot here double-charged
+	// every file (1 + readConcurrency slots instead of readConcurrency), so
+	// parallel × (1+readN) could exceed the budget while real in-flight
+	// requests were well below it. Billing rule: one slot per in-flight HTTP
+	// request. When slots are scarce the chunk layer queues (Acquire) instead
+	// of failing.
 
 	// maxPart + single-chunk fast path (upstream download() maxPart==1).
 	maxPart := 1
@@ -105,12 +106,8 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		conc = maxPart
 	}
 	if maxPart == 1 {
-		rc, err := d.fetchOnce(ctx, start, length, 0, length)
-		if err != nil {
-			release()
-			return nil, err
-		}
-		return &releaseReader{ReadCloser: rc, release: release}, nil
+		// fetchOnce → fetchChunkBuffer acquires/releases the request slot itself.
+		return d.fetchOnce(ctx, start, length, 0, length)
 	}
 
 	wctx, wcancel := context.WithCancel(ctx)
@@ -255,7 +252,7 @@ func (d *Downloader) Download(ctx context.Context, start, length int64) (io.Read
 		close(allDone)
 	}()
 
-	return &streamReader{ReadCloser: pr, cancel: wcancel, release: release, done: allDone}, nil
+	return &streamReader{ReadCloser: pr, cancel: wcancel, done: allDone}, nil
 }
 
 // fetchOnce fetches a single chunk (fast path) with retry and total-size check.
@@ -294,15 +291,13 @@ func (d *Downloader) fetchChunkBuffer(ctx context.Context, absStart int64, buf B
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// errCancelConcurrency: 429 over the global budget → shrink + retry.
-		if err := d.cfg.Limiter.TryAcquire(); err != nil {
-			if errors.Is(err, ErrTooManyRequests) {
-				st.shrink()
-				d.noteOverload()
-				lastErr = err
-				continue
-			}
-			return err
+		// Slot wait: queue for a global connection slot instead of failing.
+		// A slot shortage is a LOCAL capacity issue, not upstream overload —
+		// it must not shrink this stream's concurrency or raise the global
+		// back-off (that used to slow every file down). Real 429/5xx overload
+		// is still classified below via d.classify.
+		if err := d.cfg.Limiter.Acquire(ctx); err != nil {
+			return err // ctx canceled (stop / stall guard)
 		}
 		rc, err := d.cfg.Fetch(ctx, absStart, n)
 		if err != nil {
@@ -368,17 +363,6 @@ func (d *Downloader) classify(err error) error {
 	return errNeedRetry
 }
 
-// releaseReader releases the global stream slot on Close.
-type releaseReader struct {
-	io.ReadCloser
-	release func()
-}
-
-func (r *releaseReader) Close() error {
-	r.release()
-	return r.ReadCloser.Close()
-}
-
 // bufferReadCloser returns a buffer to its store on Close (single-chunk path).
 type bufferReadCloser struct {
 	buf    Buffer
@@ -392,16 +376,14 @@ func (b *bufferReadCloser) Close() error {
 	return nil
 }
 
-// streamReader wraps the pipe reader so Close cancels fetchers, releases the
-// global stream slot AND waits for every internal goroutine to exit before
-// returning. The caller frees the mmap-backed buffer store right after Close,
-// so a late write into an unmapped block must be impossible (that race was the
-// "program restart" SIGSEGV).
+// streamReader wraps the pipe reader so Close cancels fetchers and waits for
+// every internal goroutine to exit before returning. The caller frees the
+// mmap-backed buffer store right after Close, so a late write into an unmapped
+// block must be impossible (that race was the "program restart" SIGSEGV).
 type streamReader struct {
 	io.ReadCloser
-	cancel  context.CancelFunc
-	release func()
-	done    <-chan struct{}
+	cancel context.CancelFunc
+	done   <-chan struct{}
 }
 
 func (s *streamReader) Close() error {
@@ -409,9 +391,6 @@ func (s *streamReader) Close() error {
 	err := s.ReadCloser.Close() // unblock the assembler's pipe writes
 	if s.done != nil {
 		<-s.done // wait for feeder/workers/closer/assembler to all exit
-	}
-	if s.release != nil {
-		s.release()
 	}
 	return err
 }

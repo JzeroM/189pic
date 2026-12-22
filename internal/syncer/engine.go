@@ -64,6 +64,13 @@ type FileProgress struct {
 	Rapid     bool    `json:"rapid"`
 	Status    string  `json:"status"` // queued / running / success / skipped / failed / canceled
 	Detail    string  `json:"detail"`
+	// UpdatedAt is the unix-ms time of the last write to this file (progress,
+	// detail or phase). Snapshot uses it to flag a running file that has gone
+	// quiet — the per-file counterpart of the job-level stall badge.
+	UpdatedAt int64 `json:"updatedAt"`
+	// Stalled is computed lazily in Snapshot (never stored): true when a
+	// running file has had no update for stallHintTimeout.
+	Stalled bool `json:"stalled"`
 }
 
 // Snapshot is a JSON friendly view of an ActiveRun.
@@ -533,12 +540,18 @@ func (a *ActiveRun) Snapshot() Snapshot {
 	defer a.mu.Unlock()
 	files := make([]FileProgress, 0, len(a.order))
 	running := 0
+	nowMs := time.Now().UnixMilli()
 	for _, rel := range a.order {
 		fp := a.files[rel]
 		if fp == nil {
 			continue
 		}
-		files = append(files, *fp)
+		c := *fp
+		// Per-file stall hint: a running file with no recent update. Terminal
+		// states are never flagged (they are finished, not wedged).
+		c.Stalled = c.Status == "running" && c.UpdatedAt > 0 &&
+			nowMs-c.UpdatedAt > stallHintTimeout.Milliseconds()
+		files = append(files, c)
 		if fp.Status == "running" {
 			running++
 		}
@@ -568,6 +581,9 @@ func (a *ActiveRun) Snapshot() Snapshot {
 	}
 }
 
+// touchLocked refreshes one file's last-update stamp (callers hold a.mu).
+func touchLocked(fp *FileProgress) { fp.UpdatedAt = time.Now().UnixMilli() }
+
 // beginFile transitions a file into running (parallel-aware). Files queued by
 // initFiles keep their position in the queue; direct calls in unit tests still
 // register a new entry.
@@ -582,6 +598,7 @@ func (a *ActiveRun) beginFile(rel, name string, size int64) {
 	a.files[rel] = &FileProgress{
 		Name: name, Path: rel, Size: size, Status: "running", Phase: "stream", ETA: -1,
 	}
+	touchLocked(a.files[rel])
 	if a.current == "" {
 		a.current = name
 	}
@@ -604,6 +621,7 @@ func (a *ActiveRun) requeueFile(rel string) {
 		fp.DownSpeed, fp.UpSpeed = 0, 0
 		fp.Rapid = false
 		fp.Detail = "已手动停止，重新排队"
+		touchLocked(fp)
 		// Move to the tail of the waiting queue display order.
 		for i, r := range a.order {
 			if r == rel {
@@ -680,6 +698,7 @@ func (a *ActiveRun) updateFile(rel string, down, up int64, downSpeed, upSpeed fl
 			}
 		}
 		fp.ETA = streamETA(fp.Size, down, up, downSpeed, upSpeed)
+		touchLocked(fp)
 	}
 	a.aggregateLocked()
 	a.mu.Unlock()
@@ -690,6 +709,7 @@ func (a *ActiveRun) setFileSpeeds(rel string, downSpeed, upSpeed float64) {
 	a.mu.Lock()
 	if fp := a.files[rel]; fp != nil {
 		fp.DownSpeed, fp.UpSpeed = downSpeed, upSpeed
+		touchLocked(fp)
 	}
 	a.aggregateLocked()
 	a.mu.Unlock()
@@ -703,6 +723,7 @@ func (a *ActiveRun) setFileDetail(rel, detail, phase string) {
 		if phase != "" {
 			fp.Phase = phase
 		}
+		touchLocked(fp)
 	}
 	a.mu.Unlock()
 }
@@ -718,6 +739,7 @@ func (a *ActiveRun) setFileProgress(rel string, p int) {
 	a.mu.Lock()
 	if fp := a.files[rel]; fp != nil {
 		fp.Progress = p
+		touchLocked(fp)
 	}
 	a.aggregateLocked()
 	a.mu.Unlock()
@@ -736,6 +758,10 @@ func (a *ActiveRun) finishFile(rel, status string) {
 			if fp.Detail == "" {
 				fp.Detail = "已停止"
 			}
+		} else if status == "failed" && fp.Detail == "" {
+			// Never leave a failed file without a reason: every failure path
+			// writes one, but a missing reason is worse than an honest "unknown".
+			fp.Detail = "失败（原因未记录）"
 		}
 		fp.DownSpeed, fp.UpSpeed = 0, 0
 	}

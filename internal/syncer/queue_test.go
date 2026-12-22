@@ -33,7 +33,7 @@ func testQueueFiles(dir string, names ...string) []sourceFile {
 func TestActiveRunQueueLifecycle(t *testing.T) {
 	files := testQueueFiles("d", "a.mkv", "b.mkv")
 	ar := &ActiveRun{JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
-	ar.initFiles(files)
+	ar.initFiles(files, 4)
 	snap := ar.Snapshot()
 	if len(snap.Files) != 2 || snap.Files[0].Status != "queued" || snap.Files[1].Status != "queued" {
 		t.Fatalf("initial queue = %+v", snap.Files)
@@ -90,7 +90,7 @@ func TestRunFileQueueLimitsConcurrency(t *testing.T) {
 	logs, _ := logx.New("")
 	e := &Engine{logs: logs}
 	ar := &ActiveRun{JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
-	ar.initFiles(files)
+	ar.initFiles(files, 4)
 	st := &runState{job: &store.Job{ID: 1, FileParallel: 2}, ar: ar}
 
 	var cur, maxCur int32
@@ -130,7 +130,7 @@ func TestRunFileQueueSingleFileStopRequeuesTail(t *testing.T) {
 	logs, _ := logx.New("")
 	e := &Engine{logs: logs, active: map[int64]*ActiveRun{}}
 	ar := &ActiveRun{JobID: 1, JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
-	ar.initFiles(files)
+	ar.initFiles(files, 4)
 	st := &runState{job: &store.Job{ID: 1, FileParallel: 2}, ar: ar}
 	e.active[1] = ar
 
@@ -215,7 +215,7 @@ func TestRunFileQueueTaskStopCancelsQueued(t *testing.T) {
 	logs, _ := logx.New("")
 	e := &Engine{logs: logs}
 	ar := &ActiveRun{JobID: 1, JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
-	ar.initFiles(files)
+	ar.initFiles(files, 4)
 	st := &runState{job: &store.Job{ID: 1, FileParallel: 1}, ar: ar}
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan string, 4)

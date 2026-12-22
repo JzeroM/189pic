@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/store"
 )
 
 // errFileStop is the cancel cause used by the per-file stop button: the
@@ -23,8 +26,14 @@ type queueResult struct {
 }
 
 // initFiles registers every scanned file as waiting so the task queue shows
-// the full workload before workers acquire concurrency slots.
-func (a *ActiveRun) initFiles(files []sourceFile) {
+// the full workload before workers acquire concurrency slots. parallel is the
+// job's file-parallel limit, shown in the waiting hint so "why is this one
+// sitting at zero speed" is answerable from the row itself.
+func (a *ActiveRun) initFiles(files []sourceFile, parallel int) {
+	if parallel < 1 {
+		parallel = 1
+	}
+	hint := fmt.Sprintf("排队等待空闲名额（并行 %d）", parallel)
 	a.mu.Lock()
 	a.files = make(map[string]*FileProgress, len(files))
 	a.order = make([]string, 0, len(files))
@@ -37,7 +46,7 @@ func (a *ActiveRun) initFiles(files []sourceFile) {
 		a.files[rel] = &FileProgress{
 			Name: f.entry.Name, Path: rel, Size: f.entry.Size,
 			Status: "queued", Phase: "queued", ETA: -1,
-			Detail: "排队等待空闲名额",
+			Detail: hint, UpdatedAt: time.Now().UnixMilli(),
 		}
 	}
 	if len(a.order) > 0 {
@@ -72,17 +81,33 @@ func (e *Engine) runFileQueue(ctx context.Context, st *runState, files []sourceF
 
 // runFileQueueWith is the scheduler core with an injectable file processor so
 // queue/concurrency/stop behaviour can be unit-tested deterministically.
-func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sourceFile, process func(context.Context, *runState, sourceFile) string) {
-	job := st.job
-	ar := st.ar
+// jobFileParallelFor resolves a job's effective file-parallel limit (the job
+// setting, falling back to the global setting). One place so the queue
+// scheduler, the waiting hint and the connection-budget log agree.
+func (e *Engine) jobFileParallelFor(job *store.Job) int {
 	fallback := 0
 	if e.st != nil {
 		fallback = e.st.Config().FileParallel
 	}
-	parallel := jobFileParallel(job.FileParallel, fallback)
+	return jobFileParallel(job.FileParallel, fallback)
+}
+
+func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sourceFile, process func(context.Context, *runState, sourceFile) string) {
+	job := st.job
+	ar := st.ar
+	parallel := e.jobFileParallelFor(job)
+	readN := readConcurrency(0)
+	if e.st != nil {
+		readN = readConcurrency(e.st.Config().ReadConcurrency)
+	}
 	if e.logs != nil {
 		e.logs.Info(ar.RunID, "本任务并行文件数：%d", parallel)
 	}
+	// Connection budget: real in-flight requests are bounded by
+	// parallel × readN, so register the demand for an oversubscription
+	// warning and release it when the queue drains.
+	e.acquireConnCapacity(ar.RunID, parallel, readN)
+	defer e.releaseConnCapacity(ar.RunID)
 
 	queue := append([]sourceFile(nil), files...)
 	buf := parallel

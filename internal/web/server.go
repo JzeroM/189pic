@@ -731,8 +731,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			if n < 0 {
 				n = 0
 			}
-			if n > 128 {
-				n = 128
+			if n > store.MaxConnLimit {
+				n = store.MaxConnLimit
 			}
 			c.MaxConn = n
 		}

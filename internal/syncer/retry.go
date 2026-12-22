@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ var backoffDelays = []time.Duration{
 func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, washPlan *wash.Plan, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	attempts := len(backoffDelays) + 1
 	var lastErr error
+	rel := path.Join(f.relDir, f.entry.Name)
 
 	readN := readConcurrency(0)
 	if e.st != nil {
@@ -49,6 +51,8 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 			delay := backoffDelays[attempt-1]
 			e.logs.Warn(ar.RunID, "%s 第 %d 次失败（%s），%s 后重试并重新获取下载直链",
 				f.entry.Name, attempt, shortErr(lastErr), delay)
+			ar.setFileDetail(rel, fmt.Sprintf("第 %d 次失败（%s），%s 后重试",
+				attempt, shortErr(lastErr), delay), "retry")
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
