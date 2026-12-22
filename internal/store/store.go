@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +49,18 @@ type Config struct {
 	// ReadConcurrency is how many range streams feed the read side of the
 	// hybrid channel (mirrors OpenList's Link.Concurrency). 0 = default (3).
 	ReadConcurrency int `json:"readConcurrency"`
+	// MetaGating gates source deletion for TV seasons: source videos and
+	// folders are only removed once the season's final episode has its CAS
+	// (identified via Douban first, TMDB fallback). Movies delete as soon as
+	// their CAS exists. Enabled unless explicitly turned off.
+	MetaGating bool `json:"metaGating"`
+	// DoubanCookie is an optional cookie string for Douban lookups.
+	DoubanCookie string `json:"doubanCookie"`
+	// TMDBAPIKey is an optional TMDB key (v3 api_key or v4 bearer token).
+	TMDBAPIKey string `json:"tmdbAPIKey"`
+	// MetaProxy is an optional proxy URL for TMDB lookups only
+	// (http/https/socks5 with optional user:pass); Douban runs direct.
+	MetaProxy string `json:"metaProxy"`
 }
 
 // Job is a sync task.
@@ -69,6 +82,10 @@ type Job struct {
 
 	DeleteSource    bool `json:"deleteSource"`
 	SkipExistingCAS bool `json:"skipExistingCas"`
+	// CleanupDirs deletes processed source folders bottom-up (each folder
+	// only once every video under it has its CAS). Never deletes the source
+	// root. Only effective together with DeleteSource.
+	CleanupDirs bool `json:"cleanupDirs"`
 	// Paused marks a job stopped by the user: automatic triggers stay off
 	// until the user runs it again ("立即运行").
 	Paused    bool      `json:"paused"`
@@ -217,6 +234,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'cron'`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN cleanup_dirs INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -231,6 +249,14 @@ CREATE TABLE IF NOT EXISTS done (
   done_at INTEGER NOT NULL,
   PRIMARY KEY (job_id, src_path, target_path)
 );
+CREATE TABLE IF NOT EXISTS meta_cache (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  total_episodes INTEGER NOT NULL DEFAULT 0,
+  provider TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
 `)
 	return err
 }
@@ -240,12 +266,20 @@ func (s *Store) loadConfig() error {
 	err := s.db.QueryRow(`SELECT v FROM settings WHERE k = 'config'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.cfg = Config{}
+		s.cfg.MetaGating = true // metadata gating on by default
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal([]byte(raw), &s.cfg)
+	if err := json.Unmarshal([]byte(raw), &s.cfg); err != nil {
+		return err
+	}
+	// Configs saved before the field existed default to gating enabled.
+	if !strings.Contains(raw, `"metaGating"`) {
+		s.cfg.MetaGating = true
+	}
+	return nil
 }
 
 // Config returns a copy of the configuration.
@@ -283,7 +317,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 func (s *Store) Jobs() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts,
 		trigger_mode, cron, interval_minutes,
-		delete_source, skip_existing_cas, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
+		delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -291,16 +325,17 @@ func (s *Store) Jobs() ([]Job, error) {
 	var out []Job
 	for rows.Next() {
 		var j Job
-		var enabled, del, skip, paused int
+		var enabled, del, skip, cleanup, paused int
 		var created, updated int64
 		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
-			&del, &skip, &paused, &j.Threads, &created, &updated); err != nil {
+			&del, &skip, &cleanup, &paused, &j.Threads, &created, &updated); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled == 1
 		j.DeleteSource = del == 1
 		j.SkipExistingCAS = skip == 1
+		j.CleanupDirs = cleanup == 1
 		j.Paused = paused == 1
 		if j.TriggerMode == "" {
 			j.TriggerMode = "cron"
@@ -339,6 +374,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.SkipExistingCAS {
 		skip = 1
 	}
+	cleanup := 0
+	if j.CleanupDirs {
+		cleanup = 1
+	}
 	if j.Paused {
 		paused = 1
 	}
@@ -354,11 +393,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts,
 			trigger_mode, cron, interval_minutes,
-			delete_source, skip_existing_cas, paused, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
-			del, skip, paused, j.Threads, now, now)
+			del, skip, cleanup, paused, j.Threads, now, now)
 		if err != nil {
 			return 0, err
 		}
@@ -366,10 +405,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	}
 	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
-		delete_source=?, skip_existing_cas=?, paused=?, threads=?, updated_at=? WHERE id=?`,
+		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, threads=?, updated_at=? WHERE id=?`,
 		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
-		del, skip, paused, j.Threads, now, j.ID)
+		del, skip, cleanup, paused, j.Threads, now, j.ID)
 	return j.ID, err
 }
 

@@ -3,6 +3,8 @@ package store
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/JzeroM/189pic/internal/meta"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -211,5 +213,52 @@ func TestFailRunningRuns(t *testing.T) {
 	run, _ := st.Run(runID)
 	if run.Status != "failed" || run.Error == "" {
 		t.Fatalf("run not failed: %+v", run)
+	}
+}
+
+func TestJobCleanupDirsRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.SaveJob(&Job{Name: "j", SourcePath: "/s", TargetPath: "/t", TriggerMode: "interval", DeleteSource: true, CleanupDirs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Job(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !j.CleanupDirs || !j.DeleteSource {
+		t.Fatalf("cleanup_dirs not persisted: %+v", j)
+	}
+	j.CleanupDirs = false
+	if _, err := s.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	j2, _ := s.Job(id)
+	if j2.CleanupDirs {
+		t.Fatal("cleanup_dirs=false not persisted")
+	}
+}
+
+func TestMetaGatingDefaultsOn(t *testing.T) {
+	s := newTestStore(t)
+	if !s.Config().MetaGating {
+		t.Fatal("metadata gating must default to on")
+	}
+	_ = s.UpdateConfig(func(c *Config) { c.MetaGating = false })
+	if s.Config().MetaGating {
+		t.Fatal("MetaGating should persist false")
+	}
+}
+
+func TestMetaCacheRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	c := s.MetaCache()
+	if _, ok := c.Get("x|1"); ok {
+		t.Fatal("unexpected cache hit")
+	}
+	c.Put("x|1", meta.Info{Kind: meta.KindTV, Title: "x", TotalEpisodes: 8, Provider: "douban"})
+	got, ok := c.Get("x|1")
+	if !ok || got.TotalEpisodes != 8 || got.Kind != meta.KindTV {
+		t.Fatalf("cache round trip: %+v %v", got, ok)
 	}
 }

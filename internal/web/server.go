@@ -328,6 +328,7 @@ type jobInput struct {
 	IntervalMinutes int    `json:"intervalMinutes"`
 	DeleteSource    bool   `json:"deleteSource"`
 	SkipExistingCAS bool   `json:"skipExistingCas"`
+	CleanupDirs     bool   `json:"cleanupDirs"`
 	Threads         int    `json:"threads"`
 }
 
@@ -387,6 +388,7 @@ func (in *jobInput) validate() (store.Job, error) {
 		IntervalMinutes: in.IntervalMinutes,
 		DeleteSource:    in.DeleteSource,
 		SkipExistingCAS: in.SkipExistingCAS,
+		CleanupDirs:     in.CleanupDirs,
 		Threads:         threads,
 	}, nil
 }
@@ -603,6 +605,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"fileParallel":        cfg.FileParallel,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
+		"metaGating":          cfg.MetaGating,
+		"doubanCookie":        cfg.DoubanCookie,
+		"tmdbApiKey":          cfg.TMDBAPIKey,
+		"metaProxy":           cfg.MetaProxy,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
 		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -631,6 +637,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		FileParallel        *int    `json:"fileParallel"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 		ReadConcurrency     *int    `json:"readConcurrency"`
+		MetaGating          *bool   `json:"metaGating"`
+		DoubanCookie        *string `json:"doubanCookie"`
+		TMDBAPIKey          *string `json:"tmdbApiKey"`
+		MetaProxy           *string `json:"metaProxy"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -731,6 +741,18 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 16
 			}
 			c.ReadConcurrency = n
+		}
+		if req.MetaGating != nil {
+			c.MetaGating = *req.MetaGating
+		}
+		if req.DoubanCookie != nil {
+			c.DoubanCookie = strings.TrimSpace(*req.DoubanCookie)
+		}
+		if req.TMDBAPIKey != nil {
+			c.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
+		}
+		if req.MetaProxy != nil {
+			c.MetaProxy = strings.TrimSpace(*req.MetaProxy)
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

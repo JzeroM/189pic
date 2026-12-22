@@ -453,6 +453,7 @@
     toggleJobMode();
     $('#jobEnabled').checked = job ? job.enabled : true;
     $('#jobDeleteSource').checked = job ? job.deleteSource : true;
+    $('#jobCleanupDirs').checked = job ? job.cleanupDirs !== false : true;
     $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
     $('#jobFormError').textContent = '';
     syncCronPreset();
@@ -493,6 +494,7 @@
       intervalMinutes: Math.max(0, Number($('#jobInterval').value) || 0),
       enabled: $('#jobEnabled').checked,
       deleteSource: $('#jobDeleteSource').checked,
+      cleanupDirs: $('#jobCleanupDirs').checked,
       skipExistingCas: $('#jobSkipExisting').checked,
     };
     try {
@@ -635,6 +637,10 @@
       $('#fileParallel').value = s.fileParallel || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
+      $('#metaGating').checked = s.metaGating !== false;
+      $('#doubanCookie').value = s.doubanCookie || '';
+      $('#tmdbApiKey').value = s.tmdbApiKey || '';
+      fillProxyForm(s.metaProxy || '');
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
       $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
       $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
@@ -809,6 +815,61 @@
         },
       });
       toast('天翼账号已保存，若修改了账号或密码需要重新登录');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ---------- metadata & TMDB proxy settings ----------
+  function fillProxyForm(raw) {
+    const blank = { proto: '', host: '', port: '', user: '', pass: '' };
+    const p = raw ? parseProxy(raw) : blank;
+    $('#metaProxyProto').value = p.proto || '';
+    $('#metaProxyHost').value = p.host || '';
+    $('#metaProxyPort').value = p.port || '';
+    $('#metaProxyUser').value = p.user || '';
+    $('#metaProxyPass').value = p.pass || '';
+  }
+
+  function parseProxy(raw) {
+    try {
+      const u = new URL(raw);
+      let user = '';
+      let pass = '';
+      if (u.username) {
+        user = decodeURIComponent(u.username);
+        pass = u.password ? decodeURIComponent(u.password) : '';
+      }
+      const proto = u.protocol.replace(':', '').toUpperCase();
+      return { proto, host: u.hostname, port: u.port, user, pass };
+    } catch (_) {
+      return { proto: '', host: '', port: '', user: '', pass: '' };
+    }
+  }
+
+  function buildProxy() {
+    const proto = $('#metaProxyProto').value;
+    const host = $('#metaProxyHost').value.trim();
+    if (!proto || !host) return '';
+    const port = $('#metaProxyPort').value.trim();
+    const user = $('#metaProxyUser').value;
+    const pass = $('#metaProxyPass').value;
+    let auth = '';
+    if (user) auth = encodeURIComponent(user) + (pass ? ':' + encodeURIComponent(pass) : '') + '@';
+    return `${proto.toLowerCase()}://${auth}${host}${port ? ':' + port : ''}`;
+  }
+
+  on('#saveMetaBtn', 'click', async () => {
+    try {
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          metaGating: $('#metaGating').checked,
+          doubanCookie: $('#doubanCookie').value,
+          tmdbApiKey: $('#tmdbApiKey').value,
+          metaProxy: buildProxy(),
+        },
+      });
+      toast('元数据识别设置已保存');
       loadSettings();
     } catch (err) { toast(err.message, true); }
   });

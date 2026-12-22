@@ -13,6 +13,7 @@ import (
 
 	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
 )
@@ -36,6 +37,12 @@ type runState struct {
 	mu       sync.Mutex
 	dirIDs   map[string]string
 	casNames map[string]map[string]bool
+
+	// srcRootID is the FID of the job's source root (never deleted).
+	srcRootID string
+	// ledger records every scanned video and whether its CAS was generated;
+	// the cleanup gate and bottom-up folder removal consult it.
+	ledger *dirLedger
 }
 
 func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
@@ -118,6 +125,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		fatal = fmt.Errorf("夸克源目录不存在: %w", err)
 		return
 	}
+	st.srcRootID = rootFID
 	files, err := e.scan(ctx, q, rootFID, job)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -126,10 +134,19 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
 		return
 	}
+	videoExts := job.Exts
+	if strings.TrimSpace(videoExts) == "" {
+		videoExts = defaultVideoExts
+	}
+	st.ledger = ledgerFromScan(files, videoExts, e.st)
 	ar.setTotal(len(files))
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
+		// No new videos: still try to settle already-processed seasons/folders.
+		if job.DeleteSource && job.CleanupDirs && ctx.Err() == nil {
+			e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
+		}
 		return
 	}
 
@@ -164,6 +181,12 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		}(f)
 	}
 	wg.Wait()
+
+	// Bottom-up source folder cleanup with the metadata (season completion)
+	// gate. The source root itself is never removed.
+	if job.DeleteSource && job.CleanupDirs && ctx.Err() == nil {
+		e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
+	}
 }
 
 func (e *Engine) ensureTianyi(ctx context.Context, c *cloud189.Client) error {
@@ -458,11 +481,48 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 
 	if job.DeleteSource {
-		if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+		// Gated deletion: movies drop as soon as their CAS exists, TV seasons
+		// only after the season's final episode has one (see cleanup gate).
+		gating := false
+		if e.st != nil {
+			gating = e.st.Config().MetaGating
+		}
+		if e.metaEnabled() && gating {
+			p := meta.ParseFilename(f.entry.Name)
+			if p.Episode > 0 {
+				season := p.Season
+				info, err := e.metaID.Identify(ctx, p.Title, season)
+				switch {
+				case err != nil:
+					e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
+				case info.Kind == meta.KindTV && info.TotalEpisodes > 0 && p.Episode < info.TotalEpisodes:
+					e.logs.Info(ar.RunID, "源文件保留（%s S%02d 共 %d 集，已生成本集 E%02d，等待 E%02d）：%s",
+						info.Title, season, info.TotalEpisodes, p.Episode, info.TotalEpisodes, f.entry.Name)
+				default:
+					// Movie, or a series whose final episode this is.
+					if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+						e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
+					} else {
+						e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+					}
+				}
+			} else if _, err := e.metaID.Identify(ctx, p.Title, 0); err != nil {
+				e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
+			} else {
+				if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+					e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
+				} else {
+					e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+				}
+			}
+		} else if err := st.q.Delete(ctx, f.entry.FID); err != nil {
 			e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
 		} else {
 			e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
 		}
+	}
+	if st.ledger != nil {
+		st.ledger.markCAS(path.Join(f.relDir, f.entry.Name))
 	}
 	ar.setProgress(100)
 	e.clearCooldown(job.ID, f.entry.FID)
@@ -471,6 +531,9 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	}
 	return "success"
 }
+
+// metaEnabled reports whether media identification is configured.
+func (e *Engine) metaEnabled() bool { return e != nil && e.metaID != nil }
 
 // streamETA estimates the longer of the remaining download / upload times.
 func streamETA(size, down, up int64, downSpeed, upSpeed float64) int64 {
