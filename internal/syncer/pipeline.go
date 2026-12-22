@@ -19,6 +19,7 @@ import (
 	"github.com/JzeroM/189pic/internal/udownload"
 	"github.com/JzeroM/189pic/internal/umem"
 	"github.com/JzeroM/189pic/internal/wash"
+	"golang.org/x/time/rate"
 )
 
 // readConcurrency resolves how many parallel range chunks fetch one slice.
@@ -141,8 +142,23 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	// Always push the stored setting (0 = unset → env/default) so clearing the
 	// web field takes effect instead of leaving the old cap in place.
 	setGlobalMaxConn(maxConn)
-	dlLim := newRateLimiter(downKB, "Q2T_DOWN_LIMIT_KBPS") // download throttle
-	upLim := newRateLimiter(upKB, "Q2T_UP_LIMIT_KBPS")     // upload throttle
+	upLim := newRateLimiter(upKB, "Q2T_UP_LIMIT_KBPS") // upload throttle
+	// Download throttle: a user-configured cap wins with the old fixed
+	// semantics; otherwise all downloads share one adaptive global bucket that
+	// tracks the aggregate upload rate (downloads only need to stay AHEAD of
+	// uploads — the full-speed prefetch flood starved every parallel file's
+	// upload and OOM-killed small containers). Rapid transfers upload nothing,
+	// so there is no upload to protect and they stay unpaced.
+	var dlLim *rate.Limiter
+	var pace *downPaceHandle
+	if rapid {
+		dlLim = newRateLimiter(downKB, "Q2T_DOWN_LIMIT_KBPS")
+	} else {
+		dlLim, pace = downloadLimiterFor(downKB)
+	}
+	if pace != nil {
+		defer pace.release()
+	}
 	if washPlan != nil {
 		e.logs.Info(ar.RunID, "开始传输：%s（洗码 +%d B → 最终 %s · 时间 %s · 分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
 			f.entry.Name, finalSize-size, humanBytes(finalSize), washPlan.Stamp,
@@ -206,6 +222,9 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 				const alpha = 0.35
 				smoothD = alpha*instD + (1-alpha)*smoothD
 				smoothU = alpha*instU + (1-alpha)*smoothU
+				// Feed the shared download bucket: it paces the whole pipeline's
+				// downloads to just ahead of this aggregate upload rate.
+				pace.report(smoothU)
 				if instD > 0 || instU > 0 {
 					lastMove = now
 					// Either direction moving means the pipeline is alive: slow

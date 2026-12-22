@@ -82,10 +82,10 @@ type blockStore struct {
 }
 
 // newBlockStore creates a store with a memory budget (bytes) and a directory
-// for the spill file. A non-positive budget falls back to 256 MiB.
+// for the spill file. A non-positive budget falls back to defaultMemBudget.
 func newBlockStore(memBudget int64, tmpDir string) *blockStore {
 	if memBudget <= 0 {
-		memBudget = 256 << 20
+		memBudget = defaultMemBudget
 	}
 	return &blockStore{memBudget: memBudget, tmpDir: tmpDir}
 }

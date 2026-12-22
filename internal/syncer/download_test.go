@@ -134,16 +134,16 @@ func TestStreamWindowEnv(t *testing.T) {
 }
 
 func TestMemBudget(t *testing.T) {
-	t.Setenv("Q2T_MEM_BUDGET_MB", "64")
-	if memBudget(0) != 64<<20 {
+	t.Setenv("Q2T_MEM_BUDGET_MB", "128")
+	if memBudget(0) != 128<<20 {
 		t.Fatalf("env budget = %d", memBudget(0))
 	}
 	t.Setenv("Q2T_MEM_BUDGET_MB", "")
 	if memBudget(128) != 128<<20 {
 		t.Fatalf("preferred budget = %d", memBudget(128))
 	}
-	if memBudget(0) != 256<<20 {
-		t.Fatalf("default budget = %d", memBudget(0))
+	if memBudget(0) != 64<<20 {
+		t.Fatalf("default budget = %d, want 64 MiB (per file; the old 256 default x parallel files OOM-killed small containers)", memBudget(0))
 	}
 }
 

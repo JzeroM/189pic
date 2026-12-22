@@ -58,7 +58,10 @@ func clampWindow(n int) int {
 // memBudget resolves the buffer-store memory budget in bytes. Slices beyond
 // this are spilled to a temp file instead of the heap (hybrid_cache strategy),
 // so a deep pipeline can never OOM the container. Env (MiB) > web setting (MiB)
-// > default 256 MiB.
+// > defaultMemBudget. The default is PER FILE: the old 256 MiB default meant
+// 5 parallel files buffered up to 1.28 GB of RAM, which OOM-killed the whole
+// process on small containers (the "程序重启，运行中断" hard deaths) — 64 MiB
+// keeps five files under ~400 MB and lets the disk spill absorb the rest.
 func memBudget(preferredMB int) int64 {
 	if v := os.Getenv("Q2T_MEM_BUDGET_MB"); v != "" {
 		var n int64
@@ -69,8 +72,12 @@ func memBudget(preferredMB int) int64 {
 	if preferredMB > 0 {
 		return int64(preferredMB) << 20
 	}
-	return 256 << 20
+	return defaultMemBudget
 }
+
+// defaultMemBudget is the per-file buffer-store RAM budget used when neither
+// the env var nor the web setting is present (see memBudget).
+const defaultMemBudget = 64 << 20
 
 // spillDir is where overflow slice buffers go when the memory budget is
 // exceeded. Env Q2T_TEMP_DIR overrides; defaults to the OS temp dir.
