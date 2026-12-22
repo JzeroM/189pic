@@ -89,12 +89,8 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	if err != nil {
 		return nil, err
 	}
-	if acceptedSlice > 0 && acceptedSlice != sliceSize {
-		// The endpoint rejected the preferred slice size; adopt the accepted
-		// one so part count, digests and partInfo all agree.
-		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
-			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
-		sliceSize = acceptedSlice
+	if acceptedSlice > 0 {
+		sliceSize = acceptedSlice // 公式单值（189upload_1.py），与会话保持一致
 	}
 	rapid := session.Rapid
 	partCount := cas.ExpectedParts(size, sliceSize)

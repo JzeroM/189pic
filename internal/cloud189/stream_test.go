@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
 )
 
 // TestUploadPartStallAborts: a wedged part PUT must be aborted by the stall
@@ -136,14 +139,12 @@ func decryptParams(enc string) []int {
 	return nums
 }
 
-// TestBeginUploadProbesSliceSizes: the endpoint rejects the first probes
-// (InvalidPartSize) and accepts a larger one; BeginUpload must escalate and
-// report the accepted size.
-func TestBeginUploadProbesSliceSizes(t *testing.T) {
+// TestBeginUploadUsesFormulaSliceSize: per the reference formula
+// (189upload_1.py part_size) a 19.53 GiB file uses 50 MiB, sent in exactly one
+// initMultiUpload call — no candidate probing.
+func TestBeginUploadUsesFormulaSliceSize(t *testing.T) {
 	var mu sync.Mutex
 	var tried []int64
-	accept := int64(100 * 1024 * 1024) // only this one is accepted
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/person/initMultiUpload", func(w http.ResponseWriter, r *http.Request) {
 		slice := int64(0)
@@ -155,10 +156,6 @@ func TestBeginUploadProbesSliceSizes(t *testing.T) {
 		mu.Lock()
 		tried = append(tried, slice)
 		mu.Unlock()
-		if slice != accept {
-			fmt.Fprint(w, `{"code":"InvalidPartSize","msg":"fileSize=20970205348,invalid part Size"}`)
-			return
-		}
 		fmt.Fprint(w, `{"data":{"uploadType":1,"uploadFileId":"U1","fileDataExists":0}}`)
 	})
 	srv := httptest.NewServer(mux)
@@ -167,38 +164,57 @@ func TestBeginUploadProbesSliceSizes(t *testing.T) {
 	c := New(Options{Token: &Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
 	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
 
-	const size = int64(20970205348)
-	preferred := int64(50 * 1024 * 1024)
-	sess, accepted, err := c.BeginUploadWithSize(context.Background(), "-11", "big.mkv", size, preferred)
+	const size = int64(20970205348) // 19.53 GiB, the real-world case
+	const want = int64(50 * 1024 * 1024)
+	sess, sent, err := c.BeginUploadWithSize(context.Background(), "-11", "big.mkv", size, cas.SliceSize(size))
 	if err != nil {
 		t.Fatalf("BeginUploadWithSize: %v", err)
 	}
-	if accepted != accept {
-		t.Fatalf("accepted = %d, want %d", accepted, accept)
-	}
-	if sess == nil || sess.SliceSize != accept || sess.uploadFileID != "U1" {
-		t.Fatalf("session = %+v", sess)
+	if sent != want || sess.SliceSize != want {
+		t.Fatalf("sliceSize sent = %d, session = %d, want %d", sent, sess.SliceSize, want)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(tried) < 2 {
-		t.Fatalf("expected several probes, got %v", tried)
-	}
-	if tried[0] != 20*1024*1024 {
-		t.Fatalf("first probe = %d MiB, want 20", tried[0]/(1024*1024))
-	}
-	foundPreferred := false
-	for _, v := range tried {
-		if v == preferred {
-			foundPreferred = true
-		}
-	}
-	if !foundPreferred {
-		t.Fatalf("preferred %d missing from probes %v", preferred, tried)
+	if len(tried) != 1 || tried[0] != want {
+		t.Fatalf("initMultiUpload calls = %v, want exactly one with %d", tried, want)
 	}
 }
 
-// TestIsInvalidPartSize: detection used by the retry ladder.
+// TestBeginUploadSurfacesInvalidPartSize: the formula value is tried once and
+// a server-side InvalidPartSize surfaces as-is (no silent re-probing).
+func TestBeginUploadSurfacesInvalidPartSize(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/person/initMultiUpload", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		fmt.Fprint(w, `{"code":"InvalidPartSize","msg":"fileSize=20970205348,invalid part Size"}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	c := New(Options{Token: &Token{SessionKey: "S", SessionSecret: "0123456789abcdef"}})
+	c.SetTestBase(srv.URL, srv.URL, srv.URL, srv.URL)
+
+	const size = int64(20970205348)
+	_, _, err := c.BeginUploadWithSize(context.Background(), "-11", "big.mkv", size, cas.SliceSize(size))
+	if err == nil || !IsInvalidPartSize(err) {
+		t.Fatalf("err = %v, want InvalidPartSize", err)
+	}
+	var ip *InvalidPartSizeError
+	if !errors.As(err, &ip) || ip.SliceSize != 50*1024*1024 {
+		t.Fatalf("typed error = %+v, want SliceSize 52428800", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("initMultiUpload calls = %d, want exactly 1 (no probing)", calls)
+	}
+}
+
+// TestIsInvalidPartSize: detection used by upload error handling.
 func TestIsInvalidPartSize(t *testing.T) {
 	if !IsInvalidPartSize(fmt.Errorf("x: code: InvalidPartSize, msg: invalid part Size")) {
 		t.Fatal("string form not detected")
@@ -225,63 +241,4 @@ func decodeParamsAll(enc string) string {
 		block.Decrypt(out[off:off+aes.BlockSize], raw[off:off+aes.BlockSize])
 	}
 	return string(out)
-}
-
-// TestSliceSizeCandidatesEnvPin: Q2T_SLICE_SIZE_MB pins the probe ladder so an
-// operator can align with the official client's slice size.
-func TestSliceSizeCandidatesEnvPin(t *testing.T) {
-	const size = int64(20970205348)
-	t.Setenv("Q2T_SLICE_SIZE_MB", "128")
-	got := sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) != 1 || got[0] != 128*1024*1024 {
-		t.Fatalf("pinned ladder = %v, want [134217728]", got)
-	}
-
-	t.Setenv("Q2T_SLICE_SIZE_MB", "64, 128")
-	got = sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) != 2 || got[0] != 64*1024*1024 || got[1] != 128*1024*1024 {
-		t.Fatalf("pinned ladder = %v", got)
-	}
-
-	// Values yielding too many parts are rejected; with nothing left the
-	// ladder falls back to the built-in escalation (never an invalid pin).
-	t.Setenv("Q2T_SLICE_SIZE_MB", "10")
-	got = sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) == 0 {
-		t.Fatal("ladder must never be empty")
-	}
-	for _, c := range got {
-		if (size+c-1)/c > 1999 {
-			t.Fatalf("candidate %d exceeds the part limit", c)
-		}
-	}
-
-	// Unset: 20 MiB first, then the formula value and larger multiples.
-	t.Setenv("Q2T_SLICE_SIZE_MB", "")
-	got = sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) < 2 || got[0] != 20*1024*1024 || got[1] != 50*1024*1024 {
-		t.Fatalf("default ladder = %v", got)
-	}
-}
-
-// TestSliceSizeCandidatesPriority: 20 MiB is probed first (1000 legal parts
-// for 19.53 GiB), with the formula value 50 MiB as the second attempt.
-func TestSliceSizeCandidatesPriority(t *testing.T) {
-	const size = int64(20970205348)
-	t.Setenv("Q2T_SLICE_SIZE_MB", "")
-	got := sliceSizeCandidates(size, 50*1024*1024)
-	if len(got) < 2 {
-		t.Fatalf("ladder = %v", got)
-	}
-	if got[0] != 20*1024*1024 {
-		t.Fatalf("first probe = %d MiB, want 20", got[0]/(1024*1024))
-	}
-	if got[1] != 50*1024*1024 {
-		t.Fatalf("second probe = %d MiB, want the formula value 50", got[1]/(1024*1024))
-	}
-	for _, c := range got {
-		if (size+c-1)/c > 1999 {
-			t.Fatalf("candidate %d exceeds the part ceiling", c)
-		}
-	}
 }

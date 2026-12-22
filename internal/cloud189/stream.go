@@ -9,53 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
 )
-
-// sliceSizeCandidates returns the order in which slice sizes are probed.
-//
-// Q2T_SLICE_SIZE_MB (comma separated MiB values) pins the ladder, which lets
-// an operator align exactly with the official client's value.
-func sliceSizeCandidates(size, preferred int64) []int64 {
-	out := []int64{}
-	seen := map[int64]bool{}
-	if v := os.Getenv("Q2T_SLICE_SIZE_MB"); v != "" {
-		for _, part := range strings.Split(v, ",") {
-			var mb int64
-			if _, err := fmt.Sscan(strings.TrimSpace(part), &mb); err == nil && mb > 0 {
-				c := mb * 1024 * 1024
-				if (size+c-1)/c <= cas.MaxPartsLarge && !seen[c] {
-					seen[c] = true
-					out = append(out, c)
-				}
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-	// Probe order (operator decision): 20 MiB first because it keeps the
-	// 19.5 GiB class of files at 1000 legal parts, then the formula value,
-	// then larger multiples — all bounded by the 1999-part ceiling.
-	for _, c := range cas.SliceSizeCandidates(size) {
-		if c > 0 && !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
-	}
-	if preferred > 0 && !seen[preferred] {
-		out = append(out, preferred)
-	}
-	if len(out) == 0 {
-		out = []int64{preferred}
-	}
-	return out
-}
 
 // UploadSession is a streaming multipart upload: parts may be supplied as
 // soon as their per-slice digest is known, without buffering the whole file.
@@ -96,61 +55,55 @@ func IsInvalidPartSize(err error) bool {
 
 // BeginUpload opens a streaming upload session (initMultiUpload).
 //
-// sliceSize is tried first; when the endpoint answers InvalidPartSize the
-// candidate list from cas.SliceSizeCandidates is probed upwards, because 189
-// rejects some slice sizes that look legal by part-count alone. The accepted
-// value is stored in the session (Session.SliceSize).
+// sliceSize is the part_size(size) formula value (基准 189upload_1.py) and is
+// sent as-is in a single call — no candidate probing. A server-side
+// InvalidPartSize surfaces as *InvalidPartSizeError.
 func (c *Client) BeginUpload(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, error) {
 	s, _, err := c.beginUpload(ctx, parentID, name, size, sliceSize)
 	return s, err
 }
 
-// BeginUploadWithSize is BeginUpload returning the slice size actually
-// accepted by the endpoint.
+// BeginUploadWithSize is BeginUpload returning the slice size sent to the
+// endpoint (equal to the formula value on success).
 func (c *Client) BeginUploadWithSize(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, int64, error) {
 	return c.beginUpload(ctx, parentID, name, size, sliceSize)
 }
 
 func (c *Client) beginUpload(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, int64, error) {
+	// 分片大小按 part_size(size) 公式单值（基准 189upload_1.py）：只发一次
+	// initMultiUpload，不做候选探测；服务端 InvalidPartSize 原样上抛。
+	if sliceSize <= 0 {
+		sliceSize = cas.SliceSize(size)
+	}
 	fileURL := c.uploadBase + "/person"
-	candidates := sliceSizeCandidates(size, sliceSize)
-	var lastErr error
-	for _, cand := range candidates {
-		reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		params := Params{
-			"parentFolderId": parentID,
-			"fileName":       url.QueryEscape(name),
-			"fileSize":       fmt.Sprint(size),
-			"sliceSize":      fmt.Sprint(cand),
-			"lazyCheck":      "1",
-		}
-		var init initUploadResp
-		_, err := c.request(reqCtx, http.MethodGet, fileURL+"/initMultiUpload", params, nil, &init)
-		cancel()
-		if err != nil {
-			if IsInvalidPartSize(err) {
-				lastErr = &InvalidPartSizeError{SliceSize: cand, Err: err}
-				continue // try the next candidate
-			}
-			return nil, 0, fmt.Errorf("初始化上传失败: %w", err)
-		}
-		if init.Data.UploadFileID == "" {
-			return nil, 0, fmt.Errorf("初始化上传失败: 未返回 uploadFileId")
-		}
-		return &UploadSession{
-			c:            c,
-			fileURL:      fileURL,
-			uploadFileID: init.Data.UploadFileID,
-			size:         size,
-			sliceSize:    cand,
-			Rapid:        init.Data.FileDataExists == 1,
-			SliceSize:    cand,
-		}, cand, nil
+	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	params := Params{
+		"parentFolderId": parentID,
+		"fileName":       url.QueryEscape(name),
+		"fileSize":       fmt.Sprint(size),
+		"sliceSize":      fmt.Sprint(sliceSize),
+		"lazyCheck":      "1",
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("初始化上传失败")
+	var init initUploadResp
+	if _, err := c.request(reqCtx, http.MethodGet, fileURL+"/initMultiUpload", params, nil, &init); err != nil {
+		if IsInvalidPartSize(err) {
+			return nil, 0, &InvalidPartSizeError{SliceSize: sliceSize, Err: err}
+		}
+		return nil, 0, fmt.Errorf("初始化上传失败: %w", err)
 	}
-	return nil, 0, fmt.Errorf("初始化上传失败: %w", lastErr)
+	if init.Data.UploadFileID == "" {
+		return nil, 0, fmt.Errorf("初始化上传失败: 未返回 uploadFileId")
+	}
+	return &UploadSession{
+		c:            c,
+		fileURL:      fileURL,
+		uploadFileID: init.Data.UploadFileID,
+		size:         size,
+		sliceSize:    sliceSize,
+		Rapid:        init.Data.FileDataExists == 1,
+		SliceSize:    sliceSize,
+	}, sliceSize, nil
 }
 
 // Upload watchdog knobs (variables so tests can shrink them).

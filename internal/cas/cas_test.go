@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,10 @@ func TestSliceSizeLadder(t *testing.T) {
 	}
 }
 
+// naiveDigests is an independent port of the reference digest computation
+// (189upload_1.py calc_all): per-slice MD5 (upper-case hex) over part_size
+// chunks; sliceMd5 = the single slice's MD5 for one-slice files, else
+// MD5("\n"-joined upper-case slice MD5s).
 func naiveDigests(data []byte, sliceSize int64) (string, string) {
 	fileSum := md5.Sum(data)
 	fileMD5 := hex.EncodeToString(fileSum[:])
@@ -75,58 +80,56 @@ func naiveDigests(data []byte, sliceSize int64) (string, string) {
 	return fileMD5, hex.EncodeToString(final[:])
 }
 
-// TestSliceSizeCandidates covers the 19.5 GiB failure: the 20 MiB tier is
-// legal there (1000 parts) but upstream skips it, so the probe ladder must
-// start at 20 MiB and keep escalating within the 1999-part ceiling.
-func TestSliceSizeCandidates(t *testing.T) {
+// referencePartSize is a direct port of the reference formula from
+// 189upload_1.py (part_size), kept as an independent oracle for SliceSize.
+func referencePartSize(size int64) int64 {
+	const DEFAULT = int64(10 * 1024 * 1024)
+	if size > DEFAULT*2*999 {
+		mult := int64(math.Ceil(float64(size) / 1999 / float64(DEFAULT)))
+		if mult < 5 {
+			mult = 5
+		}
+		return mult * DEFAULT
+	}
+	if size > DEFAULT*999 {
+		return DEFAULT * 2
+	}
+	return DEFAULT
+}
+
+// TestSliceSizeReferenceParity: SliceSize must equal the reference formula
+// (189upload_1.py part_size) for every tier boundary and real-world size —
+// the former probe ladder deviated here (20 MiB first) and produced
+// non-canonical .cas payloads that fail rapid-upload restore.
+func TestSliceSizeReferenceParity(t *testing.T) {
 	const mib = int64(1024 * 1024)
-	const size = int64(20970205348) // 19.530 GiB, the failing file
-
-	cands := SliceSizeCandidates(size)
-	if len(cands) < 3 {
-		t.Fatalf("want an escalation ladder, got %v", cands)
+	sizes := []int64{
+		0, 1, 280,
+		9 * mib,
+		999*10*mib - 1, 999 * 10 * mib, 999*10*mib + 1,
+		10478655095,
+		999*20*mib - 1, 999 * 20 * mib, 999*20*mib + 1,
+		20970205348,       // 19.53 GiB → 50 MiB (400 片), the real-world case
+		1999 * 50 * mib,   // exactly 1999 parts at 50 MiB
+		100 * 1024 * mib,  // 100 GiB → 60 MiB
+		1024 * 1024 * mib, // 1 TiB → 530 MiB
+		1<<40 + 12345,
 	}
-	if cands[0] != 20*mib {
-		t.Fatalf("first candidate = %d MiB, want 20 MiB", cands[0]/mib)
-	}
-	// The 19.53 GiB file must fit in 1000 parts at 20 MiB.
-	if parts := (size + 20*mib - 1) / (20 * mib); parts != 1000 {
-		t.Fatalf("20 MiB yields %d parts, want 1000", parts)
-	}
-	// The formula value (50 MiB) must still be present so behaviour matches
-	// upstream when it is accepted.
-	found50 := false
-	seen := map[int64]bool{}
-	for _, c := range cands {
-		if seen[c] {
-			t.Fatalf("duplicate candidate %d", c)
+	for _, size := range sizes {
+		want := referencePartSize(size)
+		got := SliceSize(size)
+		if got != want {
+			t.Errorf("SliceSize(%d) = %d, reference part_size = %d", size, got, want)
 		}
-		seen[c] = true
-		if c == 50*mib {
-			found50 = true
+		if got%DefaultSliceSize != 0 {
+			t.Errorf("SliceSize(%d) = %d is not a multiple of 10 MiB", size, got)
 		}
-		if c%mib*10 != 0 {
-			t.Fatalf("candidate %d is not a multiple of 10 MiB", c)
-		}
-		if parts := (size + c - 1) / c; parts > MaxPartsLarge {
-			t.Fatalf("candidate %d -> %d parts (>%d)", c, parts, MaxPartsLarge)
+		if parts := ExpectedParts(size, got); parts > MaxPartsLarge {
+			t.Errorf("size %d -> slice %d -> %d parts (>%d)", size, got, parts, MaxPartsLarge)
 		}
 	}
-	if !found50 {
-		t.Fatalf("formula value 50 MiB missing from %v", cands)
-	}
-
-	// Small files keep the single 10 MiB value.
-	if got := SliceSizeCandidates(5 * mib); len(got) != 1 || got[0] != 10*mib {
-		t.Fatalf("small file candidates = %v", got)
-	}
-
-	// Enormous files must not produce candidates above the part ceiling.
-	huge := int64(1024) * 1024 * mib // 1 TiB
-	for _, c := range SliceSizeCandidates(huge) {
-		if (huge+c-1)/c > MaxPartsLarge {
-			t.Fatalf("1 TiB candidate %d exceeds the part ceiling", c)
-		}
+	if got := SliceSize(20970205348); got != 50*mib {
+		t.Fatalf("19.53 GiB slice = %d, want 50 MiB (reference formula)", got)
 	}
 }
 
