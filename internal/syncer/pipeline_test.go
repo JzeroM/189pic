@@ -37,7 +37,7 @@ func TestOrderedMatchesSequentialHash(t *testing.T) {
 	}
 	fx, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, false)
 
-	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 3, 3, nil)
+	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 3, 3, nil, nil)
 	if err != nil {
 		t.Fatalf("ordered: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestPipelineWindowBackpressure(t *testing.T) {
 	go func() {
 		// readN=1 → one chunk per slice, so dataStarts counts slices directly
 		// (window backpressure is about in-flight slices, not chunks).
-		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 1, nil)
+		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 1, nil, nil)
 		done <- err
 	}()
 
@@ -138,7 +138,7 @@ func TestPipelineUploadErrorReleases(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
+		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil, nil)
 		done <- err
 	}()
 	select {
@@ -164,7 +164,7 @@ func TestPipelineSpillsToDiskUnderTinyBudget(t *testing.T) {
 	}
 	_, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, false)
 
-	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 2, nil)
+	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 2, nil, nil)
 	if err != nil {
 		t.Fatalf("spilled transfer: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestStreamTransferRapidSkipsUpload(t *testing.T) {
 	payload := make([]byte, 4*sliceSize)
 	fx, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, true)
 
-	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil)
+	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 3, nil, nil)
 	if err != nil {
 		t.Fatalf("rapid stream: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestStallGuardToleratesUploadBackpressure(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 1, 1, nil)
+		_, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 1, 1, nil, nil)
 		done <- err
 	}()
 	select {

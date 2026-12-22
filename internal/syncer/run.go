@@ -16,6 +16,7 @@ import (
 	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/wash"
 )
 
 type sourceFile struct {
@@ -425,7 +426,24 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		return "skipped"
 	}
 
-	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, onProgress)
+	// Fingerprint washing: append a deterministic Beijing-time tail to the
+	// stream so the entity, digests and .cas all describe the washed file.
+	// The plan is built once per file (reused across retries); disabled by
+	// default in the global settings.
+	var washPlan *wash.Plan
+	if e.st != nil {
+		p, werr := washPlanFor(e.st.Config(), f.entry.Name, f.entry.Size, f.entry.Modified.UnixMilli(), time.Now())
+		if werr != nil {
+			return fail("生成洗码计划失败: " + werr.Error())
+		}
+		if p != nil {
+			washPlan = p
+			e.logs.Info(ar.RunID, "传输洗码：%s（+%d B · 最终 %s · 时间 %s）",
+				f.entry.Name, len(p.Tail), humanBytes(p.FinalSize), p.Stamp)
+		}
+	}
+
+	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, washPlan, onProgress)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if itemID > 0 {
@@ -451,14 +469,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if res.SliceSize > 0 {
 		casSlice = res.SliceSize // the size the endpoint actually accepted
 	}
-	info := &cas.Info{
-		Name:      f.entry.Name,
-		Size:      f.entry.Size,
-		MD5:       strings.ToUpper(res.Hashes.MD5),
-		SliceMD5:  strings.ToUpper(res.Hashes.SliceMD5),
-		SliceMD5s: res.Hashes.SliceMD5s,
-		SliceSize: casSlice,
-	}
+	info := buildCASInfo(f.entry.Name, f.entry.Size, res, casSlice, washPlan)
 	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
 		// The real file was uploaded but is unusable without its CAS; remove
 		// it so a failed run does not waste cloud space. The Quark source is kept.
@@ -532,6 +543,20 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	return "success"
 }
 
+// washPlanFor builds the per-file wash plan from the global settings. It
+// returns (nil, nil) when washing is disabled. Out-of-range tail sizes fall
+// back to the default length.
+func washPlanFor(cfg store.Config, name string, size, mtime int64, now time.Time) (*wash.Plan, error) {
+	if !cfg.WashEnabled {
+		return nil, nil
+	}
+	tail := cfg.WashBytes
+	if tail < wash.MinTailBytes || tail > wash.MaxTailBytes {
+		tail = wash.DefaultTailBytes
+	}
+	return wash.NewPlan(size, name, mtime, tail, now)
+}
+
 // metaEnabled reports whether media identification is configured.
 func (e *Engine) metaEnabled() bool { return e != nil && e.metaID != nil }
 
@@ -579,6 +604,27 @@ func uploadLogInterval() time.Duration {
 		}
 	}
 	return 15 * time.Second
+}
+
+// buildCASInfo assembles the .cas payload from the transfer result. When wash
+// is enabled the size, digests and wash tag all describe the washed entity.
+func buildCASInfo(name string, sourceSize int64, res *streamResult, casSlice int64, washPlan *wash.Plan) *cas.Info {
+	finalSize := res.FinalSize
+	if finalSize <= 0 {
+		finalSize = sourceSize
+	}
+	info := &cas.Info{
+		Name:      name,
+		Size:      finalSize,
+		MD5:       strings.ToUpper(res.Hashes.MD5),
+		SliceMD5:  strings.ToUpper(res.Hashes.SliceMD5),
+		SliceMD5s: res.Hashes.SliceMD5s,
+		SliceSize: casSlice,
+	}
+	if washPlan != nil {
+		info.Wash = wash.Tag
+	}
+	return info
 }
 
 func (e *Engine) uploadCAS(ctx context.Context, c *cloud189.Client, parentID, sourceName string, info *cas.Info) (*cloud189.Entry, error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/udownload"
 	"github.com/JzeroM/189pic/internal/umem"
+	"github.com/JzeroM/189pic/internal/wash"
 )
 
 // readConcurrency resolves how many parallel range chunks fetch one slice.
@@ -67,10 +68,19 @@ type uploadJob struct {
 // Nothing keeps a whole file in memory: at most `window` slice buffers are in
 // flight (reused via the block store), and buffers beyond the memory budget
 // live on a temp file instead of the heap. Memory ≈ budget + readN×10MiB.
-func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads, readN int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
+func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads, readN int, washPlan *wash.Plan, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	size := f.entry.Size
 	if size <= 0 || sliceSize <= 0 {
 		return nil, fmt.Errorf("无效的文件大小: %d", size)
+	}
+	// The upload entity (and the .cas) uses the washed size when enabled; the
+	// source is still read at its original size.
+	finalSize := size
+	if washPlan != nil {
+		if washPlan.SourceSize != size || len(washPlan.Tail) == 0 || washPlan.FinalSize != size+int64(len(washPlan.Tail)) {
+			return nil, fmt.Errorf("洗码计划与源文件大小不一致（源 %d，计划 %d）", size, washPlan.SourceSize)
+		}
+		finalSize = washPlan.FinalSize
 	}
 	if readN < 1 {
 		readN = 1
@@ -85,7 +95,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
-	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, size, sliceSize)
+	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, finalSize, sliceSize)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +107,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		sliceSize = acceptedSlice
 	}
 	rapid := session.Rapid
-	partCount := cas.ExpectedParts(size, sliceSize)
+	partCount := cas.ExpectedParts(finalSize, sliceSize)
 	if rapid {
 		ar.setRapid(true)
 		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
@@ -123,8 +133,14 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}
 	dlLim := newRateLimiter(downKB, "Q2T_DOWN_LIMIT_KBPS") // download throttle
 	upLim := newRateLimiter(upKB, "Q2T_UP_LIMIT_KBPS")     // upload throttle
-	e.logs.Info(ar.RunID, "开始传输：%s（分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
-		f.entry.Name, humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(budget))
+	if washPlan != nil {
+		e.logs.Info(ar.RunID, "开始传输：%s（洗码 +%d B → 最终 %s · 时间 %s · 分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
+			f.entry.Name, finalSize-size, humanBytes(finalSize), washPlan.Stamp,
+			humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(budget))
+	} else {
+		e.logs.Info(ar.RunID, "开始传输：%s（分片 %s · %d 片，读并发 %d，上传线程 %d，预取 %d 片，内存预算 %s）",
+			f.entry.Name, humanBytes(sliceSize), partCount, readN, upWorkers, window, humanBytes(budget))
+	}
 
 	tCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -262,7 +278,13 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		return nil, fmt.Errorf("建立下载流失败: %w", rerr)
 	}
 	defer resum.Close()
-	ssr := newStreamSectionReader(resum, store)
+	// All downstream stages (slicing, whole-file/slice hashing, uploads and
+	// Commit) consume the washed byte stream as one consistent source.
+	var stream io.Reader = resum
+	if washPlan != nil {
+		stream = wash.NewReader(resum, washPlan)
+	}
+	ssr := newStreamSectionReader(stream, store)
 
 	// ---- read side: ONE sequential reader, strictly in slice order ----
 	readErr := func() error {
@@ -277,8 +299,8 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 			}
 			startOff := int64(idx) * sliceSize
 			segLen := sliceSize
-			if startOff+segLen > size {
-				segLen = size - startOff
+			if startOff+segLen > finalSize {
+				segLen = finalSize - startOff
 			}
 			blk, err := ssr.Next(segLen)
 			if err != nil {
@@ -333,7 +355,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		return nil, err
 	}
 	if onProgress != nil {
-		onProgress(size, size, 0, 0)
+		onProgress(size, finalSize, 0, 0)
 	}
 	dur := time.Since(start).Seconds()
 	res := &streamResult{
@@ -341,6 +363,7 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		UploadedID: entry.ID,
 		Rapid:      rapid,
 		SliceSize:  sliceSize,
+		FinalSize:  finalSize,
 	}
 	if dur > 0 {
 		res.DownSpeed = int64(float64(downBytes.Load()) / dur)

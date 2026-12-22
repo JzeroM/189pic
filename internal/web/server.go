@@ -609,6 +609,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"doubanCookie":        cfg.DoubanCookie,
 		"tmdbApiKey":          cfg.TMDBAPIKey,
 		"metaProxy":           cfg.MetaProxy,
+		"washEnabled":         cfg.WashEnabled,
+		"washBytes":           cfg.WashBytes,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
 		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -641,6 +643,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		DoubanCookie        *string `json:"doubanCookie"`
 		TMDBAPIKey          *string `json:"tmdbApiKey"`
 		MetaProxy           *string `json:"metaProxy"`
+		WashEnabled         *bool   `json:"washEnabled"`
+		WashBytes           *int64  `json:"washBytes"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -753,6 +757,26 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MetaProxy != nil {
 			c.MetaProxy = strings.TrimSpace(*req.MetaProxy)
+		}
+		if req.WashEnabled != nil {
+			c.WashEnabled = *req.WashEnabled
+		}
+		if req.WashBytes != nil {
+			n := *req.WashBytes
+			const (
+				minWashBytes     int64 = 19
+				maxWashBytes     int64 = 1 << 20
+				defaultWashBytes int64 = 4096
+			)
+			switch {
+			case n <= 0:
+				n = defaultWashBytes
+			case n < minWashBytes:
+				n = minWashBytes
+			case n > maxWashBytes:
+				n = maxWashBytes
+			}
+			c.WashBytes = n
 		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

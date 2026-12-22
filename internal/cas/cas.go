@@ -46,6 +46,10 @@ type Info struct {
 	// ("slice_size" / "slice_md5s") so its DecodeCAS reads them.
 	SliceSize int64    `json:"slice_size,omitempty"`
 	SliceMD5s []string `json:"slice_md5s,omitempty"`
+	// Wash marks a CAS whose entity/hashes were generated from a washed
+	// (fingerprint-changed) stream. Optional; legacy tools ignore unknown
+	// fields.
+	Wash string `json:"wash,omitempty"`
 }
 
 // Payload is the JSON structure stored inside a .cas file.
@@ -60,6 +64,7 @@ type Payload struct {
 	SliceMD5   string   `json:"sliceMd5"`
 	SliceMD5s  []string `json:"slice_md5s,omitempty"`
 	SliceSize  int64    `json:"slice_size,omitempty"`
+	Wash       string   `json:"wash,omitempty"`
 	Cloud      string   `json:"cloud,omitempty"`
 	CreateTime string   `json:"create_time"`
 }
@@ -90,6 +95,7 @@ func Encode(info *Info) ([]byte, error) {
 		SliceMD5:   sliceMD5,
 		SliceMD5s:  info.SliceMD5s,
 		SliceSize:  info.SliceSize,
+		Wash:       info.Wash,
 		Cloud:      Cloud189,
 		CreateTime: strconv.FormatInt(time.Now().Unix(), 10),
 	})
@@ -125,6 +131,7 @@ func Decode(data []byte) (*Info, error) {
 		SliceMD5:  p.SliceMD5,
 		SliceSize: p.SliceSize,
 		SliceMD5s: p.SliceMD5s,
+		Wash:      p.Wash,
 	}, nil
 }
 

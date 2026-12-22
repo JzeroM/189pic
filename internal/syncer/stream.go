@@ -22,6 +22,10 @@ type streamResult struct {
 	// SliceSize is the slice size actually accepted by the endpoint; the CAS
 	// must record this value (it may differ from the formula's guess).
 	SliceSize int64
+	// FinalSize is the uploaded entity size: source size plus the wash tail
+	// when washing was enabled (equals the source size otherwise). The CAS
+	// records this size.
+	FinalSize int64
 }
 
 // streamWindow resolves the pipeline prefetch depth: how many slices may be

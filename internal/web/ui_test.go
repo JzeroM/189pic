@@ -59,3 +59,24 @@ func TestParallelFilesProgressUI(t *testing.T) {
 		}
 	}
 }
+
+func TestWashSettingsUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"washEnabled", "washBytes", "saveWashBtn", "洗码（改文件指纹防秒传）", "首次启用洗码或修改尾巴长度后"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"washEnabled: $('#washEnabled').checked", "washBytes: Number($('#washBytes').value) || 4096"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}

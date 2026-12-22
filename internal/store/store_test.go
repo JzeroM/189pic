@@ -40,6 +40,34 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWashConfigDefaultsAndRoundTrip(t *testing.T) {
+	st := newTestStore(t)
+	cfg := st.Config()
+	if cfg.WashEnabled || cfg.WashBytes != 4096 {
+		t.Fatalf("wash defaults: enabled=%v bytes=%d", cfg.WashEnabled, cfg.WashBytes)
+	}
+	if err := st.UpdateConfig(func(c *Config) {
+		c.WashEnabled = true
+		c.WashBytes = 8192
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := st.Config()
+	if !got.WashEnabled || got.WashBytes != 8192 {
+		t.Fatalf("wash not persisted: %+v", got)
+	}
+	// Out-of-range values reload as the default length.
+	if err := st.UpdateConfig(func(c *Config) { c.WashBytes = 3 }); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if st.Config().WashBytes != 4096 {
+		t.Fatalf("invalid wash bytes not normalised: %d", st.Config().WashBytes)
+	}
+}
+
 func TestJobCRUD(t *testing.T) {
 	st := newTestStore(t)
 	job := &Job{

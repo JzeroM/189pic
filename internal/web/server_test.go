@@ -1,10 +1,16 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/syncer"
 )
 
 func TestCleanPath(t *testing.T) {
@@ -93,5 +99,62 @@ func TestSessionRoundTrip(t *testing.T) {
 	req2.AddCookie(&http.Cookie{Name: "q2t_session", Value: parts[0] + "." + strings.Repeat("0", len(parts[1]))})
 	if s.validSession(req2) {
 		t.Fatal("tampered session accepted")
+	}
+}
+
+func TestSettingsWashRoundTrip(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logs, _ := logx.New("")
+	s := &Server{st: st, logs: logs, engine: syncer.New(st, logs), secret: []byte("x"), mux: http.NewServeMux()}
+
+	put := func(body string) int {
+		rec := httptest.NewRecorder()
+		s.saveSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
+		return rec.Code
+	}
+	if code := put(`{"washEnabled":true,"washBytes":12345}`); code != http.StatusOK {
+		t.Fatalf("save status = %d", code)
+	}
+	cfg := st.Config()
+	if !cfg.WashEnabled || cfg.WashBytes != 12345 {
+		t.Fatalf("wash config = %+v", cfg)
+	}
+
+	get := func() map[string]any {
+		rec := httptest.NewRecorder()
+		s.getSettings(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := get()
+	if m["washEnabled"] != true || m["washBytes"].(float64) != 12345 {
+		t.Fatalf("settings response = %v / %v", m["washEnabled"], m["washBytes"])
+	}
+
+	// Clamp low/high values; non-positive falls back to the 4096 default.
+	if code := put(`{"washBytes":1}`); code != http.StatusOK {
+		t.Fatalf("low save status = %d", code)
+	}
+	if got := st.Config().WashBytes; got != 19 {
+		t.Fatalf("low washBytes = %d, want 19", got)
+	}
+	if code := put(`{"washBytes":99999999}`); code != http.StatusOK {
+		t.Fatalf("high save status = %d", code)
+	}
+	if got := st.Config().WashBytes; got != 1<<20 {
+		t.Fatalf("high washBytes = %d, want %d", got, 1<<20)
+	}
+	if code := put(`{"washBytes":0,"washEnabled":false}`); code != http.StatusOK {
+		t.Fatalf("zero save status = %d", code)
+	}
+	if got := st.Config(); got.WashEnabled || got.WashBytes != 4096 {
+		t.Fatalf("zero normalisation = %+v", got)
 	}
 }

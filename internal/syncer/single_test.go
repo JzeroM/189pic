@@ -85,7 +85,7 @@ func TestStreamFileWithRetryReFetchesLink(t *testing.T) {
 	ar := &ActiveRun{JobName: "t"}
 	f := sourceFile{entry: quark.Entry{FID: "FID", Name: "x.mkv", Size: 1024}}
 
-	_, err := e.streamFileWithRetry(context.Background(), ar, q, c, f, "-11", 1024, 2, nil)
+	_, err := e.streamFileWithRetry(context.Background(), ar, q, c, f, "-11", 1024, 2, nil, nil)
 	if err == nil {
 		t.Fatal("expected failure")
 	}

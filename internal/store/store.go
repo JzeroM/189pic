@@ -16,6 +16,14 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Wash tail limits mirror internal/wash (kept here to avoid a store→wash
+// dependency; tests in the wash package pin the same values).
+const (
+	washMinTailBytes     int64 = 19
+	washMaxTailBytes     int64 = 1 << 20
+	washDefaultTailBytes int64 = 4096
+)
+
 // Config is the persisted application configuration.
 type Config struct {
 	AdminPasswordHash string          `json:"adminPasswordHash"`
@@ -61,6 +69,13 @@ type Config struct {
 	// MetaProxy is an optional proxy URL for TMDB lookups only
 	// (http/https/socks5 with optional user:pass); Douban runs direct.
 	MetaProxy string `json:"metaProxy"`
+	// WashEnabled turns on in-stream fingerprint washing: a deterministic
+	// tail (Beijing timestamp + filler) is appended to every uploaded video
+	// so the entity, digests and .cas describe the washed file. Off by default.
+	WashEnabled bool `json:"washEnabled"`
+	// WashBytes is the appended tail length used when WashEnabled is true.
+	// 0/out-of-range values fall back to wash.DefaultTailBytes.
+	WashBytes int64 `json:"washBytes"`
 }
 
 // Job is a sync task.
@@ -267,6 +282,7 @@ func (s *Store) loadConfig() error {
 	if errors.Is(err, sql.ErrNoRows) {
 		s.cfg = Config{}
 		s.cfg.MetaGating = true // metadata gating on by default
+		s.cfg.WashBytes = washDefaultTailBytes
 		return nil
 	}
 	if err != nil {
@@ -278,6 +294,9 @@ func (s *Store) loadConfig() error {
 	// Configs saved before the field existed default to gating enabled.
 	if !strings.Contains(raw, `"metaGating"`) {
 		s.cfg.MetaGating = true
+	}
+	if s.cfg.WashBytes < washMinTailBytes || s.cfg.WashBytes > washMaxTailBytes {
+		s.cfg.WashBytes = washDefaultTailBytes
 	}
 	return nil
 }

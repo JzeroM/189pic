@@ -668,6 +668,8 @@
       $('#doubanCookie').value = s.doubanCookie || '';
       $('#tmdbApiKey').value = s.tmdbApiKey || '';
       fillProxyForm(s.metaProxy || '');
+      $('#washEnabled').checked = !!s.washEnabled;
+      $('#washBytes').value = s.washBytes || 4096;
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
       $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
       $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
@@ -897,6 +899,20 @@
         },
       });
       toast('元数据识别设置已保存');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  on('#saveWashBtn', 'click', async () => {
+    try {
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          washEnabled: $('#washEnabled').checked,
+          washBytes: Number($('#washBytes').value) || 4096,
+        },
+      });
+      toast('洗码设置已保存；旧 .cas 需按提示手动重建');
       loadSettings();
     } catch (err) { toast(err.message, true); }
   });

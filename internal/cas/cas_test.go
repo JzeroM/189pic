@@ -300,3 +300,34 @@ func TestHasherWriteConsistency(t *testing.T) {
 		t.Fatalf("hash %s size %d, want %s size %d", got, size, want, len(data))
 	}
 }
+
+func TestEncodeDecodeWashTag(t *testing.T) {
+	info := &Info{
+		Name:      "movie.mkv",
+		Size:      123456,
+		MD5:       "AABBCC",
+		SliceMD5:  "DDEEFF",
+		SliceSize: 10 * 1024 * 1024,
+		Wash:      "ts-append:v1",
+	}
+	payload, err := Encode(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Wash != "ts-append:v1" {
+		t.Fatalf("wash = %q", decoded.Wash)
+	}
+	// Without a wash tag the field stays empty and the encoded payload does
+	// not gain a "wash" key (legacy payloads stay byte-identical).
+	plain, err := Encode(&Info{Name: "a.mkv", Size: 1, MD5: "AA", SliceMD5: "AA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), `"wash"`) {
+		t.Fatal("plain CAS payload should not contain wash")
+	}
+}

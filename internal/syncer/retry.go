@@ -7,6 +7,7 @@ import (
 
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/wash"
 )
 
 // backoffDelays is the escalating retry ladder (2s / 6s / 15s / 60s).
@@ -21,7 +22,7 @@ var backoffDelays = []time.Duration{
 // escalating backoff. The download link is re-fetched on every attempt (quark
 // URLs carry an expiry) and idle/wedged connections are dropped first, so a
 // retry always starts on a fresh connection instead of a possibly-dead one.
-func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
+func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, washPlan *wash.Plan, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	attempts := len(backoffDelays) + 1
 	var lastErr error
 
@@ -51,7 +52,7 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		// subsequent request hang until the response-header timeout.
 		q.CloseIdleConnections()
 
-		res, err := e.streamTransferOrdered(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, onProgress)
+		res, err := e.streamTransferOrdered(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, washPlan, onProgress)
 		if err == nil {
 			return res, nil
 		}

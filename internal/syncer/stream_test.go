@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/md5"
 	"encoding/base64"
@@ -8,11 +9,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
+	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/wash"
 )
 
 // streamFixture serves a quark-style ranged download and a 189-style
@@ -26,6 +32,9 @@ type streamFixture struct {
 	rapid       bool
 	putParts    map[int]int // partNumber -> bytes received
 	commits     int
+	initSizes   []int64  // fileSize values sent to initMultiUpload
+	commitMD5s  []string // fileMd5 values sent to commitMultiUploadFile
+	commitSlice []string // sliceMd5 values sent to commitMultiUploadFile
 
 	// Hooks for memory-window backpressure tests.
 	dataStarts atomic.Int64
@@ -61,13 +70,14 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 		case strings.HasSuffix(r.URL.Path, "/file/download"):
 			fmt.Fprintf(w, `{"status":200,"code":0,"data":[{"download_url":"http://%s/data"}]}`, r.Host)
 		case strings.HasSuffix(r.URL.Path, "/initMultiUpload"):
+			vals, _ := url.ParseQuery(decodeParamsText(r.URL.Query().Get("params")))
+			var fileSize, got int64
+			fmt.Sscanf(vals.Get("fileSize"), "%d", &fileSize)
+			fmt.Sscanf(vals.Get("sliceSize"), "%d", &got)
+			fx.mu.Lock()
+			fx.initSizes = append(fx.initSizes, fileSize)
+			fx.mu.Unlock()
 			if fx.acceptSlice > 0 {
-				var got int64
-				for _, kv := range strings.Split(decodeParamsText(r.URL.Query().Get("params")), "&") {
-					if strings.HasPrefix(kv, "sliceSize=") {
-						fmt.Sscanf(strings.TrimPrefix(kv, "sliceSize="), "%d", &got)
-					}
-				}
 				if got != fx.acceptSlice {
 					fmt.Fprintf(w, `{"code":"InvalidPartSize","msg":"fileSize=%d,invalid part Size"}`, len(fx.payload))
 					return
@@ -124,8 +134,11 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 			}
 			w.WriteHeader(http.StatusOK)
 		case strings.HasSuffix(r.URL.Path, "/commitMultiUploadFile"):
+			vals, _ := url.ParseQuery(decodeParamsText(r.URL.Query().Get("params")))
 			fx.mu.Lock()
 			fx.commits++
+			fx.commitMD5s = append(fx.commitMD5s, vals.Get("fileMd5"))
+			fx.commitSlice = append(fx.commitSlice, vals.Get("sliceMd5"))
 			fx.mu.Unlock()
 			fmt.Fprint(w, `{"file":{"userFileId":"F1","fileName":"movie.mkv","fileSize":123,"fileMd5":"M","createDate":"2024-01-02 15:04:05"}}`)
 		default:
@@ -210,5 +223,175 @@ func TestStreamSliceDigestMatchesPartInfo(t *testing.T) {
 	}
 	if want == "" {
 		t.Fatal("b64 empty")
+	}
+}
+
+// TestOrderedWashAppendsTailToEntityAndHashes verifies the whole wash contract:
+// init uses the washed final size, uploaded bytes and all digests are computed
+// over source+tail, and the commit carries the washed digests.
+func TestOrderedWashAppendsTailToEntityAndHashes(t *testing.T) {
+	t.Setenv("Q2T_STREAM_WINDOW", "2")
+	const sliceSize = int64(64 * 1024)
+	payload := make([]byte, 2*sliceSize+123)
+	for i := range payload {
+		payload[i] = byte(i*11 + 9)
+	}
+	fx, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, false)
+	now := time.Date(2026, 12, 22, 7, 30, 45, 0, time.UTC)
+	plan, err := wash.NewPlan(int64(len(payload)), f.entry.Name, f.entry.Modified.UnixMilli(), 4096, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 2, plan, nil)
+	if err != nil {
+		t.Fatalf("washed transfer: %v", err)
+	}
+	if res.FinalSize != plan.FinalSize {
+		t.Fatalf("FinalSize = %d, want %d", res.FinalSize, plan.FinalSize)
+	}
+	wantData := append(append([]byte(nil), payload...), plan.Tail...)
+	h := cas.NewHasher(sliceSize)
+	if _, err := h.Write(wantData); err != nil {
+		t.Fatal(err)
+	}
+	want := h.Hashes()
+	if res.Hashes.MD5 != want.MD5 || res.Hashes.SliceMD5 != want.SliceMD5 {
+		t.Fatalf("washed digest mismatch: %s/%s vs %s/%s",
+			res.Hashes.MD5, res.Hashes.SliceMD5, want.MD5, want.SliceMD5)
+	}
+	if len(res.Hashes.SliceMD5s) != len(want.SliceMD5s) {
+		t.Fatalf("slice count %d != %d", len(res.Hashes.SliceMD5s), len(want.SliceMD5s))
+	}
+	// The washed digest must differ from the unwashed source digest.
+	plain := cas.NewHasher(sliceSize)
+	plain.Write(payload)
+	if res.Hashes.MD5 == plain.Hashes().MD5 {
+		t.Fatal("washed digest equals unwashed digest")
+	}
+	fx.mu.Lock()
+	total, parts := 0, len(fx.putParts)
+	for _, n := range fx.putParts {
+		total += n
+	}
+	initSizes := append([]int64(nil), fx.initSizes...)
+	commitMD5s := append([]string(nil), fx.commitMD5s...)
+	commitSlice := append([]string(nil), fx.commitSlice...)
+	fx.mu.Unlock()
+	wantParts := int((plan.FinalSize + sliceSize - 1) / sliceSize)
+	if parts != wantParts || total != int(plan.FinalSize) {
+		t.Fatalf("parts=%d bytes=%d, want %d/%d", parts, total, wantParts, plan.FinalSize)
+	}
+	if len(initSizes) == 0 || initSizes[len(initSizes)-1] != plan.FinalSize {
+		t.Fatalf("init fileSize = %v, want %d", initSizes, plan.FinalSize)
+	}
+	if len(commitMD5s) != 1 || commitMD5s[0] != strings.ToUpper(want.MD5) {
+		t.Fatalf("commit fileMd5 = %v, want %s", commitMD5s, strings.ToUpper(want.MD5))
+	}
+	if len(commitSlice) != 1 || commitSlice[0] != strings.ToUpper(want.SliceMD5) {
+		t.Fatalf("commit sliceMd5 = %v, want %s", commitSlice, strings.ToUpper(want.SliceMD5))
+	}
+}
+
+// TestOrderedWashRapidHashesWashedStream: even on 秒传 (no part upload) the
+// reader still consumes the washed stream, so the CAS digests describe the
+// washed file.
+func TestOrderedWashRapidHashesWashedStream(t *testing.T) {
+	t.Setenv("Q2T_STREAM_WINDOW", "1")
+	const sliceSize = int64(64 * 1024)
+	payload := make([]byte, sliceSize+500)
+	for i := range payload {
+		payload[i] = byte(i*5 + 1)
+	}
+	fx, e, ar, q, c, f := newPipelineFixture(t, payload, sliceSize, true)
+	now := time.Date(2026, 12, 22, 7, 30, 45, 0, time.UTC)
+	plan, err := wash.NewPlan(int64(len(payload)), f.entry.Name, 9, 1024, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.streamTransferOrdered(context.Background(), ar, q, c, f, "-11", sliceSize, 2, 2, plan, nil)
+	if err != nil {
+		t.Fatalf("washed rapid: %v", err)
+	}
+	if !res.Rapid || res.FinalSize != plan.FinalSize {
+		t.Fatalf("rapid=%v final=%d", res.Rapid, res.FinalSize)
+	}
+	h := cas.NewHasher(sliceSize)
+	h.Write(append(append([]byte(nil), payload...), plan.Tail...))
+	want := h.Hashes()
+	if res.Hashes.MD5 != want.MD5 || res.Hashes.SliceMD5 != want.SliceMD5 {
+		t.Fatalf("rapid washed digest mismatch")
+	}
+	fx.mu.Lock()
+	puts := len(fx.putParts)
+	fx.mu.Unlock()
+	if puts != 0 {
+		t.Fatalf("rapid washed transfer uploaded %d parts", puts)
+	}
+}
+
+// TestBuildCASInfoWashed verifies the final .cas payload describes the washed
+// entity: final size, washed digests and the wash tag (or the plain source
+// size when washing is off).
+func TestBuildCASInfoWashed(t *testing.T) {
+	now := time.Date(2026, 12, 22, 7, 30, 45, 0, time.UTC)
+	plan, err := wash.NewPlan(1000, "movie.mkv", 7, 64, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := make([]byte, plan.FinalSize)
+	for i := range final {
+		final[i] = byte(i)
+	}
+	h := cas.NewHasher(10 * 1024 * 1024)
+	h.Write(final)
+	hashes := h.Hashes()
+	res := &streamResult{Hashes: hashes, FinalSize: plan.FinalSize, SliceSize: 10 * 1024 * 1024}
+	info := buildCASInfo("movie.mkv", 1000, res, 10*1024*1024, plan)
+	if info.Size != plan.FinalSize || info.Wash != wash.Tag {
+		t.Fatalf("washed cas info: size=%d wash=%q", info.Size, info.Wash)
+	}
+	if info.MD5 != strings.ToUpper(hashes.MD5) || info.SliceMD5 != strings.ToUpper(hashes.SliceMD5) {
+		t.Fatalf("washed cas digests: %+v", info)
+	}
+	raw, err := cas.Encode(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := cas.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Size != plan.FinalSize || decoded.MD5 != info.MD5 || decoded.Wash != wash.Tag {
+		t.Fatalf("decoded washed cas: %+v", decoded)
+	}
+
+	plainRes := &streamResult{Hashes: hashes, FinalSize: 1000}
+	plain := buildCASInfo("movie.mkv", 1000, plainRes, 10*1024*1024, nil)
+	if plain.Size != 1000 || plain.Wash != "" {
+		t.Fatalf("plain cas info: size=%d wash=%q", plain.Size, plain.Wash)
+	}
+}
+
+func TestWashPlanForConfig(t *testing.T) {
+	now := time.Date(2026, 12, 22, 7, 30, 45, 0, time.UTC)
+	// Disabled by default.
+	p, err := washPlanFor(store.Config{}, "movie.mkv", 5000, 1, now)
+	if err != nil || p != nil {
+		t.Fatalf("disabled plan = %+v err=%v", p, err)
+	}
+	// Enabled with a custom tail length.
+	p, err = washPlanFor(store.Config{WashEnabled: true, WashBytes: 1024}, "movie.mkv", 5000, 1, now)
+	if err != nil || p == nil {
+		t.Fatalf("enabled plan: %+v err=%v", p, err)
+	}
+	if p.FinalSize != 6024 || p.Stamp != "2026-12-22 15:30:45" || len(p.Tail) != 1024 {
+		t.Fatalf("custom plan = %+v", p)
+	}
+	// Invalid/zero length falls back to the 4096 default.
+	for _, n := range []int64{0, -5, 3, wash.MaxTailBytes + 1} {
+		p, err = washPlanFor(store.Config{WashEnabled: true, WashBytes: n}, "movie.mkv", 5000, 1, now)
+		if err != nil || p == nil || len(p.Tail) != int(wash.DefaultTailBytes) {
+			t.Fatalf("tail %d fallback = %+v err=%v", n, p, err)
+		}
 	}
 }

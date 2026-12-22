@@ -274,6 +274,25 @@
         </div>
 
         <div class="card">
+          <div class="card-head">洗码（改文件指纹防秒传）</div>
+          <p class="muted small">开启后，传输时在视频末尾追加固定长度尾巴：开头是北京时间 <code>YYYY-MM-DD HH:MM:SS</code>（固定 UTC+8），其余由文件信息确定性填充。上传天翼的实体、整文件 MD5/分片 MD5 与最终 <b>.cas</b> 全部针对洗码后的文件；夸克源视频不变，日后用 .cas 还原仍走天翼秒传。开启后每个新文件都会真实上传一次（不再命中原视频秒传）。</p>
+          <label class="check span2">
+            <input id="washEnabled" type="checkbox">
+            <span>启用传输洗码（默认关闭）</span>
+          </label>
+          <div class="form-grid">
+            <label class="field">
+              <span>尾巴长度（字节，19 ~ 1048576，默认 4096）</span>
+              <input id="washBytes" type="number" min="19" max="1048576" step="1" inputmode="numeric" placeholder="4096">
+            </label>
+          </div>
+          <div class="row">
+            <button id="saveWashBtn" class="btn primary">保存</button>
+          </div>
+          <p class="muted small" style="color:#96620f"><b>注意：</b>首次启用洗码或修改尾巴长度后，旧 .cas 仍是旧指纹。请先清空该任务的完成记录并删除目标目录旧 .cas（或改用新的目标目录）后再运行；已删除夸克源的旧文件请勿删除旧 .cas，否则无法还原。</p>
+        </div>
+
+        <div class="card">
           <div class="card-head">修改管理密码</div>
           <label class="field"><span>当前密码</span><input id="pwdCurrent" type="password"></label>
           <label class="field"><span>新密码</span><input id="pwdNew" type="password" placeholder="至少 4 位"></label>
