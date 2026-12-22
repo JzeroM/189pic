@@ -42,29 +42,53 @@ type ActiveRun struct {
 	stalled    bool
 	channel    string
 	resumeOnly bool
+	// files tracks per-file live progress while several files stream in
+	// parallel (keyed by path relative to the source root), plus the order
+	// they started in so the UI can render them stably.
+	files map[string]*FileProgress
+	order []string
+}
+
+// FileProgress is the live progress of one file inside a running job.
+type FileProgress struct {
+	Name      string  `json:"name"`
+	Path      string  `json:"path"`
+	Size      int64   `json:"size"`
+	Progress  int     `json:"progress"`
+	Phase     string  `json:"phase"`
+	ETA       int64   `json:"eta"`
+	Down      int64   `json:"down"`      // bytes downloaded
+	Up        int64   `json:"up"`        // bytes uploaded
+	DownSpeed float64 `json:"downSpeed"` // bytes/sec
+	UpSpeed   float64 `json:"upSpeed"`   // bytes/sec
+	Rapid     bool    `json:"rapid"`
+	Status    string  `json:"status"` // running / success / skipped / failed
+	Detail    string  `json:"detail"`
 }
 
 // Snapshot is a JSON friendly view of an ActiveRun.
 type Snapshot struct {
-	RunID     int64   `json:"runId"`
-	JobID     int64   `json:"jobId"`
-	JobName   string  `json:"jobName"`
-	Trigger   string  `json:"trigger"`
-	Started   int64   `json:"started"`
-	Total     int     `json:"total"`
-	OK        int     `json:"ok"`
-	Skipped   int     `json:"skipped"`
-	Failed    int     `json:"failed"`
-	Bytes     int64   `json:"bytes"`
-	Current   string  `json:"current"`
-	Progress  int     `json:"progress"`
-	Phase     string  `json:"phase"`
-	ETA       int64   `json:"eta"`       // seconds, -1 when unknown
-	DownSpeed float64 `json:"downSpeed"` // download bytes/sec
-	UpSpeed   float64 `json:"upSpeed"`   // upload bytes/sec
-	Rapid     bool    `json:"rapid"`     // current file hit 秒传
-	Stalled   bool    `json:"stalled"`   // no bytes moved on either side recently
-	Channel   string  `json:"channel"`   // active transfer channel, e.g. hybrid/read3
+	RunID     int64          `json:"runId"`
+	JobID     int64          `json:"jobId"`
+	JobName   string         `json:"jobName"`
+	Trigger   string         `json:"trigger"`
+	Started   int64          `json:"started"`
+	Total     int            `json:"total"`
+	OK        int            `json:"ok"`
+	Skipped   int            `json:"skipped"`
+	Failed    int            `json:"failed"`
+	Bytes     int64          `json:"bytes"`
+	Current   string         `json:"current"`
+	Progress  int            `json:"progress"`
+	Phase     string         `json:"phase"`
+	ETA       int64          `json:"eta"`       // seconds, -1 when unknown
+	DownSpeed float64        `json:"downSpeed"` // download bytes/sec
+	UpSpeed   float64        `json:"upSpeed"`   // upload bytes/sec
+	Rapid     bool           `json:"rapid"`     // current file hit 秒传
+	Stalled   bool           `json:"stalled"`   // no bytes moved on either side recently
+	Channel   string         `json:"channel"`   // active transfer channel, e.g. hybrid/read3
+	Files     []FileProgress `json:"files"`     // live progress of every active file
+	Running   int            `json:"running"`   // number of files streaming right now
 }
 
 // Engine owns the clients, scheduler and running jobs.
@@ -257,6 +281,7 @@ func (e *Engine) Start(jobID int64, trigger string, resumeOnly bool) (int64, err
 		Started:    time.Now(),
 		cancel:     cancel,
 		resumeOnly: resumeOnly,
+		files:      map[string]*FileProgress{},
 	}
 	e.active[jobID] = ar
 	e.mu.Unlock()
@@ -506,6 +531,18 @@ func ValidateCron(expr string) error {
 func (a *ActiveRun) Snapshot() Snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	files := make([]FileProgress, 0, len(a.order))
+	running := 0
+	for _, rel := range a.order {
+		fp := a.files[rel]
+		if fp == nil {
+			continue
+		}
+		files = append(files, *fp)
+		if fp.Status == "running" {
+			running++
+		}
+	}
 	return Snapshot{
 		RunID:     a.RunID,
 		JobID:     a.JobID,
@@ -526,6 +563,170 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		Rapid:     a.rapid,
 		Stalled:   a.stalled,
 		Channel:   a.channel,
+		Files:     files,
+		Running:   running,
+	}
+}
+
+// beginFile registers a file that is about to stream (parallel-aware).
+func (a *ActiveRun) beginFile(rel, name string, size int64) {
+	a.mu.Lock()
+	if a.files == nil {
+		a.files = map[string]*FileProgress{}
+	}
+	if _, ok := a.files[rel]; !ok {
+		a.order = append(a.order, rel)
+	}
+	a.files[rel] = &FileProgress{
+		Name: name, Path: rel, Size: size, Status: "running", Phase: "stream", ETA: -1,
+	}
+	if a.current == "" {
+		a.current = name
+	}
+	a.phase = "stream"
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// updateFile writes one file's live numbers and recomputes the job aggregate.
+func (a *ActiveRun) updateFile(rel string, down, up int64, downSpeed, upSpeed float64) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Down, fp.Up = down, up
+		fp.DownSpeed, fp.UpSpeed = downSpeed, upSpeed
+		if fp.Size > 0 {
+			done := down
+			if up > done {
+				done = up
+			}
+			fp.Progress = 1 + int(done*94/(2*fp.Size))
+			if fp.Progress > 95 {
+				fp.Progress = 95
+			}
+		}
+		fp.ETA = streamETA(fp.Size, down, up, downSpeed, upSpeed)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// setFileSpeeds updates one file's live speeds without touching bytes.
+func (a *ActiveRun) setFileSpeeds(rel string, downSpeed, upSpeed float64) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.DownSpeed, fp.UpSpeed = downSpeed, upSpeed
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// setFileDetail updates one file's descriptive line and phase.
+func (a *ActiveRun) setFileDetail(rel, detail, phase string) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Detail = detail
+		if phase != "" {
+			fp.Phase = phase
+		}
+	}
+	a.mu.Unlock()
+}
+
+// setFileProgress sets one file's progress percentage.
+func (a *ActiveRun) setFileProgress(rel string, p int) {
+	if p < 0 {
+		p = 0
+	}
+	if p > 100 {
+		p = 100
+	}
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Progress = p
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// finishFile marks a file's terminal status (keeps it visible in the list).
+func (a *ActiveRun) finishFile(rel, status string) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Status = status
+		if status == "success" || status == "skipped" {
+			fp.Progress = 100
+			fp.ETA = 0
+		}
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// aggregateLocked recomputes the job-wide progress/speeds/ETA from the files.
+// Callers must hold a.mu.
+func (a *ActiveRun) aggregateLocked() {
+	if len(a.files) == 0 {
+		return
+	}
+	var totalSize, totalDone, totalMoved int64
+	var speedD, speedU float64
+	running := 0
+	var fastest string
+	var fastestSpeed float64
+	for _, rel := range a.order {
+		fp := a.files[rel]
+		if fp == nil {
+			continue
+		}
+		totalSize += fp.Size
+		done := fp.Down
+		if fp.Up > done {
+			done = fp.Up
+		}
+		moved := fp.Down + fp.Up
+		if fp.Status == "success" || fp.Status == "skipped" {
+			done = fp.Size
+			moved = 2 * fp.Size
+		}
+		if fp.Size > 0 {
+			if moved > 2*fp.Size {
+				moved = 2 * fp.Size
+			}
+			if done > fp.Size {
+				done = fp.Size
+			}
+		}
+		totalMoved += moved
+		totalDone += done
+		if fp.Status == "running" {
+			running++
+			speedD += fp.DownSpeed
+			speedU += fp.UpSpeed
+			if sp := fp.DownSpeed + fp.UpSpeed; sp > fastestSpeed {
+				fastestSpeed = sp
+				fastest = fp.Name
+			}
+		}
+	}
+	if totalSize > 0 {
+		p := 1 + int(totalMoved*94/(2*totalSize))
+		if p > 95 {
+			p = 95
+		}
+		a.progress = p
+	}
+	a.downSpeed, a.upSpeed = speedD, speedU
+	switch {
+	case running > 1:
+		a.current = fmt.Sprintf("并行 %d 个文件（最快：%s）", running, fastest)
+		a.phase = "stream"
+	case running == 1 && fastest != "":
+		a.current = fastest
+	}
+	if running > 0 {
+		rem := totalSize - totalDone
+		a.eta = etaSeconds(rem, speedD+speedU)
 	}
 }
 

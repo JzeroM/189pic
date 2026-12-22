@@ -232,6 +232,30 @@
     }
   }
 
+  // renderFiles renders the per-file live progress rows of a running job, so
+  // parallel transfers show every file instead of only the last one updated.
+  function renderFiles(files) {
+    const list = (files || []).filter(f => f.status === 'running' || f.status === 'failed');
+    if (list.length < 2) return '';
+    return `<div class="file-rows">` + list.map(f => {
+      const pct = Math.max(0, Math.min(100, f.progress || 0));
+      const speeds = [];
+      if (f.downSpeed > 0) speeds.push(`⬇ ${fmtSpeed(f.downSpeed)}`);
+      if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
+      const state = f.status === 'failed'
+        ? '<span class="speed-badge rapid">失败</span>'
+        : phaseLabel(f.phase);
+      return `<div class="file-row${f.status === 'failed' ? ' bad' : ''}">
+        <div class="file-row-head">
+          <span class="file-name" title="${esc(f.path || f.name)}">${esc(f.name)}</span>
+          <span class="file-pct">${pct}%</span>
+        </div>
+        <div class="progress thin"><i style="width:${pct}%"></i></div>
+        <div class="file-row-meta">${state} ${speeds.join(' ')}${etaText(f.eta)}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
+      </div>`;
+    }).join('') + `</div>`;
+  }
+
   function renderActive(active) {
     const box = $('#activeList');
     if (!active.length) {
@@ -251,6 +275,7 @@
           <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
           ${speedBadge(a)}
         </div>
+        ${renderFiles(a.files)}
         <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}${etaText(a.eta)}</div>
       </div>`).join('');
   }
@@ -394,7 +419,8 @@
               <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
               ${speedBadge(j.live)}
             </div>
-            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>` : ''}
+            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>
+            ${renderFiles(j.live.files)}` : ''}
         </div>
         <div class="job-actions">
           ${j.running
@@ -569,7 +595,8 @@
           <div class="live-row">
             <div class="progress"><i style="width:${live.progress}%"></i></div>
             ${speedBadge(live)}
-          </div></div>` : ''}
+          </div>
+          ${renderFiles(live.files)}</div>` : ''}
         ${run.error ? `<div style="flex-basis:100%"><b class="error-text">${esc(run.error)}</b></div>` : ''}`;
 
       const items = (await api(`/api/runs/${id}/items`)) || [];

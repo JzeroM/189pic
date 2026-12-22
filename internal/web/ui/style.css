@@ -175,6 +175,14 @@ main { max-width: 1180px; margin: 0 auto; padding: 26px 24px 60px; }
 .active-run .meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .progress { height: 6px; background: #e9eef4; border-radius: 10px; margin-top: 8px; overflow: hidden; }
 .progress > i { display: block; height: 100%; background: linear-gradient(90deg, #46cbb9, var(--primary)); transition: width .4s ease; }
+.progress.thin { height: 4px; margin-top: 4px; }
+.file-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 7px; }
+.file-row { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.file-row.bad { border-color: #f3c2c2; background: #fff8f8; }
+.file-row-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.file-row-head .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row-head .file-pct { color: var(--primary-dark); font-weight: 700; flex-shrink: 0; }
+.file-row-meta { color: var(--muted); font-size: 11px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* tables */
 .table-wrap { overflow-x: auto; }

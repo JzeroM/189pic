@@ -173,8 +173,10 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		go func(f sourceFile) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ar.setCurrent(path.Join(f.relDir, f.entry.Name))
+			rel := path.Join(f.relDir, f.entry.Name)
+			ar.beginFile(rel, f.entry.Name, f.entry.Size)
 			status := e.processFile(ctx, st, f)
+			ar.finishFile(rel, status)
 			ar.addResult(status, f.entry.Size)
 			snap := ar.Snapshot()
 			_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
@@ -345,6 +347,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
 		return "failed"
 	}
+	rel := path.Join(f.relDir, f.entry.Name)
 	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 
 	done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
@@ -373,6 +376,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		e.logs.Warn(ar.RunID, "写入运行记录失败: %v", err)
 	}
 	fail := func(msg string) string {
+		ar.setFileDetail(rel, msg, "")
 		e.logs.Error(ar.RunID, "%s: %s", f.entry.Name, msg)
 		if itemID > 0 {
 			_ = e.st.UpdateRunItem(itemID, "failed", ar.Snapshot().Progress, msg, true)
@@ -389,18 +393,14 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			e.logs.Warn(ar.RunID, "使用环境变量覆盖分片大小: %s", humanBytes(sliceSize))
 		}
 	}
-	ar.setPhase("stream")
+	ar.setFileDetail(rel, "", "stream")
 
 	var lastLog time.Time
 	onProgress := func(down, up int64, downSpeed, upSpeed float64) {
-		if f.entry.Size > 0 {
-			ar.setProgress(1 + int((down+up)*94/(2*f.entry.Size)))
-		}
-		ar.setSpeed(downSpeed, upSpeed)
-		ar.setETA(streamETA(f.entry.Size, down, up, downSpeed, upSpeed))
-		ar.setCurrentDetail(fmt.Sprintf("%s（⬇ %s / %s · %s　⬆ %s · %s）", f.entry.Name,
+		ar.updateFile(rel, down, up, downSpeed, upSpeed)
+		ar.setFileDetail(rel, fmt.Sprintf("⬇ %s / %s · %s　⬆ %s · %s",
 			humanBytes(down), humanBytes(f.entry.Size), humanSpeed(downSpeed),
-			humanBytes(up), humanSpeed(upSpeed)))
+			humanBytes(up), humanSpeed(upSpeed)), "")
 		if time.Since(lastLog) >= uploadLogInterval() {
 			lastLog = time.Now()
 			e.logs.Info(ar.RunID, "传输进度：⬇ %s / %s · %s　⬆ %s · %s",
@@ -434,18 +434,18 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			return "failed"
 		}
 		e.markCooldown(job.ID, f.entry.FID, cooldown)
+		ar.setFileDetail(rel, "失败："+shortErr(err), "")
 		return fail("传输失败（已冷却 " + cooldown.String() + " 后再自动重试）: " + shortErr(err))
 	}
 	if res.UploadedID == "" {
 		return fail("提交上传成功但未返回文件 ID")
 	}
-	ar.setSpeed(0, 0)
 	if res.Rapid {
 		ar.setRapid(true)
 	}
-	ar.setPhase("cas")
-	ar.setETA(-1)
-	ar.setProgress(95)
+	ar.setFileSpeeds(rel, 0, 0)
+	ar.setFileDetail(rel, "生成 CAS 中", "cas")
+	ar.setFileProgress(rel, 95)
 
 	casSlice := sliceSize
 	if res.SliceSize > 0 {
@@ -468,7 +468,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		return fail("生成 CAS 失败: " + shortErr(err))
 	}
 	st.markCAS(f.relDir, casName)
-	ar.setProgress(97)
+	ar.setFileProgress(rel, 97)
 	e.logs.Info(ar.RunID, "已生成 CAS：%s", casName)
 
 	if err := st.c.DeleteFile(ctx, res.UploadedID, f.entry.Name); err != nil {
@@ -524,7 +524,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if st.ledger != nil {
 		st.ledger.markCAS(path.Join(f.relDir, f.entry.Name))
 	}
-	ar.setProgress(100)
+	ar.setFileProgress(rel, 100)
 	e.clearCooldown(job.ID, f.entry.FID)
 	if itemID > 0 {
 		_ = e.st.FinishRunItem(itemID, "success", "", res.Rapid, res.DownSpeed, res.UpSpeed)

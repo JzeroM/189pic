@@ -31,3 +31,31 @@ func TestMobileResponsiveUI(t *testing.T) {
 		t.Fatal("index.html missing viewport meta for mobile")
 	}
 }
+
+// TestParallelFilesProgressUI pins the per-file live progress rendering so
+// parallel transfers show every file instead of only the last one updated.
+func TestParallelFilesProgressUI(t *testing.T) {
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"function renderFiles(files)",
+		"renderFiles(j.live.files)",
+		"renderFiles(live.files)",
+		"renderFiles(a.files)",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".file-rows", ".file-row", ".progress.thin", ".file-row-meta"} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css missing %q", want)
+		}
+	}
+}

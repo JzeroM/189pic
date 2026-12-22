@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -102,6 +103,136 @@ func TestActiveRunSnapshot(t *testing.T) {
 	snap = ar.Snapshot()
 	if snap.DownSpeed != 0 || snap.UpSpeed != 0 || snap.Rapid {
 		t.Fatalf("reset = %v/%v/%v", snap.DownSpeed, snap.UpSpeed, snap.Rapid)
+	}
+}
+
+func TestActiveRunPerFileProgress(t *testing.T) {
+	ar := &ActiveRun{JobName: "demo", Started: time.Now()}
+	ar.beginFile("a.mkv", "a.mkv", 1000)
+	ar.beginFile("b.mkv", "b.mkv", 3000)
+	ar.updateFile("a.mkv", 500, 0, 100, 0)
+	ar.updateFile("b.mkv", 1500, 0, 300, 0)
+	ar.setFileDetail("a.mkv", "下载中", "stream")
+
+	snap := ar.Snapshot()
+	if len(snap.Files) != 2 || snap.Running != 2 {
+		t.Fatalf("files/running = %d/%d: %+v", len(snap.Files), snap.Running, snap.Files)
+	}
+	if snap.Files[0].Name != "a.mkv" || snap.Files[0].Progress != 24 || snap.Files[0].Detail != "下载中" {
+		t.Fatalf("file a: %+v", snap.Files[0])
+	}
+	// weighted aggregate: (500+1500)*94/(2*4000) + 1 = 24
+	if snap.Progress != 24 {
+		t.Fatalf("aggregate progress = %d, want 24", snap.Progress)
+	}
+	if snap.DownSpeed != 400 {
+		t.Fatalf("aggregate down speed = %v, want 400", snap.DownSpeed)
+	}
+	// remaining 2000 bytes at 400 B/s -> 5s + 1
+	if snap.ETA != 6 {
+		t.Fatalf("aggregate eta = %d, want 6", snap.ETA)
+	}
+	if !strings.Contains(snap.Current, "并行 2 个文件") {
+		t.Fatalf("current = %q", snap.Current)
+	}
+
+	ar.finishFile("a.mkv", "success")
+	snap = ar.Snapshot()
+	if snap.Running != 1 || len(snap.Files) != 2 {
+		t.Fatalf("after finish running/files = %d/%d", snap.Running, len(snap.Files))
+	}
+	if snap.Files[0].Progress != 100 || snap.Files[0].Status != "success" {
+		t.Fatalf("finished file: %+v", snap.Files[0])
+	}
+	// a counts as fully moved (2*1000), b moved 1500 -> 3500/(2*4000)*94 + 1 = 42
+	if snap.Progress != 42 {
+		t.Fatalf("aggregate progress after finish = %d, want 42", snap.Progress)
+	}
+	if snap.DownSpeed != 300 {
+		t.Fatalf("down speed after finish = %v, want 300", snap.DownSpeed)
+	}
+	if snap.Current != "b.mkv" {
+		t.Fatalf("current after finish = %q, want b.mkv", snap.Current)
+	}
+
+	ar.finishFile("b.mkv", "success")
+	snap = ar.Snapshot()
+	if snap.Running != 0 {
+		t.Fatalf("running after all finish = %d", snap.Running)
+	}
+	if snap.Progress != 95 {
+		t.Fatalf("aggregate progress after all finish = %d, want 95", snap.Progress)
+	}
+	if snap.DownSpeed != 0 || snap.UpSpeed != 0 {
+		t.Fatalf("speeds after all finish = %v/%v", snap.DownSpeed, snap.UpSpeed)
+	}
+
+	// skipped files count as done; failed files keep their partial progress.
+	ar.beginFile("c.mkv", "c.mkv", 100)
+	ar.beginFile("d.mkv", "d.mkv", 100)
+	ar.updateFile("d.mkv", 50, 0, 0, 0)
+	ar.finishFile("c.mkv", "skipped")
+	ar.finishFile("d.mkv", "failed")
+	snap = ar.Snapshot()
+	if snap.Running != 0 {
+		t.Fatalf("running with failed/skipped = %d", snap.Running)
+	}
+	// moved: a 2000 + b 6000 + c 200 + d 50 = 8250; totalSize 4200 -> 1 + 8250*94/8400 = 93
+	if snap.Progress != 93 {
+		t.Fatalf("aggregate progress with skipped/failed = %d, want 93", snap.Progress)
+	}
+	if snap.Files[3].Status != "failed" || snap.Files[3].Progress != 24 {
+		t.Fatalf("failed file: %+v", snap.Files[3])
+	}
+}
+
+func TestActiveRunUploadProgress(t *testing.T) {
+	ar := &ActiveRun{JobName: "up", Started: time.Now()}
+	ar.beginFile("x.mkv", "x.mkv", 1000)
+	ar.updateFile("x.mkv", 1000, 1000, 0, 200)
+	ar.setFileProgress("x.mkv", 95)
+	snap := ar.Snapshot()
+	if len(snap.Files) != 1 {
+		t.Fatalf("files = %+v", snap.Files)
+	}
+	f := snap.Files[0]
+	if f.Down != 1000 || f.Up != 1000 || f.DownSpeed != 0 || f.UpSpeed != 200 {
+		t.Fatalf("file progress = %+v", f)
+	}
+	if f.ETA != 0 {
+		t.Fatalf("file eta = %d, want 0", f.ETA)
+	}
+	if snap.UpSpeed != 200 || snap.Progress != 95 {
+		t.Fatalf("aggregate = %d / %v", snap.Progress, snap.UpSpeed)
+	}
+}
+
+func TestActiveRunSnapshotJSON(t *testing.T) {
+	ar := &ActiveRun{JobName: "demo", Started: time.Now()}
+	ar.beginFile("x.mkv", "x.mkv", 100)
+	ar.beginFile("y.mkv", "y.mkv", 200)
+	ar.updateFile("x.mkv", 50, 0, 10, 0)
+	ar.updateFile("y.mkv", 100, 0, 20, 0)
+	b, err := json.Marshal(ar.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	files, ok := m["files"].([]any)
+	if !ok || len(files) != 2 {
+		t.Fatalf("files json = %v", m["files"])
+	}
+	f := files[0].(map[string]any)
+	for _, k := range []string{"name", "path", "size", "progress", "phase", "eta", "down", "up", "downSpeed", "upSpeed", "rapid", "status", "detail"} {
+		if _, ok := f[k]; !ok {
+			t.Fatalf("file json missing %q: %v", k, f)
+		}
+	}
+	if m["running"].(float64) != 2 {
+		t.Fatalf("running json = %v", m["running"])
 	}
 }
 
