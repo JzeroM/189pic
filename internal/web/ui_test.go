@@ -60,6 +60,111 @@ func TestParallelFilesProgressUI(t *testing.T) {
 	}
 }
 
+// TestThemeUI pins the light/dark theme: the no-flash head script, the toggle
+// button, the localStorage key and the system-preference fallback.
+func TestThemeUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"localStorage.getItem('q2t-theme')",
+		"prefers-color-scheme: dark",
+		"setAttribute('data-theme'",
+		"id=\"themeToggle\"",
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"localStorage.setItem('q2t-theme'",
+		"window.matchMedia('(prefers-color-scheme: dark)')",
+		"currentTheme()",
+		"#themeToggle",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), `[data-theme="dark"]`) {
+		t.Fatal("style.css missing dark theme overrides")
+	}
+}
+
+// TestPerJobFileParallelUI pins the per-job parallel-file field (removed from
+// the global settings form) and its payload normalisation.
+func TestPerJobFileParallelUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"jobFileParallel", "并行文件数", "min=\"1\"", "默认 4"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), "$('#fileParallel')") {
+		t.Fatal("app.js must not reference the removed global #fileParallel input")
+	}
+	for _, want := range []string{
+		"$('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4",
+		"fileParallel: Math.max(1, Math.floor(Number($('#jobFileParallel').value)) || 4)",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}
+
+// TestFileQueueUI pins the expandable per-job file queue: status tabs with
+// counts, the single-file stop button and the empty-state message.
+func TestFileQueueUI(t *testing.T) {
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"data-action=\"toggle-queue\"",
+		"展开文件队列",
+		"收起文件队列",
+		"data-action=\"queue-tab\"",
+		"进行中",
+		"等待中",
+		"暂无该状态文件",
+		"data-action=\"stop-file\"",
+		"停止中…",
+		"`/api/jobs/${id}/files/stop`",
+		"ensureLastItems",
+		"defaultQueueTab",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".job-queue", ".queue-tabs", ".queue-tab", ".file-stop-btn"} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css missing %q", want)
+		}
+	}
+}
+
 func TestWashSettingsUI(t *testing.T) {
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {

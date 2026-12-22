@@ -78,6 +78,7 @@ type season struct {
 	title   string
 	season  int
 	eps     map[int]bool // episodes that have a CAS
+	missing map[int]bool // episodes whose source vanished (deleted externally)
 	maxEp   int
 	samples []string
 }
@@ -93,11 +94,14 @@ func groupSeasons(entries []ledgerEntry) map[string]*season {
 		key := strings.ToLower(p.Title) + "|" + itoaSmall(p.Season)
 		s := out[key]
 		if s == nil {
-			s = &season{title: p.Title, season: p.Season, eps: map[int]bool{}}
+			s = &season{title: p.Title, season: p.Season, eps: map[int]bool{}, missing: map[int]bool{}}
 			out[key] = s
 		}
 		if e.hasCAS {
 			s.eps[p.Episode] = true
+		}
+		if e.vanished {
+			s.missing[p.Episode] = true
 		}
 		if p.Episode > s.maxEp {
 			s.maxEp = p.Episode
@@ -155,6 +159,11 @@ func (e *Engine) checkSeason(ctx context.Context, s *season, gating bool) season
 	st.total = total
 	st.finalEp = total
 	_, has := s.eps[total]
+	// An episode whose Quark source was deleted externally is resolved for
+	// cleanup: it neither has a CAS nor can it block deleting the season.
+	if !has && s.missing[total] {
+		has = true
+	}
 	st.complete = has
 	if !st.complete {
 		st.reason = fmt.Sprintf("%s S%02d：已 %d/%d 集，等待 E%02d", info.Title, s.season, len(s.eps), total, total)

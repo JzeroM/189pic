@@ -285,6 +285,31 @@ func TestCleanupUnknownMetadataKeepsEverything(t *testing.T) {
 	}
 }
 
+func TestCleanupVanishedFinaleDoesNotBlock(t *testing.T) {
+	e, st, tree := newCleanupFixture(t)
+	// Episodes 1..7 have a CAS; E08 was deleted from Quark externally, so it
+	// vanished from the on-disk folder and the ledger marks it vanished.
+	tree.remove("E08")
+	names := make([]string, 0, 8)
+	for i := 1; i <= 8; i++ {
+		names = append(names, fmt.Sprintf("A/Season01/怪奇物语.S01E%02d.mkv", i))
+	}
+	l := ledgerFor(names...)
+	for i := 1; i <= 7; i++ {
+		l.markCAS(fmt.Sprintf("A/Season01/怪奇物语.S01E%02d.mkv", i))
+	}
+	l.markVanished("A/Season01/怪奇物语.S01E08.mkv")
+	e.metaID = &fakeMeta{total: map[string]int{"怪奇物语|1": 8}}
+
+	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	joined := strings.Join(tree.deleted, ",")
+	if !strings.Contains(joined, "Season01") || !strings.Contains(joined, "A") {
+		t.Fatalf("vanished finale must not block cleanup, deleted=%v", tree.deleted)
+	}
+}
+
 func TestGroupSeasons(t *testing.T) {
 	entries := []ledgerEntry{
 		{rel: "A/S01/怪奇物语.S01E01.mkv", name: "怪奇物语.S01E01.mkv", hasCAS: true},

@@ -42,11 +42,11 @@ type ActiveRun struct {
 	stalled    bool
 	channel    string
 	resumeOnly bool
-	// files tracks per-file live progress while several files stream in
-	// parallel (keyed by path relative to the source root), plus the order
-	// they started in so the UI can render them stably.
-	files map[string]*FileProgress
-	order []string
+	// files tracks every file of the current run (queued, running and
+	// finished) keyed by path relative to the source root, plus display order.
+	files       map[string]*FileProgress
+	order       []string
+	fileCancels map[string]context.CancelCauseFunc
 }
 
 // FileProgress is the live progress of one file inside a running job.
@@ -62,7 +62,7 @@ type FileProgress struct {
 	DownSpeed float64 `json:"downSpeed"` // bytes/sec
 	UpSpeed   float64 `json:"upSpeed"`   // bytes/sec
 	Rapid     bool    `json:"rapid"`
-	Status    string  `json:"status"` // running / success / skipped / failed
+	Status    string  `json:"status"` // queued / running / success / skipped / failed / canceled
 	Detail    string  `json:"detail"`
 }
 
@@ -568,7 +568,9 @@ func (a *ActiveRun) Snapshot() Snapshot {
 	}
 }
 
-// beginFile registers a file that is about to stream (parallel-aware).
+// beginFile transitions a file into running (parallel-aware). Files queued by
+// initFiles keep their position in the queue; direct calls in unit tests still
+// register a new entry.
 func (a *ActiveRun) beginFile(rel, name string, size int64) {
 	a.mu.Lock()
 	if a.files == nil {
@@ -586,6 +588,79 @@ func (a *ActiveRun) beginFile(rel, name string, size int64) {
 	a.phase = "stream"
 	a.aggregateLocked()
 	a.mu.Unlock()
+}
+
+// requeueFile resets a manually stopped file to waiting and moves it to the
+// tail of the queue. The attempt is discarded (no failure, no cooldown).
+func (a *ActiveRun) requeueFile(rel string) {
+	a.mu.Lock()
+	fp := a.files[rel]
+	if fp != nil {
+		fp.Status = "queued"
+		fp.Phase = "queued"
+		fp.Progress = 0
+		fp.ETA = -1
+		fp.Down, fp.Up = 0, 0
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+		fp.Rapid = false
+		fp.Detail = "已手动停止，重新排队"
+		// Move to the tail of the waiting queue display order.
+		for i, r := range a.order {
+			if r == rel {
+				a.order = append(append(a.order[:i:i], a.order[i+1:]...), rel)
+				break
+			}
+		}
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// cancelQueued marks every still-waiting file as canceled (task stopped).
+func (a *ActiveRun) cancelQueued(detail string) {
+	a.mu.Lock()
+	for _, rel := range a.order {
+		if fp := a.files[rel]; fp != nil && fp.Status == "queued" {
+			fp.Status = "canceled"
+			fp.Phase = ""
+			fp.ETA = 0
+			fp.Detail = detail
+		}
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// setFileCancel stores the cancel function for a running file's attempt.
+func (a *ActiveRun) setFileCancel(rel string, cancel context.CancelCauseFunc) {
+	a.mu.Lock()
+	if a.fileCancels == nil {
+		a.fileCancels = map[string]context.CancelCauseFunc{}
+	}
+	a.fileCancels[rel] = cancel
+	a.mu.Unlock()
+}
+
+// clearFileCancel drops the finished attempt's cancel function.
+func (a *ActiveRun) clearFileCancel(rel string) {
+	a.mu.Lock()
+	delete(a.fileCancels, rel)
+	a.mu.Unlock()
+}
+
+// requestFileStop cancels one running file's attempt with errFileStop. It
+// returns false when the file is not currently running.
+func (a *ActiveRun) requestFileStop(rel string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fp := a.files[rel]
+	cancel := a.fileCancels[rel]
+	if fp == nil || fp.Status != "running" || cancel == nil {
+		return false
+	}
+	fp.Detail = "正在停止…"
+	cancel(errFileStop)
+	return true
 }
 
 // updateFile writes one file's live numbers and recomputes the job aggregate.
@@ -656,6 +731,11 @@ func (a *ActiveRun) finishFile(rel, status string) {
 		if status == "success" || status == "skipped" {
 			fp.Progress = 100
 			fp.ETA = 0
+		} else if status == "canceled" {
+			fp.ETA = 0
+			if fp.Detail == "" {
+				fp.Detail = "已停止"
+			}
 		}
 		fp.DownSpeed, fp.UpSpeed = 0, 0
 	}

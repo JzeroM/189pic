@@ -2,11 +2,14 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/uhttp"
 	"github.com/JzeroM/189pic/internal/wash"
 )
 
@@ -35,6 +38,11 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// Confirm the source still exists before every attempt (including the
+		// first one for a file that just left the waiting queue).
+		if sourceMissing(ctx, q, f) {
+			return nil, errSourceMissing
+		}
 		if attempt > 0 {
 			delay := backoffDelays[attempt-1]
 			e.logs.Warn(ar.RunID, "%s 第 %d 次失败（%s），%s 后重试并重新获取下载直链",
@@ -43,6 +51,9 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(delay):
+			}
+			if sourceMissing(ctx, q, f) {
+				return nil, errSourceMissing
 			}
 			ar.setSpeed(0, 0)
 			ar.setStalled(false)
@@ -59,7 +70,62 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// A manually deleted source file is not a transient transfer error:
+		// stop immediately (no backoff, no cooldown) and report it as skipped.
+		if isSourceMissingError(err) || sourceMissing(ctx, q, f) {
+			return nil, errSourceMissing
+		}
 		lastErr = err
 	}
 	return nil, fmt.Errorf("重试 %d 次后仍失败: %w", attempts, lastErr)
+}
+
+// isSourceMissingError recognises errors that clearly mean the source file (or
+// its folder) no longer exists.
+func isSourceMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *uhttp.StatusError
+	if errors.As(err, &se) && (se.Code == 404 || se.Code == 410) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	// Only trust source-missing wording from Quark API / download errors; an
+	// unrelated Tianyi 404 body ("404 page not found") must still be retried.
+	for _, status := range []string{"夸克 http 404", "夸克 http 410", "夸克下载失败: http 404", "夸克下载失败: http 410"} {
+		if strings.Contains(msg, status) {
+			return true
+		}
+	}
+	if strings.Contains(msg, "夸克接口错误") || strings.Contains(msg, "夸克下载失败") {
+		for _, key := range []string{"不存在", "已删除", "文件已删除", "not found", "not exist", "no such file", "deleted"} {
+			if strings.Contains(msg, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sourceMissing re-checks the source file in its Quark parent folder. This
+// catches the case where the download link API reports a generic error after
+// the file was removed by hand. Unknown listing errors assume it still exists
+// so unrelated network failures keep their normal retry behavior.
+func sourceMissing(ctx context.Context, q *quark.Client, f sourceFile) bool {
+	if q == nil || f.entry.FID == "" || f.parentID == "" {
+		return false
+	}
+	lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	entries, err := q.List(lctx, f.parentID)
+	if err != nil {
+		return isSourceMissingError(err)
+	}
+	for _, en := range entries {
+		if !en.IsDir && en.FID == f.entry.FID {
+			return false
+		}
+	}
+	return true
 }

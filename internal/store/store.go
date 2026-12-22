@@ -48,8 +48,9 @@ type Config struct {
 	// DownLimitKbps / UpLimitKbps throttle transfer bandwidth (KiB/s, 0 = off).
 	DownLimitKbps int `json:"downLimitKbps"`
 	UpLimitKbps   int `json:"upLimitKbps"`
-	// FileParallel is how many files of one job stream at the same time.
-	// 0 = default (2).
+	// FileParallel is the legacy global fallback for how many files of one
+	// job stream at the same time. Per-job Job.FileParallel is authoritative;
+	// 0 = default (4).
 	FileParallel int `json:"fileParallel"`
 	// FailCooldownMinutes is how long a failed file is skipped by later runs
 	// (monitor mode would otherwise retry it every 10 seconds).
@@ -89,6 +90,9 @@ type Job struct {
 	// IncludeRules filters videos by file name: semicolon-separated keywords,
 	// case-sensitive substring match, OR semantics. Empty = no filtering.
 	IncludeRules string `json:"includeRules"`
+	// FileParallel is how many files this job streams at the same time.
+	// Per-job setting (default 4); values <= 0 are normalised to 4.
+	FileParallel int `json:"fileParallel"`
 
 	// TriggerMode is "cron" (scheduled) or "interval" (every N minutes).
 	TriggerMode string `json:"triggerMode"`
@@ -205,6 +209,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   target_path TEXT NOT NULL,
   exts TEXT NOT NULL DEFAULT '',
   include_rules TEXT NOT NULL DEFAULT '',
+  file_parallel INTEGER NOT NULL DEFAULT 4,
   trigger_mode TEXT NOT NULL DEFAULT 'cron',
   cron TEXT NOT NULL DEFAULT '',
   interval_minutes INTEGER NOT NULL DEFAULT 0,
@@ -255,6 +260,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN cleanup_dirs INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN include_rules TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN file_parallel INTEGER NOT NULL DEFAULT 4`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -339,7 +345,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 
 // Jobs returns all jobs.
 func (s *Store) Jobs() ([]Job, error) {
-	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, include_rules,
+	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, include_rules, file_parallel,
 		trigger_mode, cron, interval_minutes,
 		delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
@@ -351,7 +357,7 @@ func (s *Store) Jobs() ([]Job, error) {
 		var j Job
 		var enabled, del, skip, cleanup, paused int
 		var created, updated int64
-		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules,
+		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules, &j.FileParallel,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
 			&del, &skip, &cleanup, &paused, &j.Threads, &created, &updated); err != nil {
 			return nil, err
@@ -363,6 +369,9 @@ func (s *Store) Jobs() ([]Job, error) {
 		j.Paused = paused == 1
 		if j.TriggerMode == "" {
 			j.TriggerMode = "cron"
+		}
+		if j.FileParallel < 1 {
+			j.FileParallel = 4
 		}
 		j.CreatedAt = time.Unix(created, 0)
 		j.UpdatedAt = time.Unix(updated, 0)
@@ -408,6 +417,9 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.Threads < 1 {
 		j.Threads = 8
 	}
+	if j.FileParallel < 1 {
+		j.FileParallel = 4
+	}
 	if j.TriggerMode == "" {
 		j.TriggerMode = "cron"
 	}
@@ -415,11 +427,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		j.IntervalMinutes = 0
 	}
 	if j.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules,
+		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules, file_parallel,
 			trigger_mode, cron, interval_minutes,
 			delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
 			del, skip, cleanup, paused, j.Threads, now, now)
 		if err != nil {
@@ -427,10 +439,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		}
 		return res.LastInsertId()
 	}
-	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?,
+	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?, file_parallel=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
 		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, threads=?, updated_at=? WHERE id=?`,
-		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules,
+		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
 		del, skip, cleanup, paused, j.Threads, now, j.ID)
 	return j.ID, err

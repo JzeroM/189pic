@@ -31,6 +31,10 @@ type ledgerEntry struct {
 	size     int64
 	parentID string
 	hasCAS   bool
+	// vanished marks a video whose Quark source was deleted externally while
+	// this run was transferring it. It is resolved for cleanup purposes (it
+	// must not hold a folder or season open) but has no CAS.
+	vanished bool
 	// season/episode parsed from the file name (episode 0 = not a series).
 	season, episode int
 }
@@ -60,6 +64,20 @@ func (l *dirLedger) markCAS(rel string) {
 		return
 	}
 	e.hasCAS = true
+	l.entries[rel] = e
+}
+
+// markVanished records that a video disappeared from the Quark source while
+// the run was in flight. Cleanup treats it as resolved (no CAS needed) so it
+// never blocks source folder deletion.
+func (l *dirLedger) markVanished(rel string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[rel]
+	if !ok {
+		return
+	}
+	e.vanished = true
 	l.entries[rel] = e
 }
 

@@ -144,6 +144,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	}
 	st.ledger = ledgerFromScan(files, videoExts, e.st)
 	ar.setTotal(len(files))
+	ar.initFiles(files)
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
@@ -154,39 +155,10 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		return
 	}
 
-	// Files stream in parallel: a stalled or retrying file never blocks the
-	// rest of the queue.
-	parallel := 2
-	if e.st != nil {
-		parallel = fileParallel(e.st.Config().FileParallel)
-	}
-	sem := make(chan struct{}, parallel)
-	var wg sync.WaitGroup
-	for _, f := range files {
-		if ctx.Err() != nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-		case sem <- struct{}{}:
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func(f sourceFile) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			rel := path.Join(f.relDir, f.entry.Name)
-			ar.beginFile(rel, f.entry.Name, f.entry.Size)
-			status := e.processFile(ctx, st, f)
-			ar.finishFile(rel, status)
-			ar.addResult(status, f.entry.Size)
-			snap := ar.Snapshot()
-			_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
-		}(f)
-	}
-	wg.Wait()
+	// Files stream in parallel with the job's own parallel limit; a stalled
+	// or retrying file never blocks the rest of the queue, and a manually
+	// stopped file returns to the waiting queue tail.
+	e.runFileQueue(ctx, st, files)
 
 	// Bottom-up source folder cleanup with the metadata (season completion)
 	// gate. The source root itself is never removed.
@@ -342,17 +314,42 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	job := st.job
 	ar := st.ar
 	casName := cas.FileName(f.entry.Name)
+	rel := path.Join(f.relDir, f.entry.Name)
+	itemID := int64(0)
+
+	// stopOutcome handles a stop that lands before/while the transfer runs:
+	// a per-file stop requeues, a task stop cancels; neither is a failure.
+	stopOutcome := func(reason string) string {
+		sts := stopStatus(ctx)
+		msg := "已停止"
+		if sts == "stopped" {
+			msg = "已手动停止，重新排队"
+		}
+		if reason != "" {
+			msg += "：" + reason
+		}
+		ar.setFileDetail(rel, msg, "")
+		if itemID > 0 {
+			_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, msg, true)
+		}
+		return sts
+	}
 
 	dirID, err := st.targetDir(ctx, f.relDir)
 	if err != nil {
+		if ctx.Err() != nil {
+			return stopOutcome("")
+		}
 		e.logs.Error(ar.RunID, "准备目录失败 %s: %v", f.relDir, err)
 		return "failed"
 	}
 	if lerr := st.loadCASNames(ctx, dirID, f.relDir); lerr != nil {
+		if ctx.Err() != nil {
+			return stopOutcome("")
+		}
 		e.logs.Error(ar.RunID, "读取天翼目录失败 %s: %v", f.relDir, lerr)
 		return "failed"
 	}
-	rel := path.Join(f.relDir, f.entry.Name)
 	targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
 
 	done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
@@ -376,7 +373,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		return "skipped"
 	}
 
-	itemID, err := e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
+	itemID, err = e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
 	if err != nil {
 		e.logs.Warn(ar.RunID, "写入运行记录失败: %v", err)
 	}
@@ -447,17 +444,51 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		}
 	}
 
+	sourceGone := func() string {
+		msg := "源文件已从夸克删除，已跳过"
+		if st.ledger != nil {
+			st.ledger.markVanished(rel)
+		}
+		ar.setFileDetail(rel, msg, "")
+		e.logs.Warn(ar.RunID, "%s: %s", f.entry.Name, msg)
+		if itemID > 0 {
+			_ = e.st.UpdateRunItem(itemID, "skipped", 0, msg, true)
+		}
+		return "skipped"
+	}
+	cleanupUploaded := func(res *streamResult) {
+		if res == nil || res.UploadedID == "" {
+			return
+		}
+		if derr := st.c.DeleteFile(context.Background(), res.UploadedID, f.entry.Name); derr != nil {
+			e.logs.Warn(ar.RunID, "清理天翼实体文件失败: %v", derr)
+		}
+	}
+
 	res, err := e.streamFileWithRetry(ctx, ar, st.q, st.c, f, dirID, sliceSize, job.Threads, washPlan, onProgress)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			if itemID > 0 {
-				_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, "已停止", true)
-			}
-			return "failed"
+		if errors.Is(err, errSourceMissing) {
+			return sourceGone()
+		}
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return stopOutcome("")
 		}
 		e.markCooldown(job.ID, f.entry.FID, cooldown)
 		ar.setFileDetail(rel, "失败："+shortErr(err), "")
 		return fail("传输失败（已冷却 " + cooldown.String() + " 后再自动重试）: " + shortErr(err))
+	}
+	// Cancellation after the pipeline committed the upload but before the CAS
+	// was written: drop the uploaded entity and requeue/cancel cleanly.
+	if ctx.Err() != nil {
+		cleanupUploaded(res)
+		return stopOutcome("")
+	}
+	// The file may have been removed from Quark while its bytes were already
+	// uploaded but before the CAS was written: drop the uploaded entity and
+	// skip it without CAS/done record/source deletion.
+	if sourceMissing(ctx, st.q, f) {
+		cleanupUploaded(res)
+		return sourceGone()
 	}
 	if res.UploadedID == "" {
 		return fail("提交上传成功但未返回文件 ID")
@@ -474,19 +505,41 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		casSlice = res.SliceSize // the size the endpoint actually accepted
 	}
 	info := buildCASInfo(f.entry.Name, f.entry.Size, res, casSlice, washPlan)
-	if _, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info); err != nil {
+	casEntry, err := e.uploadCAS(ctx, st.c, dirID, f.entry.Name, info)
+	if err != nil {
 		// The real file was uploaded but is unusable without its CAS; remove
 		// it so a failed run does not waste cloud space. The Quark source is kept.
 		if cleanupErr := st.c.DeleteFile(context.Background(), res.UploadedID, f.entry.Name); cleanupErr != nil {
 			e.logs.Warn(ar.RunID, "生成 CAS 失败后清理天翼实体文件也失败: %v", cleanupErr)
 		}
+		if ctx.Err() != nil {
+			return stopOutcome("")
+		}
 		return fail("生成 CAS 失败: " + shortErr(err))
 	}
+	// A stop that landed while the CAS was being uploaded must not leave a
+	// .cas behind: remove the CAS and the uploaded entity, then requeue.
+	if ctx.Err() != nil {
+		if casEntry != nil && casEntry.ID != "" {
+			if derr := st.c.DeleteFile(context.Background(), casEntry.ID, casName); derr != nil {
+				e.logs.Warn(ar.RunID, "停止后清理 CAS 文件失败: %v", derr)
+			}
+		}
+		cleanupUploaded(res)
+		return stopOutcome("")
+	}
+	// Past this point the CAS exists; the file is no longer stoppable as a
+	// half-finished attempt and finishes its cleanup quickly.
+	ar.clearFileCancel(rel)
 	st.markCAS(f.relDir, casName)
 	ar.setFileProgress(rel, 97)
 	e.logs.Info(ar.RunID, "已生成 CAS：%s", casName)
 
-	if err := st.c.DeleteFile(ctx, res.UploadedID, f.entry.Name); err != nil {
+	cleanupCtx := ctx
+	if cleanupCtx.Err() != nil {
+		cleanupCtx = context.Background()
+	}
+	if err := st.c.DeleteFile(cleanupCtx, res.UploadedID, f.entry.Name); err != nil {
 		return fail("删除天翼源文件失败: " + shortErr(err))
 	}
 	e.logs.Info(ar.RunID, "已删除天翼源文件，仅保留 %s", casName)

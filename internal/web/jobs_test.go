@@ -234,6 +234,85 @@ func TestUpdateRunningJobRejected(t *testing.T) {
 	}
 }
 
+// TestJobFileParallelField: the per-job parallel-file count defaults to 4,
+// accepts any positive integer (no upper cap) and persists through edits.
+func TestJobFileParallelField(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"并行","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
+	}
+	id := int64(body["id"].(float64))
+	if j, _ := st.Job(id); j.FileParallel != 4 {
+		t.Fatalf("default fileParallel = %d, want 4", j.FileParallel)
+	}
+
+	rec, _ = doJSON(t, handler, "PUT", "/api/jobs/"+itoa(id), `{
+		"name":"并行","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false,"fileParallel":9
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update = %d %s", rec.Code, rec.Body.String())
+	}
+	if j, _ := st.Job(id); j.FileParallel != 9 {
+		t.Fatalf("custom fileParallel = %d, want 9", j.FileParallel)
+	}
+
+	// Invalid (0 / negative / blank) falls back to the default 4.
+	rec, _ = doJSON(t, handler, "PUT", "/api/jobs/"+itoa(id), `{
+		"name":"并行","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false,"fileParallel":0
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update 0 = %d", rec.Code)
+	}
+	if j, _ := st.Job(id); j.FileParallel != 4 {
+		t.Fatalf("zero fileParallel = %d, want 4", j.FileParallel)
+	}
+}
+
+// TestStopFileAPI: the per-file stop endpoint validates its input and only
+// acts on a file that is actually running.
+func TestStopFileAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"停止","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+
+	// Missing path is rejected.
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/stop", `{}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing path = %d, want 400", rec.Code)
+	}
+
+	// Unknown job is rejected.
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/999999/files/stop", `{"path":"x.mkv"}`, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unknown job = %d, want 409", rec.Code)
+	}
+
+	// A job that exists but is not running (or has no such running file) is
+	// rejected without side effects.
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/stop", `{"path":"x.mkv"}`, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("not running = %d, want 409", rec.Code)
+	}
+}
+
 // TestRunJobModeValidation: run accepts run/resume modes only.
 func TestRunJobModeValidation(t *testing.T) {
 	srv, _, _ := newTestServer(t)

@@ -81,27 +81,28 @@ func spillDir() string {
 	return os.TempDir()
 }
 
-// fileParallel resolves how many files stream concurrently (env > web
-// setting > default), bounded to 1..4.
+// fileParallel resolves the fallback parallel-file count (env > fallback >
+// default 4). New jobs store their own FileParallel; jobFileParallel handles
+// that per-job value first.
 func fileParallel(preferred int) int {
+	return jobFileParallel(0, preferred)
+}
+
+// jobFileParallel resolves how many files one job streams concurrently:
+// explicit env override > per-job setting > legacy global fallback > 4.
+// There is no upper bound; only values below 1 are normalised.
+func jobFileParallel(jobValue, fallback int) int {
 	if v := os.Getenv("Q2T_FILE_PARALLEL"); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
-			return clampFileParallel(n)
+			return n
 		}
 	}
-	if preferred > 0 {
-		return clampFileParallel(preferred)
+	if jobValue > 0 {
+		return jobValue
 	}
-	return 2
-}
-
-func clampFileParallel(n int) int {
-	if n < 1 {
-		return 1
+	if fallback > 0 {
+		return fallback
 	}
-	if n > 4 {
-		return 4
-	}
-	return n
+	return 4
 }

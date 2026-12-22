@@ -4,7 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quark2Tianyi · CAS 同步</title>
-<link rel="stylesheet" href="/style.css?v=20261221">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem('q2t-theme');
+    var theme = (saved === 'light' || saved === 'dark') ? saved
+      : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="/style.css?v=20261222">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -38,6 +48,7 @@
     </nav>
     <div class="top-actions">
       <span id="healthDot" class="dot" title="服务状态"></span>
+      <button id="themeToggle" class="btn ghost small" type="button" title="切换明亮/暗色主题">🌙 暗色</button>
       <button id="logoutBtn" class="btn ghost small">退出</button>
     </div>
   </header>
@@ -196,10 +207,6 @@
               <input id="upLimitKbps" type="number" min="0" max="1000000" placeholder="默认 0">
             </label>
             <label class="field">
-              <span>并行文件数（1-4）</span>
-              <input id="fileParallel" type="number" min="0" max="4" placeholder="默认 2">
-            </label>
-            <label class="field">
               <span>失败冷却（分钟）</span>
               <input id="failCooldownMinutes" type="number" min="0" max="1440" placeholder="默认 10">
             </label>
@@ -338,6 +345,11 @@
         </label>
         <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
         <label class="field">
+          <span>并行文件数（仅本任务生效，默认 4，无上限）</span>
+          <input id="jobFileParallel" type="number" min="1" placeholder="默认 4">
+          <span class="muted small">每个任务独立计算；例如填 2 表示本任务最多同时传 2 个文件</span>
+        </label>
+        <label class="field">
           <span>运行方式</span>
           <select id="jobMode">
             <option value="interval">间隔调用</option>
@@ -437,6 +449,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261221"></script>
+<script src="/app.js?v=20261222"></script>
 </body>
 </html>

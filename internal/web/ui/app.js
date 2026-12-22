@@ -16,6 +16,11 @@
     overviewTimer: null,
     statsAt: 0,
     browse: null,
+    // Per-job file queue UI state survives the 4s polling re-render.
+    expandedJobs: {},
+    queueTab: {},
+    stoppingFiles: {},
+    lastItems: {},
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
   };
 
@@ -29,6 +34,49 @@
     if (el && el.addEventListener) el.addEventListener(ev, fn, opts);
     return el;
   }
+
+  // ---------- theme ----------
+  // The inline script in index.html applies the saved/system theme before CSS
+  // paints (no flash); these helpers keep the toggle in sync and persist only
+  // explicit user choices.
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function syncThemeToggle() {
+    const btn = $('#themeToggle');
+    if (!btn) return;
+    const dark = currentTheme() === 'dark';
+    btn.textContent = dark ? '☀️ 明亮' : '🌙 暗色';
+    btn.title = dark ? '切换到明亮主题' : '切换到暗色主题';
+  }
+
+  function applyTheme(theme, persist) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    if (persist) {
+      try { localStorage.setItem('q2t-theme', next); } catch (_) {}
+    }
+    syncThemeToggle();
+  }
+
+  on('#themeToggle', 'click', () => {
+    applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+  });
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const followSystem = ev => {
+      let saved = null;
+      try { saved = localStorage.getItem('q2t-theme'); } catch (_) {}
+      if (saved !== 'light' && saved !== 'dark') {
+        applyTheme(ev.matches ? 'dark' : 'light', false);
+      }
+    };
+    if (mq.addEventListener) mq.addEventListener('change', followSystem);
+    else if (mq.addListener) mq.addListener(followSystem);
+  }
+  syncThemeToggle();
 
   // Surface script errors instead of failing silently.
   window.addEventListener('error', ev => {
@@ -387,6 +435,117 @@
     return '定时调用';
   }
 
+  const FILE_QUEUE_TABS = [
+    { key: 'running', label: '进行中', statuses: ['running'] },
+    { key: 'queued', label: '等待中', statuses: ['queued'] },
+    { key: 'success', label: '成功', statuses: ['success'] },
+    { key: 'failed', label: '失败', statuses: ['failed'] },
+    { key: 'other', label: '其他', statuses: ['skipped', 'canceled', 'cancelled', 'stopped'] },
+  ];
+
+  function fileQueueTab(status) {
+    const st = String(status || '');
+    const tab = FILE_QUEUE_TABS.find(t => t.statuses.includes(st));
+    return tab ? tab.key : 'other';
+  }
+
+  function defaultQueueTab(files) {
+    const counts = {};
+    (files || []).forEach(f => {
+      const key = fileQueueTab(f.status);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    if (counts.running) return 'running';
+    const first = FILE_QUEUE_TABS.find(t => counts[t.key]);
+    return first ? first.key : 'running';
+  }
+
+  function historyFiles(items) {
+    return (items || []).map(it => ({
+      name: it.name,
+      path: it.sourcePath || it.name,
+      size: it.size,
+      progress: it.progress || 0,
+      status: it.status,
+      rapid: it.rapid,
+      downSpeed: it.downloadSpeed || 0,
+      upSpeed: it.uploadSpeed || 0,
+      detail: it.error || '',
+      eta: -1,
+      phase: '',
+    }));
+  }
+
+  async function ensureLastItems(runId) {
+    if (!runId || state.lastItems[runId]) return;
+    state.lastItems[runId] = { loading: true, items: [] };
+    try {
+      const items = (await api(`/api/runs/${runId}/items`)) || [];
+      state.lastItems[runId] = { loading: false, items };
+    } catch (err) {
+      state.lastItems[runId] = { loading: false, items: [], error: err.message || '加载失败' };
+    }
+    if (state.view === 'jobs') renderJobs();
+  }
+
+  function renderQueueRow(job, f) {
+    const pct = Math.max(0, Math.min(100, f.progress || 0));
+    const speeds = [];
+    if (f.downSpeed > 0) speeds.push(`⬇ ${fmtSpeed(f.downSpeed)}`);
+    if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
+    const group = fileQueueTab(f.status);
+    const stateText = group === 'running' ? (phaseLabel(f.phase) || '传输中') : statusLabel(f.status);
+    const path = f.path || f.name;
+    const key = job.id + '|' + path;
+    const stopping = !!state.stoppingFiles[key];
+    const stopBtn = group === 'running' && job.running
+      ? `<button type="button" class="btn small danger file-stop-btn" data-action="stop-file" data-id="${job.id}" data-path="${esc(path)}" ${stopping ? 'disabled' : ''}>${stopping ? '停止中…' : '停止'}</button>`
+      : '';
+    const badgeClass = group === 'running' ? 'running'
+      : group === 'success' ? 'success'
+        : group === 'failed' ? 'failed'
+          : (f.status === 'canceled' ? 'canceled' : 'skipped');
+    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}">
+      <div class="file-row-head">
+        <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
+        <span class="file-row-actions">
+          <span class="badge ${badgeClass}">${esc(statusLabel(f.status))}</span>
+          <span class="file-pct">${pct}%</span>
+          ${stopBtn}
+        </span>
+      </div>
+      <div class="progress thin"><i style="width:${pct}%"></i></div>
+      <div class="file-row-meta">${stateText} ${speeds.join(' ')}${f.eta >= 0 ? etaText(f.eta) : ''}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
+    </div>`;
+  }
+
+  function renderFileQueue(job, files, opts = {}) {
+    if (!state.expandedJobs[job.id]) return '';
+    if (opts.loading) {
+      return `<div class="job-queue"><div class="queue-empty muted small">加载文件记录中…</div></div>`;
+    }
+    if (opts.error) {
+      return `<div class="job-queue"><div class="queue-empty muted small">加载文件记录失败：${esc(opts.error)}</div></div>`;
+    }
+    const list = files || [];
+    const counts = {};
+    list.forEach(f => {
+      const key = fileQueueTab(f.status);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    let tab = state.queueTab[job.id];
+    if (!tab || !FILE_QUEUE_TABS.some(t => t.key === tab)) {
+      tab = defaultQueueTab(list);
+      state.queueTab[job.id] = tab;
+    }
+    const tabs = FILE_QUEUE_TABS.map(t => `<button type="button" class="queue-tab${t.key === tab ? ' active' : ''}" data-action="queue-tab" data-queue-tab="${t.key}" data-id="${job.id}">${t.label} <b>${counts[t.key] || 0}</b></button>`).join('');
+    const shown = list.filter(f => fileQueueTab(f.status) === tab);
+    const body = shown.length
+      ? `<div class="file-rows">${shown.map(f => renderQueueRow(job, f)).join('')}</div>`
+      : `<div class="queue-empty muted small">暂无该状态文件</div>`;
+    return `<div class="job-queue"><div class="queue-tabs">${tabs}</div>${body}</div>`;
+  }
+
   function renderJobs() {
     const box = $('#jobsList');
     if (!state.jobs.length) {
@@ -395,6 +554,27 @@
     }
     box.innerHTML = state.jobs.map(j => {
       const last = j.lastRun;
+      const expanded = !!state.expandedJobs[j.id];
+      let queueHtml = '';
+      if (expanded) {
+        if (j.running && j.live) {
+          queueHtml = renderFileQueue(j, j.live.files || []);
+        } else if (last) {
+          const cache = state.lastItems[last.id];
+          if (!cache) {
+            ensureLastItems(last.id);
+            queueHtml = renderFileQueue(j, [], { loading: true });
+          } else if (cache.loading) {
+            queueHtml = renderFileQueue(j, [], { loading: true });
+          } else if (cache.error) {
+            queueHtml = renderFileQueue(j, [], { error: cache.error });
+          } else {
+            queueHtml = renderFileQueue(j, historyFiles(cache.items));
+          }
+        } else {
+          queueHtml = renderFileQueue(j, []);
+        }
+      }
       return `<div class="job-card">
         <div>
           <div class="job-title">
@@ -411,6 +591,7 @@
           <div class="job-meta">
             <span>⏱ ${esc(scheduleLabel(j))}</span>
             <span>🧵 ${j.threads} 线程</span>
+            <span>🧩 ${j.fileParallel || 4} 并行文件</span>
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
             ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
@@ -422,6 +603,10 @@
             </div>
             <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>
             ${renderFiles(j.live.files)}` : ''}
+          <div class="queue-toggle-row">
+            <button class="btn small ghost" data-action="toggle-queue" data-id="${j.id}">${expanded ? '收起文件队列' : '展开文件队列'}</button>
+          </div>
+          ${queueHtml}
         </div>
         <div class="job-actions">
           ${j.running
@@ -441,6 +626,36 @@
     const id = Number(btn.dataset.id);
     const job = state.jobs.find(j => j.id === id);
     try {
+      if (btn.dataset.action === 'toggle-queue') {
+        if (state.expandedJobs[id]) {
+          delete state.expandedJobs[id];
+        } else {
+          state.expandedJobs[id] = true;
+          if (job && !job.running && job.lastRun) ensureLastItems(job.lastRun.id);
+        }
+        renderJobs();
+        return;
+      }
+      if (btn.dataset.action === 'queue-tab') {
+        state.queueTab[id] = btn.dataset.queueTab;
+        renderJobs();
+        return;
+      }
+      if (btn.dataset.action === 'stop-file') {
+        const filePath = btn.dataset.path;
+        const key = id + '|' + filePath;
+        if (state.stoppingFiles[key]) return;
+        state.stoppingFiles[key] = true;
+        renderJobs();
+        try {
+          await api(`/api/jobs/${id}/files/stop`, { method: 'POST', body: { path: filePath } });
+          toast('已停止该文件并重新排队');
+        } finally {
+          delete state.stoppingFiles[key];
+          loadJobs();
+        }
+        return;
+      }
       if (btn.dataset.action === 'run') {
         await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'run' } });
         toast('任务已启动（恢复调度）');
@@ -475,6 +690,7 @@
     $('#jobExts').value = job ? job.exts : state.defaultExts;
     $('#jobIncludeRules').value = job ? (job.includeRules || '') : '';
     $('#jobThreads').value = job ? job.threads : 8;
+    $('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4;
     $('#jobMode').value = job && job.triggerMode ? job.triggerMode : (job ? 'cron' : 'interval');
     $('#jobInterval').value = job && typeof job.intervalMinutes === 'number' ? job.intervalMinutes : 60;
     $('#jobCron').value = job ? job.cron : '0 */6 * * *';
@@ -518,6 +734,7 @@
       exts: $('#jobExts').value,
       includeRules: $('#jobIncludeRules').value,
       threads: Number($('#jobThreads').value) || 8,
+      fileParallel: Math.max(1, Math.floor(Number($('#jobFileParallel').value)) || 4),
       triggerMode: mode,
       cron: mode === 'cron' ? $('#jobCron').value : '',
       intervalMinutes: Math.max(0, Number($('#jobInterval').value) || 0),
@@ -664,7 +881,6 @@
       $('#maxConn').value = s.maxConn || '';
       $('#downLimitKbps').value = s.downLimitKbps || '';
       $('#upLimitKbps').value = s.upLimitKbps || '';
-      $('#fileParallel').value = s.fileParallel || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
       $('#metaGating').checked = s.metaGating !== false;
@@ -931,7 +1147,6 @@
           maxConn: Number($('#maxConn').value) || 0,
           downLimitKbps: Number($('#downLimitKbps').value) || 0,
           upLimitKbps: Number($('#upLimitKbps').value) || 0,
-          fileParallel: Number($('#fileParallel').value) || 0,
           failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
           readConcurrency: Number($('#readConcurrency').value) || 0,
         },

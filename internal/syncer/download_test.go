@@ -164,19 +164,28 @@ func TestShortErrUnwrapsURL(t *testing.T) {
 
 func TestFileParallelConfig(t *testing.T) {
 	t.Setenv("Q2T_FILE_PARALLEL", "")
-	if fileParallel(0) != 2 {
-		t.Fatalf("default = %d", fileParallel(0))
+	if fileParallel(0) != 4 {
+		t.Fatalf("default = %d, want 4", fileParallel(0))
 	}
 	if fileParallel(3) != 3 {
 		t.Fatal("preferred ignored")
 	}
+	if jobFileParallel(8, 2) != 8 {
+		t.Fatal("per-job value must beat fallback")
+	}
+	if jobFileParallel(0, 2) != 2 {
+		t.Fatal("legacy fallback ignored")
+	}
+	if jobFileParallel(16, 2) != 16 {
+		t.Fatal("per-job value must not be capped")
+	}
 	t.Setenv("Q2T_FILE_PARALLEL", "4")
-	if fileParallel(1) != 4 {
-		t.Fatal("env must beat preferred")
+	if jobFileParallel(1, 0) != 4 {
+		t.Fatal("env must beat per-job value")
 	}
 	t.Setenv("Q2T_FILE_PARALLEL", "99")
-	if fileParallel(0) != 4 {
-		t.Fatal("clamp to 4")
+	if fileParallel(0) != 99 {
+		t.Fatal("env must not be capped")
 	}
 }
 

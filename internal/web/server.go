@@ -99,6 +99,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/jobs/{id}", s.auth(s.deleteJob))
 	s.mux.HandleFunc("POST /api/jobs/{id}/run", s.auth(s.runJob))
 	s.mux.HandleFunc("POST /api/jobs/{id}/stop", s.auth(s.stopJob))
+	s.mux.HandleFunc("POST /api/jobs/{id}/files/stop", s.auth(s.stopJobFile))
 	s.mux.HandleFunc("POST /api/jobs/{id}/forget", s.auth(s.forgetJob))
 
 	s.mux.HandleFunc("GET /api/runs", s.auth(s.listRuns))
@@ -324,6 +325,7 @@ type jobInput struct {
 	TargetPath      string `json:"targetPath"`
 	Exts            string `json:"exts"`
 	IncludeRules    string `json:"includeRules"`
+	FileParallel    int    `json:"fileParallel"`
 	TriggerMode     string `json:"triggerMode"`
 	Cron            string `json:"cron"`
 	IntervalMinutes int    `json:"intervalMinutes"`
@@ -378,6 +380,10 @@ func (in *jobInput) validate() (store.Job, error) {
 	if threads > 32 {
 		threads = 32
 	}
+	fileParallel := in.FileParallel
+	if fileParallel < 1 {
+		fileParallel = 4
+	}
 	return store.Job{
 		Name:            name,
 		Enabled:         in.Enabled,
@@ -385,6 +391,7 @@ func (in *jobInput) validate() (store.Job, error) {
 		TargetPath:      dst,
 		Exts:            strings.TrimSpace(in.Exts),
 		IncludeRules:    syncer.NormalizeIncludeRules(in.IncludeRules),
+		FileParallel:    fileParallel,
 		TriggerMode:     mode,
 		Cron:            strings.TrimSpace(in.Cron),
 		IntervalMinutes: in.IntervalMinutes,
@@ -504,6 +511,31 @@ func (s *Server) stopJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.Stop(id); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// stopJobFile cancels one in-flight file attempt and puts it back at the tail
+// of the job's waiting queue (without failing the run or cooling it down).
+func (s *Server) stopJobFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	rel := strings.TrimSpace(req.Path)
+	if rel == "" {
+		writeErr(w, http.StatusBadRequest, "缺少文件路径")
+		return
+	}
+	if err := s.engine.StopFile(id, rel); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}

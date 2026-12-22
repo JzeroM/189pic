@@ -134,6 +134,51 @@ func TestJobCRUD(t *testing.T) {
 	}
 }
 
+func TestJobFileParallelDefaultsAndRoundTrip(t *testing.T) {
+	st := newTestStore(t)
+
+	// Zero/negative values normalise to the per-job default of 4.
+	id, err := st.SaveJob(&Job{Name: "默认", SourcePath: "/a", TargetPath: "/b", Threads: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j, err := st.Job(id); err != nil || j.FileParallel != 4 {
+		t.Fatalf("default fileParallel = %d err=%v, want 4", j.FileParallel, err)
+	}
+	if j, err := st.Job(id); err != nil || j.FileParallel != 4 {
+		t.Fatalf("default fileParallel = %d err=%v, want 4", j.FileParallel, err)
+	}
+
+	// A custom value round-trips unchanged (no upper cap).
+	id2, err := st.SaveJob(&Job{Name: "自定义", SourcePath: "/a", TargetPath: "/b", Threads: 3, FileParallel: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j, err := st.Job(id2); err != nil || j.FileParallel != 12 {
+		t.Fatalf("custom fileParallel = %d err=%v, want 12", j.FileParallel, err)
+	}
+
+	// A legacy row (no explicit file_parallel) migrates to the default 4.
+	if _, err := st.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules,
+		trigger_mode, cron, interval_minutes, delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at)
+		VALUES('旧任务',1,'/a','/b','','','cron','0 * * * *',0,1,1,1,0,3,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := st.Jobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy *Job
+	for i := range jobs {
+		if jobs[i].Name == "旧任务" {
+			legacy = &jobs[i]
+		}
+	}
+	if legacy == nil || legacy.FileParallel != 4 {
+		t.Fatalf("legacy migrated fileParallel = %+v, want 4", legacy)
+	}
+}
+
 func TestDoneTracking(t *testing.T) {
 	st := newTestStore(t)
 	job := &Job{Name: "j", SourcePath: "/a", TargetPath: "/b", Threads: 3}
