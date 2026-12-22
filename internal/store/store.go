@@ -86,6 +86,9 @@ type Job struct {
 	SourcePath string `json:"sourcePath"`
 	TargetPath string `json:"targetPath"`
 	Exts       string `json:"exts"`
+	// IncludeRules filters videos by file name: semicolon-separated keywords,
+	// case-sensitive substring match, OR semantics. Empty = no filtering.
+	IncludeRules string `json:"includeRules"`
 
 	// TriggerMode is "cron" (scheduled) or "interval" (every N minutes).
 	TriggerMode string `json:"triggerMode"`
@@ -201,6 +204,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   source_path TEXT NOT NULL,
   target_path TEXT NOT NULL,
   exts TEXT NOT NULL DEFAULT '',
+  include_rules TEXT NOT NULL DEFAULT '',
   trigger_mode TEXT NOT NULL DEFAULT 'cron',
   cron TEXT NOT NULL DEFAULT '',
   interval_minutes INTEGER NOT NULL DEFAULT 0,
@@ -250,6 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN cleanup_dirs INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN include_rules TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -334,7 +339,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 
 // Jobs returns all jobs.
 func (s *Store) Jobs() ([]Job, error) {
-	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts,
+	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, include_rules,
 		trigger_mode, cron, interval_minutes,
 		delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
@@ -346,7 +351,7 @@ func (s *Store) Jobs() ([]Job, error) {
 		var j Job
 		var enabled, del, skip, cleanup, paused int
 		var created, updated int64
-		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts,
+		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
 			&del, &skip, &cleanup, &paused, &j.Threads, &created, &updated); err != nil {
 			return nil, err
@@ -410,11 +415,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		j.IntervalMinutes = 0
 	}
 	if j.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts,
+		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules,
 			trigger_mode, cron, interval_minutes,
 			delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
 			del, skip, cleanup, paused, j.Threads, now, now)
 		if err != nil {
@@ -422,10 +427,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		}
 		return res.LastInsertId()
 	}
-	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?,
+	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
 		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, threads=?, updated_at=? WHERE id=?`,
-		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts,
+		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
 		del, skip, cleanup, paused, j.Threads, now, j.ID)
 	return j.ID, err

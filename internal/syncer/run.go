@@ -127,6 +127,9 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		return
 	}
 	st.srcRootID = rootFID
+	if strings.TrimSpace(job.IncludeRules) != "" {
+		e.logs.Info(ar.RunID, "包含规则：%s（文件名包含任一关键词才传输；不匹配的视频保留在夸克源）", job.IncludeRules)
+	}
 	files, err := e.scan(ctx, q, rootFID, job)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -230,7 +233,8 @@ func (e *Engine) scan(ctx context.Context, q *quark.Client, rootFID string, job 
 				}
 				continue
 			}
-			if en.Size <= 0 || isIgnorable(en.Name) || !allowedExt(en.Name, job.Exts) {
+			if en.Size <= 0 || isIgnorable(en.Name) || !allowedExt(en.Name, job.Exts) ||
+				!MatchInclude(en.Name, job.IncludeRules) {
 				continue
 			}
 			out = append(out, sourceFile{

@@ -413,6 +413,7 @@
             <span>🧵 ${j.threads} 线程</span>
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
+            ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
           </div>
           ${j.running && j.live ? `<div class="live-row">
@@ -472,6 +473,7 @@
     $('#jobSource').value = job ? job.sourcePath : '';
     $('#jobTarget').value = job ? job.targetPath : '';
     $('#jobExts').value = job ? job.exts : state.defaultExts;
+    $('#jobIncludeRules').value = job ? (job.includeRules || '') : '';
     $('#jobThreads').value = job ? job.threads : 8;
     $('#jobMode').value = job && job.triggerMode ? job.triggerMode : (job ? 'cron' : 'interval');
     $('#jobInterval').value = job && typeof job.intervalMinutes === 'number' ? job.intervalMinutes : 60;
@@ -514,6 +516,7 @@
       sourcePath: $('#jobSource').value,
       targetPath: $('#jobTarget').value,
       exts: $('#jobExts').value,
+      includeRules: $('#jobIncludeRules').value,
       threads: Number($('#jobThreads').value) || 8,
       triggerMode: mode,
       cron: mode === 'cron' ? $('#jobCron').value : '',

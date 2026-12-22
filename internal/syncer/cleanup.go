@@ -171,6 +171,7 @@ func (e *Engine) cleanupSourceDirs(ctx context.Context, st *runState, rootID str
 	if strings.TrimSpace(exts) == "" {
 		exts = defaultVideoExts
 	}
+	includeRules := job.IncludeRules
 	gating := job.DeleteSource
 	if e.st != nil {
 		gating = gating && e.st.Config().MetaGating
@@ -238,20 +239,31 @@ func (e *Engine) cleanupSourceDirs(ctx context.Context, st *runState, rootID str
 			var here []ledgerEntry
 			prefix := d.rel + "/"
 			ledgerFiles := map[string]bool{}
+			ledgerCAS := map[string]bool{}
 			for _, le := range ledgerEntries {
 				if strings.HasPrefix(le.rel, prefix) && !strings.Contains(strings.TrimPrefix(le.rel, prefix), "/") {
 					here = append(here, le)
 					ledgerFiles[le.name] = true
+					if le.hasCAS {
+						ledgerCAS[le.name] = true
+					}
 				}
 			}
 			// Videos present on disk but absent from the ledger are unknown:
-			// they still have no CAS, so the folder must wait.
+			// they still have no CAS, so the folder must wait. Videos excluded
+			// by the include rules are intentionally never transferred or
+			// deleted; they keep this folder (and its parents) on the source.
 			allDone := true
+			hasExcluded := false
 			for _, en := range entries {
 				if en.IsDir || isIgnorable(en.Name) || !isVideoName(en.Name, exts) {
 					continue
 				}
-				if !ledgerFiles[en.Name] {
+				if !MatchInclude(en.Name, includeRules) {
+					hasExcluded = true
+					continue
+				}
+				if !ledgerFiles[en.Name] || !ledgerCAS[en.Name] {
 					allDone = false
 					e.logs.Info(st.ar.RunID, "源目录保留：%s 未生成 cas", en.Name)
 				}
@@ -269,9 +281,11 @@ func (e *Engine) cleanupSourceDirs(ctx context.Context, st *runState, rootID str
 				blocked[d.rel] = true
 				continue
 			}
-			// Season complete (or only movies left): remove remaining videos.
+			// Season complete (or only movies left): remove remaining videos,
+			// except those excluded by the include rules (they stay untouched).
 			for _, en := range entries {
-				if en.IsDir || isIgnorable(en.Name) || !isVideoName(en.Name, exts) {
+				if en.IsDir || isIgnorable(en.Name) || !isVideoName(en.Name, exts) ||
+					!MatchInclude(en.Name, includeRules) {
 					continue
 				}
 				if err := st.q.Delete(ctx, en.FID); err != nil {
@@ -291,6 +305,9 @@ func (e *Engine) cleanupSourceDirs(ctx context.Context, st *runState, rootID str
 				continue
 			}
 			if hasVideo(left, exts) {
+				if hasExcluded {
+					e.logs.Info(st.ar.RunID, "源目录保留（含未匹配包含规则的视频）：%s", d.rel)
+				}
 				blocked[d.rel] = true
 				continue
 			}

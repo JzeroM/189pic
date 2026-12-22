@@ -80,3 +80,34 @@ func TestWashSettingsUI(t *testing.T) {
 		}
 	}
 }
+
+func TestIncludeRulesUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"jobIncludeRules",
+		"文件名包含规则",
+		"英文分号 ; 分隔",
+		"区分大小写",
+		"不匹配的视频不传输、不生成 CAS、不删除夸克源",
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"$('#jobIncludeRules').value = job ? (job.includeRules || '') : ''",
+		"includeRules: $('#jobIncludeRules').value",
+		"j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}

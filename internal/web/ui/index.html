@@ -331,6 +331,11 @@
           <p class="error-text" id="jobTargetErr"></p>
         </label>
         <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
+        <label class="field span2">
+          <span>文件名包含规则（可选；多项用英文分号 ; 分隔，满足任一即传输；留空 = 全部）</span>
+          <input id="jobIncludeRules" placeholder="例如：libitv;4k">
+          <span class="muted small">区分大小写；不匹配的视频不传输、不生成 CAS、不删除夸克源，且不会创建对应目标文件夹</span>
+        </label>
         <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
         <label class="field">
           <span>运行方式</span>

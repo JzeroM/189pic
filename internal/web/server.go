@@ -323,6 +323,7 @@ type jobInput struct {
 	SourcePath      string `json:"sourcePath"`
 	TargetPath      string `json:"targetPath"`
 	Exts            string `json:"exts"`
+	IncludeRules    string `json:"includeRules"`
 	TriggerMode     string `json:"triggerMode"`
 	Cron            string `json:"cron"`
 	IntervalMinutes int    `json:"intervalMinutes"`
@@ -383,6 +384,7 @@ func (in *jobInput) validate() (store.Job, error) {
 		SourcePath:      src,
 		TargetPath:      dst,
 		Exts:            strings.TrimSpace(in.Exts),
+		IncludeRules:    syncer.NormalizeIncludeRules(in.IncludeRules),
 		TriggerMode:     mode,
 		Cron:            strings.TrimSpace(in.Cron),
 		IntervalMinutes: in.IntervalMinutes,

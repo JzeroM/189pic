@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -288,5 +289,86 @@ func TestMetaCacheRoundTrip(t *testing.T) {
 	got, ok := c.Get("x|1")
 	if !ok || got.TotalEpisodes != 8 || got.Kind != meta.KindTV {
 		t.Fatalf("cache round trip: %+v %v", got, ok)
+	}
+}
+
+func TestJobIncludeRulesRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.SaveJob(&Job{
+		Name: "包含规则", SourcePath: "/s", TargetPath: "/t",
+		TriggerMode: "interval", IncludeRules: "libitv;4K",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Job(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.IncludeRules != "libitv;4K" {
+		t.Fatalf("include_rules = %q, want libitv;4K", j.IncludeRules)
+	}
+	j.IncludeRules = "libitv"
+	if _, err := s.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := s.Job(id)
+	if updated.IncludeRules != "libitv" {
+		t.Fatalf("updated include_rules = %q", updated.IncludeRules)
+	}
+	// Clearing the field persists as empty (no filtering).
+	updated.IncludeRules = ""
+	if _, err := s.SaveJob(updated); err != nil {
+		t.Fatal(err)
+	}
+	cleared, _ := s.Job(id)
+	if cleared.IncludeRules != "" {
+		t.Fatalf("cleared include_rules = %q", cleared.IncludeRules)
+	}
+}
+
+func TestLegacyDBMigratesIncludeRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  exts TEXT NOT NULL DEFAULT '',
+  trigger_mode TEXT NOT NULL DEFAULT 'cron',
+  cron TEXT NOT NULL DEFAULT '',
+  interval_minutes INTEGER NOT NULL DEFAULT 0,
+  delete_source INTEGER NOT NULL DEFAULT 1,
+  skip_existing_cas INTEGER NOT NULL DEFAULT 1,
+  cleanup_dirs INTEGER NOT NULL DEFAULT 1,
+  paused INTEGER NOT NULL DEFAULT 0,
+  threads INTEGER NOT NULL DEFAULT 3,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO jobs(name, source_path, target_path, exts, created_at, updated_at)
+VALUES('旧任务', '/a', '/b', 'mkv', 1, 1);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	defer st.Close()
+	jobs, err := st.Jobs()
+	if err != nil {
+		t.Fatalf("list legacy jobs: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].Name != "旧任务" || jobs[0].IncludeRules != "" {
+		t.Fatalf("legacy job migration = %+v", jobs)
 	}
 }

@@ -158,3 +158,23 @@ func TestSettingsWashRoundTrip(t *testing.T) {
 		t.Fatalf("zero normalisation = %+v", got)
 	}
 }
+
+func TestJobInputValidateIncludeRules(t *testing.T) {
+	job, err := (&jobInput{
+		Name: "包含规则", SourcePath: "/a", TargetPath: "/b",
+		TriggerMode: "interval", IncludeRules: " libitv ; ; 4K ; libitv ",
+	}).validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.IncludeRules != "libitv;4K" {
+		t.Fatalf("includeRules = %q, want libitv;4K", job.IncludeRules)
+	}
+	// Empty rules mean no filtering.
+	job, err = (&jobInput{
+		Name: "无规则", SourcePath: "/a", TargetPath: "/b", TriggerMode: "interval",
+	}).validate()
+	if err != nil || job.IncludeRules != "" {
+		t.Fatalf("empty includeRules = %q err=%v", job.IncludeRules, err)
+	}
+}
