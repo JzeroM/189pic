@@ -25,6 +25,13 @@ var backoffDelays = []time.Duration{
 // escalating backoff. The download link is re-fetched on every attempt (quark
 // URLs carry an expiry) and idle/wedged connections are dropped first, so a
 // retry always starts on a fresh connection instead of a possibly-dead one.
+//
+// Source existence is confirmed by that per-attempt link fetch itself (and by
+// 404/410 on the data request): a deleted file reports 文件不存在 there, so a
+// file that just left the waiting queue is caught on its very first attempt.
+// No parent-folder listing runs per attempt — listing the folder for every
+// file of the same directory stalled transfers behind a directory fetch and
+// kept the speed badge at zero.
 func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quark.Client, c *cloud189.Client, f sourceFile, parentID string, sliceSize int64, threads int, washPlan *wash.Plan, onProgress func(down, up int64, downSpeed, upSpeed float64)) (*streamResult, error) {
 	attempts := len(backoffDelays) + 1
 	var lastErr error
@@ -38,11 +45,6 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		// Confirm the source still exists before every attempt (including the
-		// first one for a file that just left the waiting queue).
-		if sourceMissing(ctx, q, f) {
-			return nil, errSourceMissing
-		}
 		if attempt > 0 {
 			delay := backoffDelays[attempt-1]
 			e.logs.Warn(ar.RunID, "%s 第 %d 次失败（%s），%s 后重试并重新获取下载直链",
@@ -51,9 +53,6 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(delay):
-			}
-			if sourceMissing(ctx, q, f) {
-				return nil, errSourceMissing
 			}
 			ar.setSpeed(0, 0)
 			ar.setStalled(false)
@@ -72,6 +71,8 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 		}
 		// A manually deleted source file is not a transient transfer error:
 		// stop immediately (no backoff, no cooldown) and report it as skipped.
+		// The error text is normally conclusive (link API / HTTP 404/410); the
+		// folder listing is only a fallback for generic wording.
 		if isSourceMissingError(err) || sourceMissing(ctx, q, f) {
 			return nil, errSourceMissing
 		}

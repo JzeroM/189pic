@@ -284,10 +284,16 @@ func TestSourceMissingDetection(t *testing.T) {
 	}
 }
 
-func TestStreamFileWithRetryPreflightSourceMissing(t *testing.T) {
-	var linkCalls int32
+// TestStreamFileWithRetryNoParentFolderPreflight pins the speed fix: an
+// attempt must not list the parent folder before transferring (that listing
+// per file of the same directory stalled every transfer behind a directory
+// fetch). A deleted source is still detected through the download-link API on
+// the very first attempt.
+func TestStreamFileWithRetryNoParentFolderPreflight(t *testing.T) {
+	var linkCalls, listCalls int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/1/clouddrive/file/sort", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&listCalls, 1)
 		// Parent folder still exists but the file FID is gone.
 		fmt.Fprint(w, `{"status":200,"code":0,"data":{"list":[{"fid":"OTHER","file_name":"x.mkv","size":1,"file":true}],"total":1}}`)
 	})
@@ -311,8 +317,11 @@ func TestStreamFileWithRetryPreflightSourceMissing(t *testing.T) {
 	if !errors.Is(err, errSourceMissing) {
 		t.Fatalf("err = %v, want errSourceMissing", err)
 	}
-	if n := atomic.LoadInt32(&linkCalls); n != 0 {
-		t.Fatalf("download link fetched %d times, want 0 when source is missing", n)
+	if n := atomic.LoadInt32(&listCalls); n != 0 {
+		t.Fatalf("parent folder listed %d times, want 0 (no per-attempt preflight)", n)
+	}
+	if n := atomic.LoadInt32(&linkCalls); n != 1 {
+		t.Fatalf("download link fetched %d times, want 1 (source missing via link API)", n)
 	}
 }
 

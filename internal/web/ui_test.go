@@ -32,8 +32,10 @@ func TestMobileResponsiveUI(t *testing.T) {
 	}
 }
 
-// TestParallelFilesProgressUI pins the per-file live progress rendering so
-// parallel transfers show every file instead of only the last one updated.
+// TestParallelFilesProgressUI pins the per-file live progress rendering:
+// the overview "running now" card and the run-detail modal still render every
+// file inline, while the running job card must not — the expandable file queue
+// replaced that inline list.
 func TestParallelFilesProgressUI(t *testing.T) {
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
@@ -41,13 +43,15 @@ func TestParallelFilesProgressUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"function renderFiles(files)",
-		"renderFiles(j.live.files)",
 		"renderFiles(live.files)",
 		"renderFiles(a.files)",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
 		}
+	}
+	if strings.Contains(string(js), "renderFiles(j.live.files)") {
+		t.Fatal("running job card must not inline renderFiles(j.live.files); use the file queue")
 	}
 	css, err := uiFS.ReadFile("ui/style.css")
 	if err != nil {

@@ -601,8 +601,7 @@
               <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
               ${speedBadge(j.live)}
             </div>
-            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>
-            ${renderFiles(j.live.files)}` : ''}
+            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>` : ''}
           <div class="queue-toggle-row">
             <button class="btn small ghost" data-action="toggle-queue" data-id="${j.id}">${expanded ? '收起文件队列' : '展开文件队列'}</button>
           </div>
