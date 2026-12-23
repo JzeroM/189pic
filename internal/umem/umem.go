@@ -15,10 +15,16 @@ import (
 var ErrNotEnoughMemory = errors.New("可用内存不足")
 
 // minFreeBytes is the safety floor: never consume the last bit of RAM.
-var minFreeBytes uint64 = 256 << 20 // default 256 MiB, overridable
+// When SetMinFree was never called the floor adapts to the host (see
+// effectiveFloor) — a fixed 256 MiB default refused EVERY allocation on
+// small hosts (936 MB, ~291 MB available), forcing all buffers to disk.
+var minFreeBytes uint64 = 256 << 20
+
+// minFreeSet reports whether the floor was explicitly configured.
+var minFreeSet bool
 
 // SetMinFree sets the free-memory floor (bytes) used by GrowCheck.
-func SetMinFree(bytes uint64) { minFreeBytes = bytes }
+func SetMinFree(bytes uint64) { minFreeBytes = bytes; minFreeSet = true }
 
 // availableMem is swappable for tests.
 var availableMem = readMemAvailable
@@ -29,14 +35,34 @@ var availableMem = readMemAvailable
 // own budget).
 func Available() uint64 { return availableMem() }
 
-// GrowCheck reports whether growing by `need` bytes would leave at least
-// minFreeBytes free. It mirrors upstream mem.MemoryGrowCheck.
+// GrowCheck reports whether growing by `need` bytes would leave at least the
+// effective floor free. It mirrors upstream mem.MemoryGrowCheck.
 func GrowCheck(need uint64) error {
 	avail := Available()
-	if avail < need || avail-need < minFreeBytes {
+	floor := effectiveFloor(avail)
+	if avail < need || avail-need < floor {
 		return ErrNotEnoughMemory
 	}
 	return nil
+}
+
+// effectiveFloor resolves the free-memory floor for a given MemAvailable.
+// An explicit SetMinFree wins. Otherwise the floor adapts: 1/3 of what is
+// currently available, clamped to [16 MiB, 256 MiB] — generous on big hosts,
+// still leaves a real guardrail on a 1 GB VPS (where a fixed 256 MiB floor
+// refused every allocation and pushed the whole pipeline to disk).
+func effectiveFloor(avail uint64) uint64 {
+	if minFreeSet {
+		return minFreeBytes
+	}
+	f := avail / 3
+	if f > 256<<20 {
+		f = 256 << 20
+	}
+	if f < 16<<20 {
+		f = 16 << 20
+	}
+	return f
 }
 
 // Alloc reserves `size` bytes, preferring mmap (guarded on unix) and refusing

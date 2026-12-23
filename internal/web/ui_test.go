@@ -274,3 +274,43 @@ func TestMaxConnSettingUI(t *testing.T) {
 		}
 	}
 }
+
+// TestFileQueueMobileUI pins the phone adaptation of the file queue (phones
+// could not use it: the meta line truncated the queue hint / retry reasons,
+// long names squeezed to a few characters, and 100+ rows made the card
+// endless) plus the scroll-preservation against the 4s full re-render.
+func TestFileQueueMobileUI(t *testing.T) {
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		// 队列限高内滚（桌面 420px / 手机 60vh）
+		"max-height: 420px; overflow-y: auto;",
+		".job-queue { max-height: 60vh; }",
+		// 文件名拿满整行再省略
+		".file-row-head .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }",
+		// 手机端：提示/失败原因换行可见（单行省略会截掉关键信息）
+		".file-row-meta { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }",
+		".file-row-head { flex-wrap: wrap; row-gap: 4px; }",
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css missing %q", want)
+		}
+	}
+
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		// 队列容器带任务标识 + 重渲染时保存/恢复滚动位置
+		`<div class="job-queue" data-qid="${job.id}">`,
+		"qScrolls[q.dataset.qid]",
+		"window.scrollTo(0, pageY)",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}

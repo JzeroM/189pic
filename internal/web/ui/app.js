@@ -545,7 +545,9 @@
     const body = shown.length
       ? `<div class="file-rows">${shown.map(f => renderQueueRow(job, f)).join('')}</div>`
       : `<div class="queue-empty muted small">暂无该状态文件</div>`;
-    return `<div class="job-queue"><div class="queue-tabs">${tabs}</div>${body}</div>`;
+    // data-qid: 轮询重渲染时按任务恢复队列内滚动位置（4 秒一次的全量重建
+    // 会把滚动条弹回顶部，长队列里「重置记录/删除」按钮因此永远够不着）。
+    return `<div class="job-queue" data-qid="${job.id}"><div class="queue-tabs">${tabs}</div>${body}</div>`;
   }
 
   function renderJobs() {
@@ -554,6 +556,10 @@
       box.innerHTML = `<div class="card empty-state">还没有任务。点击右上角「新建任务」，把夸克目录同步到天翼。</div>`;
       return;
     }
+    // 轮询全量重建会重置滚动：先记下窗口与各展开队列的滚动位置，重建后恢复。
+    const pageY = window.scrollY;
+    const qScrolls = {};
+    box.querySelectorAll('.job-queue[data-qid]').forEach(q => { qScrolls[q.dataset.qid] = q.scrollTop; });
     box.innerHTML = state.jobs.map(j => {
       const last = j.lastRun;
       const expanded = !!state.expandedJobs[j.id];
@@ -619,6 +625,12 @@
         </div>
       </div>`;
     }).join('');
+    // 恢复滚动位置（见上）：窗口 + 每个展开队列内部。
+    box.querySelectorAll('.job-queue[data-qid]').forEach(q => {
+      const v = qScrolls[q.dataset.qid];
+      if (v) q.scrollTop = v;
+    });
+    if (pageY) window.scrollTo(0, pageY);
   }
 
   on('#jobsList', 'click', async e => {

@@ -4,6 +4,7 @@ package syncer
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -100,8 +101,9 @@ type Snapshot struct {
 
 // Engine owns the clients, scheduler and running jobs.
 type Engine struct {
-	st   *store.Store
-	logs *logx.Hub
+	st      *store.Store
+	logs    *logx.Hub
+	dataDir string
 
 	mu       sync.Mutex
 	quarkCli *quark.Client
@@ -131,14 +133,19 @@ type metaIdentifier interface {
 
 // New creates an engine and initialises clients and the scheduler.
 func New(st *store.Store, logs *logx.Hub) *Engine {
+	dataDir := st.Dir()
 	e := &Engine{
 		st:            st,
 		logs:          logs,
+		dataDir:       dataDir,
 		active:        map[int64]*ActiveRun{},
 		watchers:      map[int64]context.CancelFunc{},
 		cooldownUntil: map[string]time.Time{},
 		started:       time.Now(),
 	}
+	cleanupSpill(spillDir(dataDir)) // 上次进程被硬杀（OOM/断电）可能留下孤儿 spill 文件
+	cleanupSpill(os.TempDir())      // 旧版本溢出到系统临时目录，一并清理
+	logMemHint(logs)                // 小内存主机提示
 	e.ReloadClients()
 	_ = st.FailRunningRuns()
 	e.ReloadScheduler()

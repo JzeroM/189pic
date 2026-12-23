@@ -16,15 +16,15 @@ import (
 // downPacer 是所有下载共享的进程级令牌桶。每个活跃传输上报自己的平滑上传
 // 速率，桶的限速跟随聚合上传速率，让下载始终只领先一小步：
 //
-//	下载 ≤ 1.3 × Σ上传 + 1 MiB/s（上传爬坡期保底 4 MiB/s）
+//	下载 ≤ 1.3 × Σ上传 + 1 MiB/s（爬坡期保底 = 每文件 2 MiB/s × 活跃数）
 //
 // 用户显式配置（网页设置 / Q2T_DOWN_LIMIT_KBPS）仍然获胜并保持旧的固定
 // 限速语义；Q2T_DOWN_PACE=0 可整体关闭配速（回到 v0.3.11 的不限速行为）。
 const (
-	downPaceMultiplier = 1.3
-	downPaceExtraBps   = float64(1 << 20) // 1 MiB/s：1.3 倍之上的余量
-	downPaceFloorBps   = float64(4 << 20) // 4 MiB/s：上传爬坡期保底（v0.3.10 实测下载 4.3 MiB/s 时上传即可跑满 7.2）
-	downPaceBurst      = 65536            // 64 KiB，与 newRateLimiter 的 burst 上限一致
+	downPaceMultiplier      = 1.3
+	downPaceExtraBps        = float64(1 << 20) // 1 MiB/s：1.3 倍之上的余量
+	downPaceFloorPerFileBps = float64(2 << 20) // 2 MiB/s：每个活跃传输的保底份额——爬坡期（上传为 0）聚合地板 = 2 MiB/s × 文件数，首片到位时间随并行数可预期
+	downPaceBurst           = 65536            // 64 KiB，与 newRateLimiter 的 burst 上限一致
 )
 
 // downPacer 持有共享下载令牌桶，以及由各传输上报的上传速率。
@@ -39,7 +39,7 @@ type downPacer struct {
 // 共享。
 var globalDownPacer = &downPacer{
 	ups: map[int64]float64{},
-	lim: rate.NewLimiter(rate.Limit(downPaceFloorBps), downPaceBurst),
+	lim: rate.NewLimiter(rate.Limit(downPaceFloorPerFileBps), downPaceBurst),
 }
 
 // downPaceHandle 是一个传输在配速器里的注册句柄。
@@ -71,6 +71,7 @@ func (p *downPacer) attach() (*rate.Limiter, *downPaceHandle) {
 	p.next++
 	id := p.next
 	p.ups[id] = 0
+	p.retargetLocked() // 地板随活跃数伸缩，注册后立即生效（首个 report 在 500ms 后）
 	return p.lim, &downPaceHandle{p: p, id: id}
 }
 
@@ -94,15 +95,18 @@ func (p *downPacer) report(id int64, upBps float64) {
 	p.retargetLocked()
 }
 
-// retargetLocked 依据聚合上传速率重算桶限速。调用方须持有 p.mu。
+// retargetLocked 依据聚合上传速率重算桶限速。地板随活跃传输数伸缩：
+// 每个传输保底 2 MiB/s（爬坡期上传为 0 时，5 个文件起步 10 MiB/s），
+// 避免聚合地板把每文件份额摊得过薄、首片迟迟不到位。
+// 调用方须持有 p.mu。
 func (p *downPacer) retargetLocked() {
 	var sum float64
 	for _, v := range p.ups {
 		sum += v
 	}
 	target := downPaceMultiplier*sum + downPaceExtraBps
-	if target < downPaceFloorBps {
-		target = downPaceFloorBps
+	if floor := float64(len(p.ups)) * downPaceFloorPerFileBps; target < floor {
+		target = floor
 	}
 	p.lim.SetLimit(rate.Limit(target))
 }

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +147,39 @@ func TestMemBudget(t *testing.T) {
 	if memBudget(0) != 64<<20 {
 		t.Fatalf("default budget = %d, want 64 MiB (per file; the old 256 default x parallel files OOM-killed small containers)", memBudget(0))
 	}
+}
+
+func TestSpillDirDefault(t *testing.T) {
+	t.Setenv("Q2T_TEMP_DIR", "")
+	if got := spillDir("/data"); got != "/data/spill" {
+		t.Fatalf("spillDir(/data) = %q, want /data/spill（数据卷是真实磁盘，/tmp 可能是 tmpfs）", got)
+	}
+	if got := spillDir(""); got != os.TempDir() {
+		t.Fatalf("spillDir(empty) = %q, want os.TempDir() fallback（测试环境）", got)
+	}
+	t.Setenv("Q2T_TEMP_DIR", "/mnt/fast")
+	if got := spillDir("/data"); got != "/mnt/fast" {
+		t.Fatalf("env override lost: %q", got)
+	}
+}
+
+func TestCleanupSpill(t *testing.T) {
+	dir := t.TempDir()
+	keep := filepath.Join(dir, "not-spill.bin")
+	orphan := filepath.Join(dir, "q2t-spill-123.bin")
+	for p, c := range map[string]string{keep: "keep", orphan: "orphan"} {
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanupSpill(dir)
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatal("孤儿 spill 文件（硬杀残留）必须被清理")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("无关文件不能误删")
+	}
+	cleanupSpill("") // 空目录参数必须安全无事
 }
 
 func TestShortErrUnwrapsURL(t *testing.T) {

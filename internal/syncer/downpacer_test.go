@@ -10,13 +10,13 @@ import (
 // newTestPacer isolates a pacer from the process-wide global so tests cannot
 // interfere with each other (the pipeline tests share globalDownPacer).
 func newTestPacer() *downPacer {
-	return &downPacer{ups: map[int64]float64{}, lim: rate.NewLimiter(rate.Limit(downPaceFloorBps), downPaceBurst)}
+	return &downPacer{ups: map[int64]float64{}, lim: rate.NewLimiter(rate.Limit(downPaceFloorPerFileBps), downPaceBurst)}
 }
 
 // TestDownPacerFloor: with no uploads flowing (the fill/ramp phase) the shared
-// download bucket sits at the floor — high enough to build the prefetch (the
-// v0.3.10-era downloads ran at ~4.3 MiB/s while uploads still maxed out),
-// low enough to never crowd uploads on small pipes.
+// download bucket sits at the per-file floor × active transfers — each file
+// keeps a 2 MiB/s share so its first slice lands in ~25s instead of being
+// starved into the http timeout.
 func TestDownPacerFloor(t *testing.T) {
 	p := newTestPacer()
 	lim, h := p.attach()
@@ -25,8 +25,35 @@ func TestDownPacerFloor(t *testing.T) {
 	}
 	h.report(0)
 	h.report(0)
-	if got := float64(p.lim.Limit()); got != downPaceFloorBps {
-		t.Fatalf("limit with zero uploads = %.2f MiB/s, want the floor %.2f", got/(1<<20), downPaceFloorBps/(1<<20))
+	want := downPaceFloorPerFileBps * 1
+	if got := float64(p.lim.Limit()); got != want {
+		t.Fatalf("limit with 1 transfer at zero upload = %.2f MiB/s, want per-file floor %.2f", got/(1<<20), want/(1<<20))
+	}
+}
+
+// TestDownPacerFloorScalesWithTransfers: the floor is PER FILE — 5 parallel
+// transfers at zero upload get an aggregate 10 MiB/s so every file's prefetch
+// builds at the same pace (the old aggregate 4 MiB/s floor starved the ramp).
+func TestDownPacerFloorScalesWithTransfers(t *testing.T) {
+	p := newTestPacer()
+	handles := make([]*downPaceHandle, 0, 5)
+	for i := 0; i < 5; i++ {
+		_, h := p.attach()
+		handles = append(handles, h)
+	}
+	for _, h := range handles {
+		h.report(0)
+	}
+	want := downPaceFloorPerFileBps * 5
+	if got := float64(p.lim.Limit()); got != want {
+		t.Fatalf("limit with 5 transfers at zero upload = %.2f MiB/s, want 5×2 = %.2f MiB/s", got/(1<<20), want/(1<<20))
+	}
+	// Detaching all of them drops the floor with the count (empty = unused).
+	for _, h := range handles {
+		h.release()
+	}
+	if got := float64(p.lim.Limit()); got != downPaceExtraBps {
+		t.Fatalf("empty pacer limit = %.2f MiB/s, want the 1 MiB/s residual", got/(1<<20))
 	}
 }
 
@@ -70,8 +97,8 @@ func TestDownPacerUnregister(t *testing.T) {
 		t.Fatalf("released handle must not affect the budget: %.2f MiB/s", got/(1<<20))
 	}
 	h1.release()
-	if got := float64(p.lim.Limit()); got != downPaceFloorBps {
-		t.Fatalf("empty pacer must sit at the floor: %.2f MiB/s", got/(1<<20))
+	if got := float64(p.lim.Limit()); got != downPaceExtraBps {
+		t.Fatalf("empty pacer must sit at the residual rate (floor scales to 0 transfers): %.2f MiB/s", got/(1<<20))
 	}
 	// Double release must not panic or corrupt state.
 	h1.release()
@@ -83,8 +110,9 @@ func TestDownPacerNegativeReport(t *testing.T) {
 	p := newTestPacer()
 	_, h := p.attach()
 	h.report(-5 << 20)
-	if got := float64(p.lim.Limit()); got != downPaceFloorBps {
-		t.Fatalf("negative upload must clamp to the floor: %.2f MiB/s", got/(1<<20))
+	want := downPaceFloorPerFileBps * 1
+	if got := float64(p.lim.Limit()); got != want {
+		t.Fatalf("negative upload must clamp to the per-file floor: %.2f MiB/s, want %.2f", got/(1<<20), want/(1<<20))
 	}
 }
 
@@ -105,8 +133,8 @@ func TestDownPacerConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if got := float64(p.lim.Limit()); got != downPaceFloorBps {
-		t.Fatalf("after all transfers detach, limit = %.2f MiB/s, want the floor", got/(1<<20))
+	if got := float64(p.lim.Limit()); got != downPaceExtraBps {
+		t.Fatalf("after all transfers detach, limit = %.2f MiB/s, want the residual rate", got/(1<<20))
 	}
 	p.mu.Lock()
 	n := len(p.ups)

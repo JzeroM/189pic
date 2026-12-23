@@ -169,7 +169,8 @@ type Done struct {
 
 // Store is the SQLite backed application state.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	dir string
 
 	mu  sync.Mutex
 	cfg Config
@@ -177,7 +178,8 @@ type Store struct {
 
 // Open opens (and migrates) the database.
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
@@ -186,7 +188,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, dir: dir}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -199,6 +201,11 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Dir returns the directory the database lives in (the configured data
+// directory). Transfer overflow buffers spill there so they land on a real
+// mounted volume instead of the container's /tmp.
+func (s *Store) Dir() string { return s.dir }
 
 func (s *Store) migrate() error {
 	_, err := s.db.Exec(`

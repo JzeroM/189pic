@@ -3,8 +3,13 @@ package syncer
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/JzeroM/189pic/internal/cas"
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/umem"
 )
 
 // downPartSize is the fixed download chunk size (upstream net.Downloader
@@ -79,13 +84,72 @@ func memBudget(preferredMB int) int64 {
 // the env var nor the web setting is present (see memBudget).
 const defaultMemBudget = 64 << 20
 
-// spillDir is where overflow slice buffers go when the memory budget is
-// exceeded. Env Q2T_TEMP_DIR overrides; defaults to the OS temp dir.
-func spillDir() string {
+// spillDir resolves where overflow slice buffers go. Env Q2T_TEMP_DIR
+// overrides; defaults to <dataDir>/spill — the data directory lives on a real
+// mounted volume, while the container's /tmp may be tmpfs (RAM-backed:
+// spilling there still eats memory) or worse. Falls back to the OS temp dir
+// when no data dir is known (tests).
+func spillDir(dataDir string) string {
 	if v := os.Getenv("Q2T_TEMP_DIR"); v != "" {
 		return v
 	}
+	if dataDir != "" {
+		return filepath.Join(dataDir, "spill")
+	}
 	return os.TempDir()
+}
+
+// cleanupSpill removes orphaned spill files left behind by a hard-killed
+// process (OOM / power loss skips store.Close). Startup only — never while
+// transfers may be running.
+func cleanupSpill(dir string) {
+	if dir == "" {
+		return
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "q2t-spill-*.bin"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
+}
+
+// logMemHint warns once at startup when the host is memory-tight WITHOUT
+// swap: anonymous memory spikes during high-flow transfers then trigger a
+// GLOBAL OOM kill (the process dies with no panic, runs get marked
+// 「程序重启，运行中断」 — observed on a 936 MB host, anon-rss ~400 MB).
+func logMemHint(logs *logx.Hub) {
+	if logs == nil {
+		return
+	}
+	avail := umem.Available()
+	if avail >= 512<<20 {
+		return
+	}
+	if swapTotalBytes() > 0 {
+		return
+	}
+	logs.Warn(0, "宿主可用内存 %d MB 且未启用 swap：传输高峰可能触发系统级 OOM（进程被杀、运行中断）。建议添加 1G swap（fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile），或调低并行文件数", avail>>20)
+}
+
+func swapTotalBytes() uint64 {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "SwapTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				kb, err := strconv.ParseUint(fields[1], 10, 64)
+				if err == nil {
+					return kb * 1024
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // fileParallel resolves the fallback parallel-file count (env > fallback >

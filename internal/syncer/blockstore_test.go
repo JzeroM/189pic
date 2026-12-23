@@ -3,7 +3,10 @@ package syncer
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JzeroM/189pic/internal/umem"
@@ -161,4 +164,51 @@ func TestBlockStoreBudgetNotExceededConcurrently(t *testing.T) {
 	if used > budget {
 		t.Fatalf("memUsed = %d exceeds budget %d (concurrent Gets overshot)", used, budget)
 	}
+}
+
+// TestBlockStoreOnErrorRateLimited: 落盘写失败（磁盘满/只读）原本会被分块重
+// 试和断点续传完全吞掉（表现为龟速）；现在按 30 秒限频上抛，一眼可见。
+func TestBlockStoreOnErrorRateLimited(t *testing.T) {
+	s := newBlockStore(1, t.TempDir()) // 预算 1 字节 → 一切缓冲都落盘
+	var calls int32
+	s.onError = func(err error) { atomic.AddInt32(&calls, 1) }
+	blk, err := s.Get(4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, ok := blk.(*fileBlock)
+	if !ok {
+		t.Fatalf("block type %T, want a disk-backed fileBlock", blk)
+	}
+	for i := 0; i < 5; i++ {
+		_, _ = fb.WriteAt([]byte("x"), -5) // 负绝对偏移 → WriteAt 必错
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("onError called %d times, want 1 (30s rate limit)", got)
+	}
+	if _, err := fb.ReadAt(make([]byte, 4), -1); err == nil {
+		t.Fatal("negative-offset ReadAt should fail")
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("onError still %d after a failed ReadAt, want 1 (rate limited)", got)
+	}
+	s.Close()
+}
+
+// TestBlockStoreMkdirSpillDir: 溢出目录不存在时自动创建（DATA_DIR/spill 首次
+// 使用前并不存在）。
+func TestBlockStoreMkdirSpillDir(t *testing.T) {
+	nested := filepath.Join(t.TempDir(), "nested", "spill")
+	s := newBlockStore(1, nested)
+	blk, err := s.Get(4096)
+	if err != nil {
+		t.Fatalf("Get must create the spill dir on demand: %v", err)
+	}
+	if _, ok := blk.(*fileBlock); !ok {
+		t.Fatalf("block type %T, want disk-backed fileBlock", blk)
+	}
+	if fi, err := os.Stat(nested); err != nil || !fi.IsDir() {
+		t.Fatalf("spill dir not created: %v", err)
+	}
+	s.Close()
 }

@@ -243,7 +243,12 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	defer close(progressDone)
 
 	hasher := cas.NewHasher(sliceSize)
-	store := newBlockStore(budget, spillDir())
+	store := newBlockStore(budget, spillDir(e.dataDir))
+	// 落盘读写失败（磁盘满/只读等）原本会被分块重试和断点续传完全吞掉，
+	// 表现为龟速；限频 WARN 让它们一眼可见。
+	store.onError = func(err error) {
+		e.logs.Warn(ar.RunID, "缓冲落盘读写失败（将自动重试，请检查磁盘剩余空间）：%v", err)
+	}
 	defer store.Close()
 
 	// slots bounds how many slice buffers are alive at once (prefetch depth).

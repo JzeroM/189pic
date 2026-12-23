@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/JzeroM/189pic/internal/umem"
 )
@@ -47,6 +49,7 @@ func (b *memBlock) Reader() io.ReadSeeker { return bytes.NewReader(b.buf) }
 
 // fileBlock is a region of a shared spill file (the disk fallback).
 type fileBlock struct {
+	st     *blockStore
 	f      *os.File
 	off, n int64
 }
@@ -54,11 +57,19 @@ type fileBlock struct {
 func (b *fileBlock) Size() int64 { return b.n }
 
 func (b *fileBlock) WriteAt(p []byte, off int64) (int, error) {
-	return b.f.WriteAt(p, b.off+off)
+	n, err := b.f.WriteAt(p, b.off+off)
+	if err != nil && b.st != nil {
+		b.st.reportErr(err)
+	}
+	return n, err
 }
 
 func (b *fileBlock) ReadAt(p []byte, off int64) (int, error) {
-	return b.f.ReadAt(p, b.off+off)
+	n, err := b.f.ReadAt(p, b.off+off)
+	if err != nil && err != io.EOF && b.st != nil {
+		b.st.reportErr(err)
+	}
+	return n, err
 }
 
 func (b *fileBlock) Reader() io.ReadSeeker {
@@ -79,6 +90,8 @@ type blockStore struct {
 	spill     *os.File
 	spillOff  int64
 	tmpDir    string
+	onError   func(error) // 落盘读写失败回调（限频），流水线接日志把 ENOSPC 之类可见化
+	lastErrAt int64       // unix 秒，限频用
 }
 
 // newBlockStore creates a store with a memory budget (bytes) and a directory
@@ -140,15 +153,17 @@ func (s *blockStore) Get(size int64) (block, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.spill == nil {
+		_ = os.MkdirAll(s.tmpDir, 0o755)
 		f, err := os.CreateTemp(s.tmpDir, "q2t-spill-*.bin")
 		if err != nil {
+			s.reportErr(err)
 			return nil, err
 		}
 		s.spill = f
 	}
 	off := s.spillOff
 	s.spillOff += size
-	return &fileBlock{f: s.spill, off: off, n: size}, nil
+	return &fileBlock{st: s, f: s.spill, off: off, n: size}, nil
 }
 
 // Put returns a buffer to the reuse pool.
@@ -167,6 +182,23 @@ func (s *blockStore) Spilled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.spill != nil
+}
+
+// reportErr 把落盘读写失败按 30 秒限频上抛：磁盘满/只读之类的失败原本会被
+// 分块重试和断点续传完全吞掉（表现为龟速），这里让它们一眼可见。
+func (s *blockStore) reportErr(err error) {
+	if s.onError == nil || err == nil {
+		return
+	}
+	now := time.Now().Unix()
+	last := atomic.LoadInt64(&s.lastErrAt)
+	if now-last < 30 {
+		return
+	}
+	if !atomic.CompareAndSwapInt64(&s.lastErrAt, last, now) {
+		return
+	}
+	s.onError(err)
 }
 
 // Close removes the spill file (if any) and releases mmap regions. Buffers
