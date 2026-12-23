@@ -305,7 +305,7 @@ func TestShareModuleUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-view="shares"`, `data-view="rename"`, `data-view="settings"`,
-		`id="shareTree"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
+		`id="sharePickerModal"`, `id="pickerList"`, `id="pickerSelectedList"`, `id="openSharePickerBtn"`, `id="pickerOnlyDirsBtn"`, `id="pickerConfirmBtn"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="transferUrl"`, `id="tmdbApiKey"`,
@@ -323,7 +323,7 @@ func TestShareModuleUI(t *testing.T) {
 	for _, want := range []string{
 		"/api/shares/browse", "/api/shares", "/api/tmdb/search", "/api/tmdb/image",
 		"/api/quark/mkdir", "/api/quark/rename-dir", "/api/transfer/jobs",
-		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster",
+		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster", "openSharePickerModal", "loadPickerChildren", "handleSelNumberChange",
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 	} {
@@ -495,7 +495,7 @@ func TestShareMobileCSS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px"} {
+	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("share style.css missing %q", want)
 		}

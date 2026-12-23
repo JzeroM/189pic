@@ -250,3 +250,22 @@ func TestTemplateSeasonFallbackAndDefaults(t *testing.T) {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
 }
+
+func TestTemplateEmptyYearNoDoubleDot(t *testing.T) {
+	info := media.Info{MediaType: "tv", Title: "怪奇物语", Season: 1, Episode: 8}
+	rule := Rule{Template: `{title}.S{season:02}E{episode:02}.{year}.libitv.{ext}`}
+	out, matched, err := rule.ApplyWithContext("怪奇物语.S01E08.1080p.mkv", Context{Info: info})
+	if err != nil || !matched || out != "怪奇物语.S01E08.libitv.mkv" {
+		t.Fatalf("out=%q matched=%v err=%v", out, matched, err)
+	}
+	info.Year = 2016
+	out, _, err = rule.ApplyWithContext("怪奇物语.S01E08.2016.libitv.mkv", Context{Info: info})
+	if err != nil || out != "怪奇物语.S01E08.2016.libitv.mkv" {
+		t.Fatalf("with year out=%q err=%v", out, err)
+	}
+	// 识别年份也应从样例文件名中自动提取
+	got, _, err := rule.Apply("怪奇物语.S01E08.2016.libitv.mkv", "t", 1)
+	if err != nil || got != "怪奇物语.S01E08.2016.libitv.mkv" {
+		t.Fatalf("auto recognize out=%q err=%v", got, err)
+	}
+}

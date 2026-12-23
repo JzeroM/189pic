@@ -211,7 +211,7 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  // selected share content tree
+  // selected share content picker
   function selKey(it) { return it.fid || it.path; }
   function isAncestorSel(it) {
     if (!state.picker) return false;
@@ -222,63 +222,66 @@
   }
   function isChecked(it) { return state.picker.selected.has(selKey(it)) || isAncestorSel(it); }
   function initPicker(url, passcode, selected) {
-    state.picker = { url: url || '', passcode: passcode || '', root: [], children: {}, expanded: {}, selected: new Map() };
+    state.picker = { url: url || '', passcode: passcode || '', root: [], children: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
     (selected || []).forEach(it => state.picker.selected.set(selKey(it), {
       fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir,
       number: (it.number === undefined || it.number === null) ? null : Number(it.number),
     }));
   }
+  function selectedDuplicateNumbers() {
+    const p = state.picker; const dup = new Set(); const seen = new Set();
+    if (!p) return dup;
+    for (const it of p.selected.values()) {
+      if (it.isDir && it.number !== null && it.number !== undefined) {
+        if (seen.has(it.number)) dup.add(it.number);
+        seen.add(it.number);
+      }
+    }
+    return dup;
+  }
   function renderPickSummary() {
     const p = state.picker; if (!p) return;
     const items = Array.from(p.selected.values());
-    $('#sharePickSummary').innerHTML = (items.length
-      ? items.map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)}${it.isDir && it.number !== null ? ' → Season ' + it.number : ''} <a href="#" data-unselect="${esc(selKey(it))}" style="text-decoration:none">×</a></span>`).join('')
-      : '<span class="muted small">未选择（旧任务/留空按全部内容转存；建议勾选）</span>')
-      + '<span class="muted small"> 编号目录将全局唯一并统一平铺到保存目录同一层 Season N；嵌套编号按最近编号归属。</span>';
+    const dup = selectedDuplicateNumbers();
+    const box = $('#sharePickSummary');
+    if (box) {
+      box.innerHTML = `<span class="badge">${items.length}</span>` + (items.length
+        ? items.slice(0, 4).map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.name)}${it.isDir && it.number !== null ? ' → Season ' + it.number : ''}</span>`).join('') + (items.length > 4 ? `<span class="share-chip">+${items.length - 4}</span>` : '')
+        : '<span class="muted small">尚未选择（留空按全部内容转存；建议勾选目录并填编号）</span>');
+    }
+    const countEl = $('#pickerSelectedCount'); if (countEl) countEl.textContent = String(items.length);
+    const list = $('#pickerSelectedList');
+    if (list) {
+      list.innerHTML = items.length ? items.map(it => {
+        const key = selKey(it);
+        const num = it.number;
+        const isDup = it.isDir && num !== null && num !== undefined && dup.has(num);
+        const map = it.isDir
+          ? (num !== null && num !== undefined ? `→ 保存目录/Season ${num}` : '未填编号（保持原结构）')
+          : '→ 保存目录下原文件名';
+        return `<div class="picker-sel-item${isDup ? ' dup' : ''}">
+          <div class="psi-top"><span>${it.isDir ? '📁' : '🎬'}</span><b title="${esc(it.name)}">${esc(it.name)}</b><button type="button" class="icon-btn" data-unselect="${esc(key)}" title="移除">×</button></div>
+          <div class="psi-path muted small" title="${esc(it.path)}">${esc(it.path)}</div>
+          ${it.isDir ? `<div class="psi-num"><input type="number" min="0" step="1" data-sel-number="${esc(key)}" value="${num !== null && num !== undefined ? num : ''}" placeholder="编号"><span class="psi-map ${isDup ? 'error-text' : ''}">${isDup ? '编号 ' + num + ' 重复！' : esc(map)}</span></div>` : `<div class="psi-map muted small">${esc(map)}</div>`}
+        </div>`;
+      }).join('') : '<div class="muted small" style="padding:10px 0">还没有选择内容</div>';
+    }
   }
   async function loadPickerRoot() {
     const p = state.picker; if (!p) return;
-    $('#shareTree').innerHTML = '<span class="muted small">读取中…</span>';
+    const list = $('#pickerList'); if (list) list.innerHTML = '<span class="muted small">读取中…</span>';
     try {
       const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode } });
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
-      p.children = {}; p.expanded = {};
+      p.children = {}; p.expanded = {}; p.loading = {};
       renderTree();
-      // Auto-suggest task name from resource title prefix.
       if (p.root.length && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
         try {
           const r = await api('/api/media/recognize', { method: 'POST', body: { name: p.root[0].name, relPath: '/' + p.root[0].name, rootName: '', taskName: '' } });
           if (r && r.title) { state.nameSuggested = r.title; $('#shareName').value = r.title; }
         } catch (_) {}
       }
-    } catch (err) { $('#shareTree').innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
-  }
-  function treeRows(items, depth) {
-    const p = state.picker;
-    return items.map(it => {
-      const key = it.fid || it.path;
-      const checked = isChecked(it);
-      const covered = isAncestorSel(it);
-      const exp = p.expanded[it.fid];
-      const selectedDirect = p.selected.has(key);
-      const selItem = p.selected.get(key);
-      const kids = it.isDir && exp ? (p.children[it.fid] ? treeRows(p.children[it.fid], depth + 1) : `<div class="share-tree-row" style="padding-left:${(depth + 2) * 16}px"><span class="muted small">加载中…</span></div>`) : '';
-      const numInput = it.isDir && selectedDirect ? `<input type="number" min="0" step="1" class="tree-num" data-tree-num="${esc(key)}" value="${selItem && selItem.number !== null && selItem.number !== undefined ? selItem.number : ''}" placeholder="编号" title="编号 N → 保存目录/Season N">` : '';
-      return `<div class="share-tree-row" style="padding-left:${depth * 16}px">
-        <input type="checkbox" data-tree-check="${esc(key)}" ${checked ? 'checked' : ''} ${covered ? 'disabled' : ''}>
-        ${it.isDir ? `<button type="button" class="icon-btn" style="padding:0 4px" data-tree-expand="${esc(it.fid)}">${exp ? '▾' : '▸'}</button>` : '<span class="spacer"></span>'}
-        <span>${it.isDir ? '📁' : '🎬'}</span>
-        <span class="tname" title="${esc(it.path)}">${esc(it.name)}</span>
-        ${numInput}
-        ${!it.isDir ? `<span class="tsize">${fmtBytes(it.size)}</span>` : ''}
-      </div>${kids}`;
-    }).join('');
-  }
-  function renderTree() {
-    const p = state.picker; if (!p) return;
-    const head = '<div class="share-tree-head"><span style="width:20px"></span><span class="th-name">目录 / 文件名</span><span>大小 / 编号</span></div>';
-    $('#shareTree').innerHTML = head + (p.root.length ? treeRows(p.root, 0) : '<span class="muted small">分享内没有内容</span>');
-    renderPickSummary();
+    } catch (err) { if (list) list.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
   }
   function findItemByKey(key) {
     const p = state.picker; if (!p) return null;
@@ -286,68 +289,176 @@
     for (const items of Object.values(p.children)) stack.push(...items);
     return stack.find(it => (it.fid || it.path) === key) || null;
   }
-  on('#shareTree', 'click', async e => {
-    const exp = e.target.closest('[data-tree-expand]');
-    if (exp) {
-      const fid = exp.dataset.treeExpand; const p = state.picker;
-      if (p.expanded[fid]) { delete p.expanded[fid]; renderTree(); return; }
-      p.expanded[fid] = true;
-      if (!p.children[fid]) {
-        renderTree();
-        try {
-          const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid } });
-          const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
-          const parent = all.find(x => x.fid === fid);
-          const base = parent ? parent.path : '';
-          p.children[fid] = (entries || []).map(x => ({ fid: x.fid, name: x.name, isDir: x.isDir, size: x.size, path: base + '/' + x.name }));
-        } catch (err) { toast(err.message, true); delete p.expanded[fid]; }
-      }
-      renderTree(); return;
+  async function loadPickerChildren(fid) {
+    const p = state.picker; if (!p || p.loading[fid] || p.children[fid]) return;
+    p.loading[fid] = true;
+    renderTree();
+    try {
+      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid } });
+      const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
+      const parent = all.find(x => x.fid === fid);
+      const base = parent ? parent.path : '';
+      p.children[fid] = (entries || []).map(x => ({ fid: x.fid, name: x.name, isDir: x.isDir, size: x.size, path: base + '/' + x.name }));
+    } catch (err) { toast(err.message, true); delete p.expanded[fid]; }
+    delete p.loading[fid];
+    renderTree();
+  }
+  function treeRows(items, depth) {
+    const p = state.picker;
+    return items.map(it => {
+      if (p.onlyDirs && !it.isDir) return '';
+      const key = it.fid || it.path;
+      const checked = isChecked(it);
+      const covered = isAncestorSel(it);
+      const exp = p.expanded[it.fid];
+      const selectedDirect = p.selected.has(key);
+      const selItem = p.selected.get(key);
+      const kids = it.isDir && exp ? (p.loading[it.fid] ? `<div class="picker-row loading" style="--depth:${depth + 1}"><span class="muted small">加载目录中…</span></div>` : (p.children[it.fid] ? treeRows(p.children[it.fid], depth + 1) : '')) : '';
+      const numInput = it.isDir && selectedDirect
+        ? `<input type="number" min="0" step="1" class="tree-num" data-tree-num="${esc(key)}" value="${selItem && selItem.number !== null && selItem.number !== undefined ? selItem.number : ''}" placeholder="编号" title="编号 N → 保存目录/Season N">`
+        : '<span class="pr-num-empty"></span>';
+      const childCount = it.isDir && p.children[it.fid] ? p.children[it.fid].length + ' 项' : (it.isDir ? '目录' : fmtBytes(it.size));
+      return `<div class="picker-row ${it.isDir ? 'dir' : 'file'}${checked ? ' selected' : ''}${covered ? ' covered' : ''}" style="--depth:${depth}" data-row-key="${esc(key)}">
+        <div class="pr-num">${numInput}</div>
+        <div class="pr-check"><input type="checkbox" data-tree-check="${esc(key)}" ${checked ? 'checked' : ''} ${covered ? 'disabled title="随父目录选中"' : ''}></div>
+        <div class="pr-exp">${it.isDir ? `<button type="button" class="icon-btn tree-toggle" data-tree-toggle="${esc(key)}" title="${exp ? '收起' : '展开'}">${exp ? '▾' : '▸'}</button>` : '<span class="file-ic">🎬</span>'}</div>
+        <button type="button" class="pr-name" data-tree-toggle="${esc(key)}" title="${esc(it.path)}"><span class="pr-icon">${it.isDir ? '📁' : ''}</span><span class="pr-name-text">${esc(it.name)}</span></button>
+        <div class="pr-size">${esc(childCount)}</div>
+      </div>${kids}`;
+    }).join('');
+  }
+  function renderTree() {
+    const p = state.picker; if (!p) return;
+    const list = $('#pickerList');
+    if (list) list.innerHTML = p.root.length ? treeRows(p.root, 0) : '<span class="muted small">分享内没有内容</span>';
+    const stats = $('#pickerStats');
+    if (stats) {
+      const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
+      const dirs = all.filter(x => x.isDir).length, files = all.filter(x => !x.isDir).length;
+      stats.textContent = `已加载 ${dirs} 个目录、${files} 个文件 · 已选 ${p.selected.size} 项${p.onlyDirs ? ' · 仅看目录' : ''}`;
     }
-    const cb = e.target.closest('[data-tree-check]');
-    if (cb) {
-      const key = cb.dataset.treeCheck; const it = findItemByKey(key); if (!it) return;
-      const p = state.picker;
-      if (cb.checked) {
-        p.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined });
-        if (it.isDir) {
-          for (const [k, x] of Array.from(p.selected.entries())) {
-            if (x.path !== it.path && x.path.startsWith(it.path + '/')) p.selected.delete(k);
-          }
+    const pathEl = $('#pickerPath'); if (pathEl) pathEl.textContent = p.url ? ('分享：' + p.url) : '未读取分享';
+    renderPickSummary();
+  }
+  function togglePickerItem(it, force) {
+    const p = state.picker; if (!p || !it) return;
+    const key = selKey(it);
+    const checked = force !== undefined ? force : !isChecked(it);
+    if (checked) {
+      p.selected.set(key, { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined });
+      if (it.isDir) {
+        for (const [k, x] of Array.from(p.selected.entries())) {
+          if (x.path !== it.path && x.path.startsWith(it.path + '/')) p.selected.delete(k);
         }
       } else {
-        p.selected.delete(selKey(it));
-        if (it.isDir) {
-          for (const [k, x] of Array.from(p.selected.entries())) {
-            if (x.path.startsWith(it.path + '/')) p.selected.delete(k);
-          }
+        for (const [k, x] of Array.from(p.selected.entries())) {
+          if (x.isDir && it.path.startsWith(x.path + '/')) p.selected.delete(k);
         }
       }
-      renderTree();
+    } else {
+      p.selected.delete(key);
+      if (it.isDir) {
+        for (const [k, x] of Array.from(p.selected.entries())) {
+          if (x.path.startsWith(it.path + '/')) p.selected.delete(k);
+        }
+      }
     }
+  }
+  on('#pickerList', 'click', e => {
+    const cb = e.target.closest('[data-tree-check]');
+    if (cb) { const it = findItemByKey(cb.dataset.treeCheck); togglePickerItem(it, cb.checked); renderTree(); return; }
+    const tog = e.target.closest('[data-tree-toggle]');
+    if (!tog) return;
+    const it = findItemByKey(tog.dataset.treeToggle); if (!it) return;
+    if (!it.isDir) { togglePickerItem(it); renderTree(); return; }
+    const p = state.picker;
+    if (p.expanded[it.fid]) { delete p.expanded[it.fid]; renderTree(); }
+    else { p.expanded[it.fid] = true; if (!p.children[it.fid]) loadPickerChildren(it.fid); else renderTree(); }
   });
-  on('#shareTree', 'input', e => {
-    const inp = e.target.closest('[data-tree-num]'); if (!inp || !state.picker) return;
-    const key = inp.dataset.treeNum; const item = state.picker.selected.get(key); if (!item) return;
+  function handleSelNumberChange(inp) {
+    const p = state.picker; if (!p) return;
+    const key = inp.dataset.treeNum || inp.dataset.selNumber;
+    const item = key ? p.selected.get(key) : null;
+    if (!item) return;
     const v = inp.value.trim();
     if (v === '') item.number = null;
     else {
       const n = Number(v);
-      if (!Number.isInteger(n) || n < 0) { toast('编号必须是非负整数', true); inp.value = ''; item.number = null; }
-      else item.number = n;
+      if (!Number.isInteger(n) || n < 0) { toast('编号必须是非负整数', true); inp.value = item.number !== null && item.number !== undefined ? item.number : ''; return; }
+      item.number = n;
     }
+    renderTree();
+  }
+  on('#pickerList', 'change', e => { const inp = e.target.closest('[data-tree-num]'); if (inp) handleSelNumberChange(inp); });
+  on('#pickerSelectedList', 'change', e => { const inp = e.target.closest('[data-sel-number]'); if (inp) handleSelNumberChange(inp); });
+  on('#pickerSelectedList', 'click', e => {
+    const b = e.target.closest('[data-unselect]'); if (!b || !state.picker) return;
+    state.picker.selected.delete(b.dataset.unselect); renderTree();
+  });
+
+  function openSharePickerModal() {
+    const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
+    if (!url) { toast('请先填写分享链接', true); return; }
+    if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass) initPicker(url, pass, []);
+    state.picker.backup = new Map(state.picker.selected);
+    $('#pickerUrlLine').textContent = url;
+    $('#openSharePickerBtn').classList.remove('hidden');
+    showModal('sharePickerModal');
+    if (!state.picker.root.length) loadPickerRoot(); else renderTree();
+  }
+  function cancelSharePicker() {
+    if (state.picker && state.picker.backup) {
+      state.picker.selected = new Map(state.picker.backup);
+      state.picker.backup = null;
+    }
+    hideModal('sharePickerModal');
+    renderPickSummary();
+  }
+  on('#openSharePickerBtn', 'click', openSharePickerModal);
+  on('#pickerCancelBtn', 'click', cancelSharePicker);
+  on('#pickerCloseBtn', 'click', cancelSharePicker);
+  on('#sharePickerModal', 'click', e => { if (e.target.id === 'sharePickerModal') cancelSharePicker(); });
+  on('#pickerConfirmBtn', 'click', () => {
+    const dup = selectedDuplicateNumbers();
+    if (dup.size) { toast('目录编号重复：' + Array.from(dup).join(', '), true); return; }
+    if (state.picker) state.picker.backup = null;
+    hideModal('sharePickerModal');
     renderPickSummary();
   });
-  on('#sharePickSummary', 'click', e => {
-    const a = e.target.closest('[data-unselect]'); if (!a || !state.picker) return;
-    e.preventDefault(); state.picker.selected.delete(a.dataset.unselect); renderTree();
+  on('#pickerOnlyDirsBtn', 'click', () => {
+    if (!state.picker) return;
+    state.picker.onlyDirs = !state.picker.onlyDirs;
+    $('#pickerOnlyDirsBtn').className = 'btn small ' + (state.picker.onlyDirs ? 'primary' : 'ghost');
+    renderTree();
+  });
+  on('#pickerClearBtn', 'click', () => { if (!state.picker) return; state.picker.selected.clear(); renderTree(); });
+  on('#pickerSelectAllBtn', 'click', () => {
+    const p = state.picker; if (!p) return;
+    p.selected.clear();
+    p.root.forEach(it => p.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined }));
+    renderTree();
+  });
+  on('#pickerRefreshBtn', 'click', () => { if (state.picker) loadPickerRoot(); });
+  on('#pickerExpandAllBtn', 'click', async () => {
+    const p = state.picker; if (!p) return;
+    const queue = p.root.filter(x => x.isDir);
+    let steps = 0;
+    while (queue.length && steps < 200) {
+      const d = queue.shift(); steps++;
+      p.expanded[d.fid] = true;
+      if (!p.children[d.fid]) await loadPickerChildren(d.fid);
+      else renderTree();
+      const kids = p.children[d.fid] || [];
+      kids.filter(x => x.isDir).forEach(x => queue.push(x));
+    }
+    renderTree();
   });
   on('#loadShareBtn', 'click', () => {
     const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
     if (!url) { toast('请填写分享链接', true); return; }
     if (state.picker && (state.picker.url !== url || state.picker.passcode !== pass)) state.picker.selected.clear();
     if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass) initPicker(url, pass, []);
-    loadPickerRoot();
+    openSharePickerModal();
   });
 
   // ---------- directory picker ----------
@@ -733,7 +844,6 @@
     updateTempHint();
     initTmdbFromTask(t);
     initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : []);
-    $('#shareTree').innerHTML = '<span class="muted small">点击「读取分享」加载内容</span>';
     renderPickSummary();
     loadTransferJobs(t ? t.transferJobId : 0);
     showModal('shareModal');

@@ -124,9 +124,11 @@
         <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
       </div>
       <div class="field span2" style="margin-top:10px">
-        <span>要转存的内容（复选目录/文件；根目录只有一个文件夹且只勾选它时内容平铺到保存目录）</span>
-        <div id="shareTree" class="share-tree"><span class="muted small">粘贴分享链接后点击「读取分享」</span></div>
-        <div id="sharePickSummary" class="share-chips"></div>
+        <span>要转存的分享内容（目录/文件复选；编号目录平铺到 Season N）</span>
+        <div class="share-pick-bar">
+          <div id="sharePickSummary" class="share-chips"></div>
+          <button type="button" id="openSharePickerBtn" class="btn ghost small">选择分享内容</button>
+        </div>
       </div>
       <div class="form-grid" style="margin-top:10px">
         <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
@@ -150,6 +152,44 @@
     </div>
     <div class="modal-foot"><button type="button" class="btn ghost" data-close="shareModal">取消</button><button type="submit" class="btn primary">保存</button></div>
   </form>
+</div>
+
+<!-- 分享内容选择器 -->
+<div id="sharePickerModal" class="modal hidden">
+  <div class="modal-card extra-wide picker-card">
+    <div class="modal-head">
+      <div><h3>选择分享内容</h3><div class="muted small" id="pickerUrlLine"></div></div>
+      <button type="button" class="icon-btn" data-close="sharePickerModal" id="pickerCloseBtn">×</button>
+    </div>
+    <div class="modal-body picker-body">
+      <div class="picker-main">
+        <div class="picker-toolbar">
+          <div class="picker-path" id="pickerPath">根目录</div>
+          <div class="share-toolbar">
+            <button type="button" id="pickerExpandAllBtn" class="btn ghost small">展开全部</button>
+            <button type="button" id="pickerOnlyDirsBtn" class="btn ghost small">仅看目录</button>
+            <button type="button" id="pickerSelectAllBtn" class="btn ghost small">全选根目录</button>
+            <button type="button" id="pickerClearBtn" class="btn ghost small">清空</button>
+            <button type="button" id="pickerRefreshBtn" class="btn ghost small">刷新</button>
+          </div>
+        </div>
+        <div class="picker-stats muted small" id="pickerStats"></div>
+        <div class="picker-list-head">
+          <span class="pl-num">编号</span><span class="pl-check">选</span><span class="pl-exp"></span><span class="pl-name">目录 / 文件名</span><span class="pl-size">大小 / 项数</span>
+        </div>
+        <div id="pickerList" class="picker-list"><span class="muted small">粘贴分享链接后点击「选择分享内容」读取</span></div>
+      </div>
+      <aside class="picker-side">
+        <div class="picker-side-head">已选内容 <span id="pickerSelectedCount" class="badge">0</span></div>
+        <div id="pickerSelectedList" class="picker-selected-list"></div>
+        <p class="muted small">编号目录将全局唯一并统一平铺到保存目录同一层 <b>Season N</b>；嵌套编号按最近编号祖先归属，父编号目录自动排除子编号内容。</p>
+      </aside>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="pickerCancelBtn">取消</button>
+      <button type="button" class="btn primary" id="pickerConfirmBtn">确认选择</button>
+    </div>
+  </div>
 </div>
 
 <!-- 模板编辑 -->

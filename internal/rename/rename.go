@@ -221,8 +221,10 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 				fallback = parts[1]
 			}
 		}
-		if val == "" && fallback != "" {
+		empty := val == ""
+		if empty && fallback != "" {
 			val = fallback
+			empty = false
 		}
 		switch name {
 		case "date":
@@ -242,6 +244,9 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 				}
 			}
 		}
+		if empty {
+			return "\x00"
+		}
 		if escapeDollar {
 			val = strings.ReplaceAll(val, "$", "$$")
 		}
@@ -250,7 +255,21 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 	if firstErr != nil {
 		return "", usesExt, firstErr
 	}
-	// Unescape escaped braces after token expansion.
+	// Clean separators around empty tokens (e.g. ".{year}." with no year
+	// becomes "." instead of ".."), then unescape braces.
+	for strings.Contains(replaced, "\x00") {
+		prev := replaced
+		reSepBoth := regexp.MustCompile(`([._\- ])\x00([._\- ])`)
+		replaced = reSepBoth.ReplaceAllString(replaced, "$1")
+		replaced = regexp.MustCompile(`^\x00[._\- ]?`).ReplaceAllString(replaced, "")
+		replaced = regexp.MustCompile(`[._\- ]?\x00$`).ReplaceAllString(replaced, "")
+		replaced = strings.ReplaceAll(replaced, "\x00", "")
+		if replaced == prev {
+			break
+		}
+	}
+	replaced = regexp.MustCompile(`\.{2,}`).ReplaceAllString(replaced, ".")
+	replaced = strings.Trim(replaced, " ._-")
 	replaced = strings.ReplaceAll(replaced, "{{", "{")
 	replaced = strings.ReplaceAll(replaced, "}}", "}")
 	return replaced, usesExt, nil
