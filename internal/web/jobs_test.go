@@ -333,7 +333,8 @@ func TestRunJobModeValidation(t *testing.T) {
 		t.Fatalf("bad mode = %d, want 400", rec.Code)
 	}
 
-	// fresh 模式可用（无检查点时 cleared = 0）。
+	// fresh 模式可用（无检查点时 cleared = 0）。启动会真正跑一轮（这里没有
+	// 云盘客户端，execute 会很快以失败结束），等它退出再测下一种模式。
 	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"fresh"}`, ck)
 	if rec.Code != http.StatusOK || body["mode"] != "fresh" {
 		t.Fatalf("fresh = %d %v", rec.Code, body)
@@ -341,12 +342,40 @@ func TestRunJobModeValidation(t *testing.T) {
 	if n, _ := body["cleared"].(float64); n != 0 {
 		t.Fatalf("fresh cleared = %v, want 0", body["cleared"])
 	}
+	waitJobIdle(t, handler, ck, id)
 
 	// run 模式可用。
 	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"run"}`, ck)
 	if rec.Code != http.StatusOK || body["mode"] != "run" {
 		t.Fatalf("run = %d %v", rec.Code, body)
 	}
+	waitJobIdle(t, handler, ck, id)
+}
+
+// waitJobIdle blocks until the job is no longer running (a started run in a
+// test environment finishes almost immediately: no cloud clients configured).
+func waitJobIdle(t *testing.T, handler http.Handler, ck *http.Cookie, id int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest("GET", "/api/jobs", nil)
+		req.AddCookie(ck)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var jobs []map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &jobs)
+		running := false
+		for _, j := range jobs {
+			if int64(j["id"].(float64)) == id {
+				running, _ = j["running"].(bool)
+			}
+		}
+		if !running {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("job %d still running after 5s", id)
 }
 
 // TestResumeFileAPI: the per-file resume endpoint mirrors the stop endpoint's
