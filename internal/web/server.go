@@ -479,6 +479,13 @@ func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务正在运行，请先停止")
 		return
 	}
+	// Drop the job's transfer checkpoints before deleting the job record:
+	// ClearCheckpoints resolves the source directory from the job, and
+	// orphaned checkpoints would otherwise linger until they expire.
+	if _, err := s.engine.ClearCheckpoints(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if err := s.st.DeleteJob(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
