@@ -11,7 +11,6 @@ import (
 
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
-	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
 	"github.com/robfig/cron/v3"
@@ -124,16 +123,6 @@ type Engine struct {
 	// does not retry them every few seconds.
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
-
-	// metaID identifies movies/TV seasons (Douban → TMDB) for the cleanup
-	// gate; nil disables gating (cleanup falls back to deleting on CAS).
-	metaID metaIdentifier
-}
-
-// metaIdentifier is the media identification surface the engine needs
-// (implemented by *meta.Identifier and by test doubles).
-type metaIdentifier interface {
-	Identify(ctx context.Context, title string, season, year int) (meta.Info, error)
 }
 
 // New creates an engine and initialises clients and the scheduler.
@@ -176,20 +165,9 @@ func (e *Engine) ReloadClients() {
 			_ = e.st.SetTianyiToken(t)
 		},
 	})
-	// Media identification (Douban first, TMDB fallback) for the TV
-	// season-completion gate on source cleanup.
-	var m metaIdentifier = meta.NewIdentifier(meta.Options{
-		DoubanCookie: cfg.DoubanCookie,
-		TMDBAPIKey:   cfg.TMDBAPIKey,
-		ProxyURL:     cfg.MetaProxy,
-		Cache:        e.st.MetaCache(),
-	})
 	e.mu.Lock()
 	e.quarkCli = q
 	e.c189 = c
-	if m != nil {
-		e.metaID = m
-	}
 	e.mu.Unlock()
 	go e.initTianyiSession(c)
 }

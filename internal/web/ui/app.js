@@ -617,6 +617,8 @@
             <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
             ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
+            ${j.externalGate ? '<span>🔒 外部追更门控</span>' : ''}
+            ${(j.externalProgress || []).map(p => `<span>📈 ${esc(p.name || p.externalId)}：${p.status === 'complete' ? '追更完成' : (p.savedEpisodes + '/' + (p.totalEpisodes || '?'))}${p.totalEpisodes ? ' 集' : ''}</span>`).join('')}
           </div>
           ${j.running && j.live ? `<div class="live-row">
               <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
@@ -753,6 +755,7 @@
     $('#jobEnabled').checked = job ? job.enabled : true;
     $('#jobDeleteSource').checked = job ? job.deleteSource : true;
     $('#jobCleanupDirs').checked = job ? job.cleanupDirs !== false : true;
+    $('#jobExternalGate').checked = job ? !!job.externalGate : false;
     $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
     $('#jobFormError').textContent = '';
     syncCronPreset();
@@ -796,6 +799,7 @@
       enabled: $('#jobEnabled').checked,
       deleteSource: $('#jobDeleteSource').checked,
       cleanupDirs: $('#jobCleanupDirs').checked,
+      externalGate: $('#jobExternalGate').checked,
       skipExistingCas: $('#jobSkipExisting').checked,
     };
     try {
@@ -938,10 +942,7 @@
       $('#upLimitKbps').value = s.upLimitKbps || '';
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
-      $('#metaGating').checked = s.metaGating !== false;
-      $('#doubanCookie').value = s.doubanCookie || '';
-      $('#tmdbApiKey').value = s.tmdbApiKey || '';
-      fillProxyForm(s.metaProxy || '');
+      $('#integrationToken').value = s.integrationToken || '';
       $('#washEnabled').checked = !!s.washEnabled;
       $('#washBytes').value = s.washBytes || 4096;
       $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
@@ -1122,58 +1123,12 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  // ---------- metadata & TMDB proxy settings ----------
-  function fillProxyForm(raw) {
-    const blank = { proto: '', host: '', port: '', user: '', pass: '' };
-    const p = raw ? parseProxy(raw) : blank;
-    $('#metaProxyProto').value = p.proto || '';
-    $('#metaProxyHost').value = p.host || '';
-    $('#metaProxyPort').value = p.port || '';
-    $('#metaProxyUser').value = p.user || '';
-    $('#metaProxyPass').value = p.pass || '';
-  }
-
-  function parseProxy(raw) {
+  on('#generateIntegrationTokenBtn', 'click', async () => {
+    if (!confirm('生成新 Token 后，旧 Token 立即失效（正在连接的转存模块需要更新）。继续？')) return;
     try {
-      const u = new URL(raw);
-      let user = '';
-      let pass = '';
-      if (u.username) {
-        user = decodeURIComponent(u.username);
-        pass = u.password ? decodeURIComponent(u.password) : '';
-      }
-      const proto = u.protocol.replace(':', '').toUpperCase();
-      return { proto, host: u.hostname, port: u.port, user, pass };
-    } catch (_) {
-      return { proto: '', host: '', port: '', user: '', pass: '' };
-    }
-  }
-
-  function buildProxy() {
-    const proto = $('#metaProxyProto').value;
-    const host = $('#metaProxyHost').value.trim();
-    if (!proto || !host) return '';
-    const port = $('#metaProxyPort').value.trim();
-    const user = $('#metaProxyUser').value;
-    const pass = $('#metaProxyPass').value;
-    let auth = '';
-    if (user) auth = encodeURIComponent(user) + (pass ? ':' + encodeURIComponent(pass) : '') + '@';
-    return `${proto.toLowerCase()}://${auth}${host}${port ? ':' + port : ''}`;
-  }
-
-  on('#saveMetaBtn', 'click', async () => {
-    try {
-      await api('/api/settings', {
-        method: 'PUT',
-        body: {
-          metaGating: $('#metaGating').checked,
-          doubanCookie: $('#doubanCookie').value,
-          tmdbApiKey: $('#tmdbApiKey').value,
-          metaProxy: buildProxy(),
-        },
-      });
-      toast('元数据识别设置已保存');
-      loadSettings();
+      const res = await api('/api/integration/token', { method: 'POST' });
+      $('#integrationToken').value = res.integrationToken || '';
+      toast('集成 Token 已生成');
     } catch (err) { toast(err.message, true); }
   });
 

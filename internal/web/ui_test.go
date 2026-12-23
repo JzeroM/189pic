@@ -319,3 +319,32 @@ func TestFileQueueMobileUI(t *testing.T) {
 		}
 	}
 }
+
+// TestTransferIntegrationUI pins the transfer-side external gate UI: the
+// integration token card replaces the removed TMDB/Douban settings card.
+func TestTransferIntegrationUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`id="integrationToken"`, `id="generateIntegrationTokenBtn"`, `id="jobExternalGate"`, "外部追更"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	if strings.Contains(string(html), "metaGating") || strings.Contains(string(html), "tmdbApiKey") || strings.Contains(string(html), "doubanCookie") {
+		t.Fatal("transfer UI must not contain old TMDB/Douban metadata gating controls")
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"/api/integration/token", "externalGate: $('#jobExternalGate').checked", "externalProgress"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	if strings.Contains(string(js), "/api/shares") || strings.Contains(string(js), "/api/rename/preview") {
+		t.Fatal("transfer UI must not embed the standalone share module")
+	}
+}

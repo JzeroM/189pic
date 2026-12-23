@@ -15,10 +15,11 @@ import (
 // TMDBClient identifies titles via The Movie Database. When configured it is
 // the preferred provider for episode counts.
 type TMDBClient struct {
-	base  string
-	hc    *http.Client
-	key   string
-	proxy *url.URL
+	base      string
+	imageBase string
+	hc        *http.Client
+	key       string
+	proxy     *url.URL
 }
 
 // NewTMDBClient builds a client. proxyURL is optional:
@@ -33,15 +34,19 @@ func NewTMDBClient(apiKey, proxyURL string) *TMDBClient {
 		}
 	}
 	return &TMDBClient{
-		base:  "https://api.themoviedb.org/3",
-		hc:    &http.Client{Timeout: 30 * time.Second, Transport: tr},
-		key:   strings.TrimSpace(apiKey),
-		proxy: proxy,
+		base:      "https://api.themoviedb.org/3",
+		imageBase: "https://image.tmdb.org/t/p/",
+		hc:        &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		key:       strings.TrimSpace(apiKey),
+		proxy:     proxy,
 	}
 }
 
 // SetBase overrides the base URL (tests).
 func (c *TMDBClient) SetBase(base string) { c.base = strings.TrimRight(base, "/") }
+
+// SetImageBase overrides the poster image base URL (tests).
+func (c *TMDBClient) SetImageBase(base string) { c.imageBase = strings.TrimRight(base, "/") + "/" }
 
 // ProxyURL returns the proxy the client dials through ("" = direct).
 func (c *TMDBClient) ProxyURL() string {
@@ -59,7 +64,10 @@ type tmdbResult struct {
 	OriginalTitle string  `json:"original_title"`
 	FirstAirDate  string  `json:"first_air_date"`
 	ReleaseDate   string  `json:"release_date"`
+	Overview      string  `json:"overview"`
+	PosterPath    string  `json:"poster_path"`
 	Popularity    float64 `json:"popularity"`
+	VoteAverage   float64 `json:"vote_average"`
 }
 
 type tmdbSearchResp struct {
@@ -142,12 +150,7 @@ func displayTitle(primary, original, fallback string) string {
 }
 
 func (c *TMDBClient) get(ctx context.Context, path string, q url.Values, out any) error {
-	return c.getWithBase(ctx, apiRoot(c.base), path, q, out)
-}
-
-// apiRoot strips a trailing "/3" so tests can point base at a fake server.
-func apiRoot(base string) string {
-	return strings.TrimSuffix(base, "/3")
+	return c.getWithBase(ctx, c.base, path, q, out)
 }
 
 func (c *TMDBClient) getWithBase(ctx context.Context, base, path string, q url.Values, out any) error {
@@ -218,7 +221,7 @@ func (c *TMDBClient) seasonEpisodes(ctx context.Context, tvID, season int) int {
 	}
 	var resp tmdbSeasonResp
 	path := "/tv/" + strconv.Itoa(tvID) + "/season/" + strconv.Itoa(season)
-	if err := c.getWithBase(ctx, apiRoot(c.base), path, q, &resp); err != nil {
+	if err := c.getWithBase(ctx, c.base, path, q, &resp); err != nil {
 		return 0
 	}
 	return len(resp.Episodes)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
-	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
 	"github.com/JzeroM/189pic/internal/wash"
@@ -163,9 +162,12 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
-		// No new videos: still try to settle already-processed seasons/folders.
-		if job.DeleteSource && job.CleanupDirs && ctx.Err() == nil {
+		// No new videos: still try to settle already-processed folders.
+		if ctx.Err() == nil && job.DeleteSource && job.CleanupDirs && !job.ExternalGate {
 			e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
+		}
+		if ctx.Err() == nil && job.ExternalGate {
+			e.cleanupExternalForJob(ctx, job)
 		}
 		return
 	}
@@ -175,10 +177,15 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	// stopped file returns to the waiting queue tail.
 	e.runFileQueue(ctx, st, files)
 
-	// Bottom-up source folder cleanup with the metadata (season completion)
-	// gate. The source root itself is never removed.
-	if job.DeleteSource && job.CleanupDirs && ctx.Err() == nil {
-		e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
+	// Bottom-up source folder cleanup (simple deterministic mode). External
+	// gated jobs instead delete only CAS-completed files once a linked share
+	// task reports complete.
+	if ctx.Err() == nil {
+		if job.ExternalGate {
+			e.cleanupExternalForJob(ctx, job)
+		} else if job.DeleteSource && job.CleanupDirs {
+			e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
+		}
 	}
 }
 
@@ -590,45 +597,8 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		e.logs.Warn(ar.RunID, "写入同步记录失败: %v", err)
 	}
 
-	if job.DeleteSource {
-		// Gated deletion: movies drop as soon as their CAS exists, TV seasons
-		// only after the season's final episode has one (see cleanup gate).
-		gating := false
-		if e.st != nil {
-			gating = e.st.Config().MetaGating
-		}
-		if e.metaEnabled() && gating {
-			p := meta.ParseFilenameInPath(job.SourcePath, f.relDir, f.entry.Name)
-			if p.Episode > 0 {
-				season := p.Season
-				info, err := e.metaID.Identify(ctx, p.Title, season, p.Year)
-				switch {
-				case err != nil:
-					e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
-				case info.Kind == meta.KindTV && info.TotalEpisodes > 0 && p.Episode < info.TotalEpisodes:
-					e.logs.Info(ar.RunID, "源文件保留（%s S%02d 共 %d 集，已生成本集 E%02d，等待 E%02d，来源 %s）：%s",
-						info.Title, season, info.TotalEpisodes, p.Episode, info.TotalEpisodes, info.Provider, f.entry.Name)
-				case info.Kind == meta.KindTV && info.TotalEpisodes <= 0:
-					e.logs.Warn(ar.RunID, "源文件保留（%s S%02d 总集数未知，来源 %s）：%s",
-						info.Title, season, info.Provider, f.entry.Name)
-				default:
-					// Movie, or a series whose final episode this is.
-					if err := st.q.Delete(ctx, f.entry.FID); err != nil {
-						e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
-					} else {
-						e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
-					}
-				}
-			} else if _, err := e.metaID.Identify(ctx, p.Title, 0, p.Year); err != nil {
-				e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
-			} else {
-				if err := st.q.Delete(ctx, f.entry.FID); err != nil {
-					e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
-				} else {
-					e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
-				}
-			}
-		} else if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+	if job.DeleteSource && !job.ExternalGate {
+		if err := st.q.Delete(ctx, f.entry.FID); err != nil {
 			e.logs.Warn(ar.RunID, "传输完成，但删除夸克源文件失败 %s: %v", f.entry.Name, err)
 		} else {
 			e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
@@ -658,9 +628,6 @@ func washPlanFor(cfg store.Config, name string, size, mtime int64, now time.Time
 	}
 	return wash.NewPlan(size, name, mtime, tail, now)
 }
-
-// metaEnabled reports whether media identification is configured.
-func (e *Engine) metaEnabled() bool { return e != nil && e.metaID != nil }
 
 // streamETA estimates the longer of the remaining download / upload times.
 func streamETA(size, down, up int64, downSpeed, upSpeed float64) int64 {

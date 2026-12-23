@@ -78,13 +78,16 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 洗码计划必须跨重试复用（时间戳尾巴变了已传分片全部作废），检查点中保存 `WashPlan`，续传时沿用；
 - 调度层：单文件「停止」进入 `paused`（留在进行中页签、不占并发名额），「续传」通过调度器 `resumeCh` 重新投入；总任务「停止」后自动触发暂停，「续传」新建运行记录并清除暂停标记、恢复调度。
 
-## 元数据识别与季完结门控
+## 跨设备追更接口与外部源清理
 
-- 文件名解析（`internal/meta/parse.go`）提取 `Title/Season/Episode/Year`；年份优先取离文件最近的带年份上层文件夹（`ParseFilenameInPath` / `ParsePath`），所有文件夹都没有年份才用文件名年份。
-- 聚合顺序（`Identifier.Identify`）：
-  1. 配置 TMDB Key：TMDB 先查（TV 请求带 `first_air_date_year`，电影带 `year`，并在本地按日期再校验）；标题必须真正匹配，目标季集数为 0 视为未命中；
-  2. 豆瓣兜底：suggest 接口不支持年份参数，本地按 `year` 过滤；豆瓣 `type` 对剧集可能返回 `movie`，改结合 `episode` 字段/季标记判断；集数取详情页 `集数:`，回退 `episode` 字段；
-  3. 用豆瓣 `sub_title`（通常是英文原名）及标题解析出的英文名/又名/副标题逐个重查 TMDB，命中即采用 TMDB 集数；
-  4. 全部别名仍未命中才采用豆瓣集数；两边都失败则保留源文件。
-- 缓存按 provider 隔离（`tmdb|标题|季|年份`、`douban|标题|季|年份`），`meta_cache.aliases` 保存豆瓣别名，7 天过期。
-- 清理：单文件生成 CAS 后按年份/季查询；文件夹自底向上时按 `标题|季|年份` 分组执行 `checkSeason`。识别失败、剧集总集数未知、最后一集尚无 CAS 都会保留源文件/目录。
+- 传输模块 `/api/integration/v1/*` 使用设置页生成的集成 Token（Bearer，常量时间比较）：`health`、`jobs`、`progress`（PUT/DELETE/GET）。
+- `external_progress` 表按 `external_id` 保存分享任务上报的进度；任务勾选 `external_gate` 时，传输模块不再在 CAS 后删除源文件。
+- 收到 `complete` 上报后，转存模块 trigger 传输模块受控清理：只删除 `done` 表中存在且大小/修改时间匹配的源视频，再自底向上删除无视频/无子目录的文件夹；源任务根目录永不删除。
+- 旧版豆瓣/TMDB 元数据识别与季完结门控已从传输模块移除；普通任务只保留 CAS 后删除源与逐层删空目录的确定性行为。
+- 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key/代理配置保存在转存模块自己的数据库。
+
+## 分享转存与批量重命名
+
+- 夸克分享接口：`POST /share/sharepage/token` 换 stoken、`GET /share/sharepage/detail` 分页列目录、`POST /share/sharepage/save` 转存并轮询 `/task` 取 `save_as.save_as_top_fids`；目录自动创建用 `POST /file`（逐级），重命名用 `POST /file/rename`；分享接口使用 `drive-pc.quark.cn`。
+- 转存任务（`internal/share`）：按 `share_tasks` 表配置间隔调度（类似同步任务 watch loop），每次递归遍历分享、按扩展名筛选、用 `share_saved(task_id, src_fid)` 去重；根目录只有一个文件夹时自动展开；目标目录按子目录镜像自动创建，保存后按命名规则重命名并记录实际文件名；已有同名目标文件跳过；支持立即检查、停止、重置记录、失败状态记录。
+- 重命名（`internal/rename`）：`Rule.Apply` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；批量服务先递归列目录生成预览与冲突检测，再执行重命名；`{seq}` 在分享任务中从已转存数量继续递增。

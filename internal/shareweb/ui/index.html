@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>189pic-share · 夸克分享转存</title>
+<link rel="stylesheet" href="/style.css?v=20261223">
+</head>
+<body>
+<div id="loginPage" class="login-page">
+  <form id="loginForm" class="login-card">
+    <div class="brand-mark">Q2S</div>
+    <h1>189pic-share</h1>
+    <p class="muted">夸克分享自动转存 · 追更 · 批量重命名</p>
+    <label class="field"><span>管理密码</span><input id="loginPassword" type="password" placeholder="默认 admin" required></label>
+    <button class="btn primary block" type="submit">登录</button>
+    <p id="loginError" class="error-text"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark small">Q2S</span><div><strong>189pic-share</strong><small>独立转存模块</small></div></div>
+    <nav class="tabs">
+      <button class="tab active" data-view="shares">分享转存</button>
+      <button class="tab" data-view="rename">批量重命名</button>
+      <button class="tab" data-view="settings">设置</button>
+    </nav>
+    <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
+  </header>
+
+  <main>
+    <section id="view-shares" class="view active">
+      <div class="section-head">
+        <div>
+          <h2>分享转存</h2>
+          <p class="muted">定时检查夸克分享链接，只转存选中的目录中符合扩展名的新文件；可关联 TMDB 显示追更进度并上报传输模块。</p>
+        </div>
+        <div class="share-toolbar">
+          <button id="shareViewList" class="btn ghost small">列表</button>
+          <button id="shareViewCard" class="btn ghost small">卡片</button>
+          <button id="addShareBtn" class="btn primary">新建分享任务</button>
+        </div>
+      </div>
+      <div id="sharesList"></div>
+    </section>
+
+    <section id="view-rename" class="view">
+      <div class="section-head"><div><h2>批量重命名</h2><p class="muted">对夸克目录内的文件按正则替换 + 自定义模板批量重命名，先预览再执行（仅处理文件，不改文件夹）。</p></div></div>
+      <div class="card">
+        <div class="form-grid">
+          <label class="field span2"><span>夸克目录（必须已存在）</span><div class="input-row"><input id="renamePath" placeholder="/影视/剧集"><button type="button" class="btn ghost small" data-dirpick="renamePath">选择目录</button></div></label>
+          <label class="field"><span>匹配正则（匹配文件名主体，留空 = 全部文件）</span><input id="renamePattern" placeholder="例如：^(\d+)"></label>
+          <label class="field"><span>重命名模板</span><input id="renameTemplate" placeholder="例如：S01E$1 或 {task} - {seq:02}"></label>
+          <label class="field"><span>{task} 的值（可选，默认目录名）</span><input id="renameTaskName" placeholder="例如：怪奇物语"></label>
+          <label class="check"><input id="renameRecursive" type="checkbox"><span>包含子文件夹</span></label>
+        </div>
+        <p class="muted small">模板支持 <code>$1</code>/<code>${1}</code> 与 <code>{name}</code> <code>{ext}</code> <code>{orig}</code> <code>{task}</code> <code>{seq}</code>/<code>{seq:03}</code>；默认自动保留原扩展名。</p>
+        <div class="row"><button id="renamePreviewBtn" class="btn ghost">预览</button><button id="renameApplyBtn" class="btn primary" disabled>执行重命名</button></div>
+        <div id="renameResult" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section id="view-settings" class="view">
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-head">夸克网盘</div>
+          <label class="field"><span>Cookie（需包含 __puus）</span><textarea id="quarkCookie" rows="5"></textarea></label>
+          <div class="row"><button id="saveQuarkBtn" class="btn primary">保存</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head">TMDB（本模块独立配置）</div>
+          <label class="field"><span>TMDB API Key（v3 Key 或 v4 Bearer Token）</span><input id="tmdbApiKey" type="password" autocomplete="off" placeholder="v3 Key 或 v4 Token"></label>
+          <div class="form-grid">
+            <label class="field"><span>代理协议</span><select id="metaProxyProto"><option value="">不使用代理</option><option value="HTTP">HTTP</option><option value="HTTPS">HTTPS</option><option value="SOCKS5">SOCKS5</option></select></label>
+            <label class="field"><span>地址</span><input id="metaProxyHost" placeholder="127.0.0.1"></label>
+            <label class="field"><span>端口</span><input id="metaProxyPort" placeholder="7890"></label>
+            <label class="field"><span>用户名（可选）</span><input id="metaProxyUser"></label>
+            <label class="field"><span>密码（可选）</span><input id="metaProxyPass" type="password"></label>
+          </div>
+          <div class="row"><button id="saveTmdbBtn" class="btn primary">保存</button><button id="testTmdbBtn" class="btn ghost">测试 TMDB</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head">传输模块连接（跨设备）</div>
+          <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
+          <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
+          <div class="row"><button id="saveTransferBtn" class="btn primary">保存</button><button id="testTransferBtn" class="btn ghost">测试连接</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head">修改管理密码</div>
+          <label class="field"><span>当前密码</span><input id="pwdCurrent" type="password"></label>
+          <label class="field"><span>新密码</span><input id="pwdNew" type="password" placeholder="至少 4 位"></label>
+          <div class="row"><button id="changePwdBtn" class="btn primary">修改密码</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 分享任务弹窗 -->
+<div id="shareModal" class="modal hidden">
+  <form id="shareForm" class="modal-card extra-wide">
+    <div class="modal-head"><h3 id="shareModalTitle">新建分享任务</h3><button type="button" class="icon-btn" data-close="shareModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="shareId">
+      <div class="form-grid">
+        <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
+        <label class="field"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
+        <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
+      </div>
+      <div class="field span2" style="margin-top:10px">
+        <span>要转存的内容（复选目录/文件；根目录只有一个文件夹且只勾选它时内容平铺到保存目录）</span>
+        <div id="shareTree" class="share-tree"><span class="muted small">粘贴分享链接后点击「读取分享」</span></div>
+        <div id="sharePickSummary" class="share-chips"></div>
+      </div>
+      <div class="form-grid" style="margin-top:10px">
+        <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
+        <label class="field"><span>转存扩展名（逗号分隔，* 全部）</span><input id="shareExtensions" required placeholder="mp4,mkv,avi"></label>
+        <label class="field"><span>重命名匹配正则（可选）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
+        <label class="field span2"><span>重命名模板（可选，不填保持原名）</span><input id="shareRenameTemplate" placeholder="例如：{task} - {seq:02}"></label>
+        <label class="field"><span>关联传输模块任务（追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
+        <label class="check"><input id="shareEnabled" type="checkbox" checked><span>启用定时追更</span></label>
+      </div>
+      <div class="field" style="margin-top:12px">
+        <span>TMDB 匹配（可选，用于追更进度；选择剧集后可选季）</span>
+        <div class="input-row"><input id="tmdbQuery" placeholder="输入剧名/电影名搜索"><input id="tmdbYear" placeholder="年份（可选）" style="max-width:110px"><button type="button" id="tmdbSearchBtn" class="btn ghost small">搜索 TMDB</button><button type="button" id="tmdbClearBtn" class="btn ghost small">清除选择</button></div>
+        <div id="tmdbResults" class="tmdb-results"></div>
+        <div id="tmdbSelected" class="tmdb-selected hidden"></div>
+      </div>
+      <p id="shareFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="shareModal">取消</button><button type="submit" class="btn primary">保存</button></div>
+  </form>
+</div>
+
+<!-- 目录选择器 -->
+<div id="dirModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="dirModalTitle">选择夸克目录</h3><button type="button" class="icon-btn" data-close="dirModal">×</button></div>
+    <div class="modal-body">
+      <div class="breadcrumb" id="dirCrumb"></div>
+      <div id="dirList" class="dir-list"></div>
+      <p id="dirError" class="error-text"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="dirNewBtn">新建文件夹</button>
+      <button type="button" class="btn ghost" id="dirRenameCurrentBtn">重命名当前目录</button>
+      <button type="button" class="btn primary" id="dirPickBtn">选择当前目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js?v=20261223"></script>
+</body>
+</html>

@@ -119,6 +119,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/browse", s.auth(s.browse))
 	s.mux.HandleFunc("POST /api/speedtest", s.auth(s.speedTest))
 
+	s.mux.HandleFunc("POST /api/integration/token", s.auth(s.rotateIntegrationToken))
+	s.mux.HandleFunc("GET /api/integration/v1/health", s.integrationAuth(s.integrationHealth))
+	s.mux.HandleFunc("GET /api/integration/v1/jobs", s.integrationAuth(s.integrationJobs))
+	s.mux.HandleFunc("GET /api/integration/v1/progress", s.integrationAuth(s.integrationListProgress))
+	s.mux.HandleFunc("PUT /api/integration/v1/progress/{externalId}", s.integrationAuth(s.integrationPutProgress))
+	s.mux.HandleFunc("DELETE /api/integration/v1/progress/{externalId}", s.integrationAuth(s.integrationDeleteProgress))
+
 	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeErr(w, http.StatusNotFound, "接口不存在")
@@ -292,9 +299,10 @@ type jobView struct {
 	// Resumable reports that the previous run was stopped by hand and the
 	// job still has transfer checkpoints to continue from (the UI then shows
 	// 续传 as the primary button).
-	Resumable bool             `json:"resumable"`
-	LastRun   *store.Run       `json:"lastRun,omitempty"`
-	Live      *syncer.Snapshot `json:"live,omitempty"`
+	Resumable bool                     `json:"resumable"`
+	LastRun   *store.Run               `json:"lastRun,omitempty"`
+	Live      *syncer.Snapshot         `json:"live,omitempty"`
+	External  []store.ExternalProgress `json:"externalProgress,omitempty"`
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -321,6 +329,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		if !v.Running && v.LastRun != nil && v.LastRun.Status == "canceled" {
 			v.Resumable = s.engine.HasCheckpoints(j.ID)
 		}
+		v.External, _ = s.st.ExternalProgressForJob(j.ID)
 		out = append(out, v)
 	}
 	writeJSON(w, out)
@@ -340,6 +349,7 @@ type jobInput struct {
 	DeleteSource    bool   `json:"deleteSource"`
 	SkipExistingCAS bool   `json:"skipExistingCas"`
 	CleanupDirs     bool   `json:"cleanupDirs"`
+	ExternalGate    bool   `json:"externalGate"`
 	Threads         int    `json:"threads"`
 }
 
@@ -406,6 +416,7 @@ func (in *jobInput) validate() (store.Job, error) {
 		DeleteSource:    in.DeleteSource,
 		SkipExistingCAS: in.SkipExistingCAS,
 		CleanupDirs:     in.CleanupDirs,
+		ExternalGate:    in.ExternalGate,
 		Threads:         threads,
 	}, nil
 }
@@ -702,10 +713,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"fileParallel":        cfg.FileParallel,
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
-		"metaGating":          cfg.MetaGating,
-		"doubanCookie":        cfg.DoubanCookie,
-		"tmdbApiKey":          cfg.TMDBAPIKey,
-		"metaProxy":           cfg.MetaProxy,
+		"integrationToken":    cfg.IntegrationToken,
 		"washEnabled":         cfg.WashEnabled,
 		"washBytes":           cfg.WashBytes,
 		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
@@ -736,10 +744,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		FileParallel        *int    `json:"fileParallel"`
 		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
 		ReadConcurrency     *int    `json:"readConcurrency"`
-		MetaGating          *bool   `json:"metaGating"`
-		DoubanCookie        *string `json:"doubanCookie"`
-		TMDBAPIKey          *string `json:"tmdbApiKey"`
-		MetaProxy           *string `json:"metaProxy"`
 		WashEnabled         *bool   `json:"washEnabled"`
 		WashBytes           *int64  `json:"washBytes"`
 	}
@@ -842,18 +846,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				n = 16
 			}
 			c.ReadConcurrency = n
-		}
-		if req.MetaGating != nil {
-			c.MetaGating = *req.MetaGating
-		}
-		if req.DoubanCookie != nil {
-			c.DoubanCookie = strings.TrimSpace(*req.DoubanCookie)
-		}
-		if req.TMDBAPIKey != nil {
-			c.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
-		}
-		if req.MetaProxy != nil {
-			c.MetaProxy = strings.TrimSpace(*req.MetaProxy)
 		}
 		if req.WashEnabled != nil {
 			c.WashEnabled = *req.WashEnabled

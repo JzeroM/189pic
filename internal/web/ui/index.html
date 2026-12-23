@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261222">
+<link rel="stylesheet" href="/style.css?v=20261223">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -227,57 +227,16 @@
         </div>
 
         <div class="card">
-          <div class="card-head">元数据识别与源清理（TMDB 优先，豆瓣兜底）</div>
-          <p class="muted small">用于判断「电影直接删 / 剧集要等本季最后一集生成 cas」。配置了 TMDB Key 时优先用 TMDB 集数；未命中时查豆瓣（本地按年份过滤），再用豆瓣的英文名/又名重查 TMDB，仍未命中才采用豆瓣集数。都没识别到或集数未知时源文件保留不删，下轮自动重试。</p>
-          <label class="check span2">
-            <input id="metaGating" type="checkbox" checked>
-            <span>开启季完结门控：剧集等本季最后一集生成 cas 后，才删除源视频与源文件夹（电影仍即时删除）</span>
+          <div class="card-head">跨设备转存接口</div>
+          <p class="muted small">独立部署的转存模块通过该 Token 连接本传输模块：上报追更进度，追更完成后控制源清理。请妥善保管 Token，跨设备建议使用 HTTPS。</p>
+          <label class="field">
+            <span>集成 Token（HTTP Authorization: Bearer）</span>
+            <input id="integrationToken" type="text" readonly placeholder="尚未生成">
           </label>
-          <div class="form-grid">
-            <label class="field span2">
-              <span>豆瓣 Cookie（可选，仅为降低限流风险）</span>
-              <input id="doubanCookie" type="password" autocomplete="off" placeholder="留空即可">
-            </label>
-            <label class="field span2">
-              <span>TMDB API Key（可选；免费注册后填入即启用后备识别）</span>
-              <input id="tmdbApiKey" type="password" autocomplete="off" placeholder="v3 Key 或 v4 Bearer Token">
-            </label>
-          </div>
-          <p class="muted small"><b>TMDB 代理</b>：支持 HTTP/HTTPS/SOCKS5 代理协议。用户名和密码为可选项，如代理服务器无需认证可留空。（豆瓣始终直连，不受此设置影响）</p>
-          <div class="form-grid">
-            <label class="field">
-              <span>协议</span>
-              <select id="metaProxyProto">
-                <option value="">不使用代理（直连）</option>
-                <option value="HTTP">HTTP</option>
-                <option value="HTTPS">HTTPS</option>
-                <option value="SOCKS5">SOCKS5</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>地址</span>
-              <input id="metaProxyHost" type="text" autocomplete="off" placeholder="如 127.0.0.1">
-            </label>
-            <label class="field">
-              <span>端口</span>
-              <input id="metaProxyPort" type="text" inputmode="numeric" placeholder="如 7890">
-            </label>
-            <label class="field">
-              <span>用户名（可选）</span>
-              <input id="metaProxyUser" type="text" autocomplete="off">
-            </label>
-            <label class="field">
-              <span>密码（可选）</span>
-              <input id="metaProxyPass" type="password" autocomplete="off">
-            </label>
-          </div>
           <div class="row">
-            <button id="saveMetaBtn" class="btn primary">保存</button>
+            <button id="generateIntegrationTokenBtn" class="btn primary" type="button">生成 / 重置 Token</button>
           </div>
-          <div class="kv">
-            <span>CAS 格式</span>
-            <code>base64(JSON{name,size,md5,sliceMd5,slice_md5s,slice_size,cloud,create_time})</code>
-          </div>
+          <p class="muted small">在转存模块的设置中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
         </div>
 
         <div class="card">
@@ -377,6 +336,7 @@
         <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步（按上面的运行方式触发）</span></label>
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（同时删除天翼上传的实体文件，仅保留 .cas）</span></label>
         <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（每层等该层视频全部生成 cas 才删；源目录本身不删）</span></label>
+        <label class="check span2"><input id="jobExternalGate" type="checkbox"><span>源清理由外部追更控制：追更进行中保留源文件/目录，收到转存模块「追更完成」后才删除已生成 CAS 的源文件和空目录（需跨设备接口 Token）</span></label>
         <label class="check span2"><input id="jobSkipExisting" type="checkbox" checked><span>目标目录已有同名 .cas 时跳过，不重复下载</span></label>
       </div>
       <p id="jobFormError" class="error-text"></p>
@@ -449,6 +409,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261222"></script>
+<script src="/app.js?v=20261223"></script>
 </body>
 </html>

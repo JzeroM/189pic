@@ -1,0 +1,511 @@
+package share
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/store"
+)
+
+type fakeEntry struct {
+	FID   string `json:"fid"`
+	Name  string `json:"file_name"`
+	Size  int64  `json:"size"`
+	Dir   bool   `json:"dir"`
+	Token string `json:"share_fid_token"`
+}
+
+type fakeQuark struct {
+	mu          sync.Mutex
+	shareRoot   []fakeEntry
+	shareByFID  map[string]fakeEntry
+	children    map[string][]fakeEntry
+	own         map[string][]fakeEntry
+	paths       map[string]string
+	nextID      int
+	nextNew     int
+	pendingFIDs []string
+	saveCalls   int
+}
+
+func newFakeQuark(t *testing.T) (*fakeQuark, *httptest.Server) {
+	f := &fakeQuark{
+		shareByFID: map[string]fakeEntry{},
+		children:   map[string][]fakeEntry{},
+		own:        map[string][]fakeEntry{"0": {}},
+		paths:      map[string]string{"/": "0"},
+	}
+	f.addShareDir("0", "SF", "剧集")
+	f.addShareFile("SF", "S1", "E01.mp4", 100)
+	f.addShareFile("SF", "S2", "E02.mkv", 200)
+	f.addShareFile("SF", "S3", "readme.txt", 10)
+	f.addShareDir("SF", "SS", "Seasonal")
+	f.addShareFile("SS", "S4", "E03.mp4", 300)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1/clouddrive/share/sharepage/token", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"status":200,"code":0,"data":{"stoken":"ST"}}`)
+	})
+	mux.HandleFunc("/1/clouddrive/share/sharepage/detail", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var list []fakeEntry
+		fid := r.URL.Query().Get("pdir_fid")
+		if fid == "" || fid == "0" {
+			// share detail root: return shareRoot if set, otherwise the single
+			// folder entry pointing at children["0"]... tests use explicit map.
+			if len(f.shareRoot) > 0 {
+				list = f.shareRoot
+			} else {
+				for _, e := range f.children["0"] {
+					list = append(list, e)
+				}
+			}
+		} else {
+			list = f.children[fid]
+		}
+		if list == nil {
+			list = []fakeEntry{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data":     map[string]any{"list": list},
+			"metadata": map[string]any{"_total": len(list)},
+		})
+	})
+	mux.HandleFunc("/1/clouddrive/share/sharepage/save", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FIDList   []string `json:"fid_list"`
+			ToPdirFID string   `json:"to_pdir_fid"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.saveCalls++
+		f.pendingFIDs = nil
+		for i, fid := range body.FIDList {
+			e, ok := f.shareByFID[fid]
+			if !ok {
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"status":400,"code":1,"message":"bad fid"}`)
+				return
+			}
+			f.nextNew++
+			newFID := fmt.Sprintf("NEW%d", f.nextNew)
+			// Saved name initially original; rename endpoint changes it.
+			f.own[body.ToPdirFID] = append(f.own[body.ToPdirFID], fakeEntry{
+				FID: newFID, Name: e.Name, Size: e.Size,
+			})
+			f.pendingFIDs = append(f.pendingFIDs, newFID)
+			_ = i
+		}
+		fmt.Fprint(w, `{"status":200,"code":0,"data":{"task_id":"T1"}}`)
+	})
+	mux.HandleFunc("/1/clouddrive/task", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		fids := append([]string(nil), f.pendingFIDs...)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data": map[string]any{"status": 2, "save_as": map[string]any{"save_as_top_fids": fids}},
+		})
+	})
+	mux.HandleFunc("/1/clouddrive/file/sort", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		fid := r.URL.Query().Get("pdir_fid")
+		if fid == "" {
+			fid = "0"
+		}
+		var items []map[string]any
+		for _, e := range f.own[fid] {
+			items = append(items, map[string]any{
+				"fid": e.FID, "file_name": e.Name, "size": e.Size, "file": !e.Dir,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200, "code": 0,
+			"data": map[string]any{"list": items, "total": len(items)},
+		})
+	})
+	mux.HandleFunc("/1/clouddrive/file", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			PdirFID  string `json:"pdir_fid"`
+			FileName string `json:"file_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.nextID++
+		fid := fmt.Sprintf("D%d", f.nextID)
+		f.own[fid] = []fakeEntry{}
+		f.own[body.PdirFID] = append(f.own[body.PdirFID], fakeEntry{FID: fid, Name: body.FileName, Dir: true})
+		fmt.Fprintf(w, `{"status":200,"code":0,"data":{"fid":%q}}`, fid)
+	})
+	mux.HandleFunc("/1/clouddrive/file/rename", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FID      string `json:"fid"`
+			FileName string `json:"file_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		found := false
+		for dir, list := range f.own {
+			for i := range list {
+				if list[i].FID == body.FID {
+					list[i].Name = body.FileName
+					f.own[dir] = list
+					found = true
+				}
+			}
+		}
+		if !found {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"status":400,"code":1,"message":"fid not found"}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":200,"code":0,"data":{}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func (f *fakeQuark) addShareDir(parent, fid, name string) {
+	e := fakeEntry{FID: fid, Name: name, Dir: true}
+	f.children[parent] = append(f.children[parent], e)
+	f.children[fid] = []fakeEntry{}
+	f.shareByFID[fid] = e
+}
+
+func (f *fakeQuark) addShareFile(parent, fid, name string, size int64) {
+	e := fakeEntry{FID: fid, Name: name, Size: size, Token: "tok-" + fid}
+	f.children[parent] = append(f.children[parent], e)
+	f.shareByFID[fid] = e
+}
+
+func (f *fakeQuark) listDirByPath(q *quark.Client, p string) []quark.Entry {
+	fid := f.paths[p]
+	if fid == "" {
+		// resolve via own tree (created dirs are recorded by EnsureDir only in
+		// the fake; tests walk the tree with path matching)
+		fid = f.findPath(p)
+	}
+	es, _ := q.List(context.Background(), fid)
+	return es
+}
+
+func (f *fakeQuark) findPath(p string) string {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	cur := "0"
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		f.mu.Lock()
+		next := ""
+		for _, e := range f.own[cur] {
+			if e.Dir && e.Name == part {
+				next = e.FID
+				break
+			}
+		}
+		f.mu.Unlock()
+		if next == "" {
+			return ""
+		}
+		cur = next
+	}
+	return cur
+}
+
+func newShareTestEnv(t *testing.T) (*Manager, *store.Store, *fakeQuark, *quark.Client) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	logs, err := logx.New(filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(logs.Close)
+	fq, srv := newFakeQuark(t)
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	m := New(st, logs, func() *quark.Client { return q })
+	t.Cleanup(m.Close)
+	return m, st, fq, q
+}
+
+func TestShareCheckSavesNewFilesWithExtensionFilterAndRename(t *testing.T) {
+	m, st, fq, q := newShareTestEnv(t)
+	// The shared root is a single folder, flattened into SavePath.
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+
+	id, err := st.SaveShareTask(&store.ShareTask{
+		Name:            "某剧",
+		ShareURL:        "https://pan.quark.cn/s/abc?pwd=1234",
+		SavePath:        "/入库/某剧",
+		Extensions:      "mp4",
+		IntervalMinutes: 30,
+		Enabled:         false,
+		RenameTemplate:  "{task} - {seq:02}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 2 || res.Renamed != 2 || res.Failed != 0 || res.Skipped != 0 || res.NewFiles != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	root := fq.findPath("/入库/某剧")
+	seasonal := fq.findPath("/入库/某剧/Seasonal")
+	if root == "" || seasonal == "" {
+		t.Fatalf("target dirs missing root=%q seasonal=%q", root, seasonal)
+	}
+	if got := entryNames(fq, root); strings.Join(got, ",") != "某剧 - 01.mp4,Seasonal" {
+		t.Fatalf("root names = %v", got)
+	}
+	if got := entryNames(fq, seasonal); strings.Join(got, ",") != "某剧 - 02.mp4" {
+		t.Fatalf("seasonal names = %v", got)
+	}
+	if n, _ := st.ShareSavedCount(id); n != 2 {
+		t.Fatalf("saved records = %d", n)
+	}
+	task, _ := st.ShareTask(id)
+	if task.LastStatus != "success" || !strings.Contains(task.LastMessage, "新增转存 2") {
+		t.Fatalf("task status = %+v", task)
+	}
+	// Second check: everything already saved, no new save request.
+	saveCalls := fq.saveCalls
+	res, err = m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 0 || res.Skipped != 2 || fq.saveCalls != saveCalls {
+		t.Fatalf("second check = %+v saveCalls=%d", res, fq.saveCalls)
+	}
+	_ = q
+}
+
+func TestShareCheckSkipsExistingTargetName(t *testing.T) {
+	m, st, fq, q := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	// Pre-create target dir /入库/某剧 with a conflicting name.
+	dirFID, err := q.EnsureDir(context.Background(), "/入库/某剧")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fq.mu.Lock()
+	fq.own[dirFID] = append(fq.own[dirFID], fakeEntry{FID: "OLD", Name: "E01.mp4"})
+	fq.mu.Unlock()
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "某剧", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/入库/某剧",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// E01.mp4 conflict skipped; Season 2/E03.mp4 still saved.
+	if res.Saved != 1 || res.Skipped != 1 || res.Failed != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestMatchExtensions(t *testing.T) {
+	cases := []struct {
+		name, exts string
+		want       bool
+	}{
+		{"a.MKV", "mkv,mp4", true},
+		{"a.mp4", " mkv ; .MP4 ", true},
+		{"a.txt", "mp4,mkv", false},
+		{"a.txt", "*", true},
+		{"a.txt", "", true},
+		{"noext", "mkv", false},
+	}
+	for _, c := range cases {
+		if got := matchExtensions(c.name, c.exts); got != c.want {
+			t.Errorf("matchExtensions(%q,%q)=%v want %v", c.name, c.exts, got, c.want)
+		}
+	}
+}
+
+func TestShareCheckRecordsFailure(t *testing.T) {
+	m, st, _, _ := newShareTestEnv(t)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "坏链接", ShareURL: "https://example.com/nope", SavePath: "/x",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	if _, err := m.CheckNow(context.Background(), id); err == nil {
+		t.Fatal("invalid share URL must fail")
+	}
+	task, _ := st.ShareTask(id)
+	if task.LastStatus != "failed" || task.LastMessage == "" || task.LastCheckAt == 0 {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+func entryNames(fq *fakeQuark, fid string) []string {
+	fq.mu.Lock()
+	defer fq.mu.Unlock()
+	var out []string
+	for _, e := range fq.own[fid] {
+		out = append(out, e.Name)
+	}
+	return out
+}
+
+func TestShareStartAsyncRunsAndClearsRunning(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "异步", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/异步",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	if err := m.StartAsync(id); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for m.IsRunning(id) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.IsRunning(id) {
+		t.Fatal("async check did not finish")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		task, _ := st.ShareTask(id)
+		if task.LastStatus != "" {
+			if task.LastStatus != "success" {
+				t.Fatalf("task = %+v", task)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("task result not recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := m.StartAsync(99999); err == nil {
+		t.Fatal("missing task must error")
+	}
+}
+
+func TestShareSelectionOnlyTransfersSelectedDirectory(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "选中", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/选",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{{FID: "SS", Path: "/剧集/Seasonal", Name: "Seasonal", IsDir: true}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "E03.mp4" || saved[0].Episode != 3 {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if fq.findPath("/选/剧集/Seasonal") == "" {
+		t.Fatal("selected nested directory should be mirrored under save path")
+	}
+}
+
+func TestComputeProgress(t *testing.T) {
+	saved := []store.ShareSaved{{Episode: 1}, {Episode: 2}, {Episode: 4}}
+	// duplicate episode counts once
+	dup := append(append([]store.ShareSaved(nil), saved...), store.ShareSaved{Episode: 2})
+	p := ComputeProgress(&store.ShareTask{TmdbMediaType: "tv", TmdbTotalEpisodes: 8, TmdbSeason: 1}, dup)
+	if p.Have != 3 || p.Total != 8 || p.Complete || p.Percent < 37 || p.Percent > 38 || p.Label != "已追更 3 / 8 集" {
+		t.Fatalf("progress = %+v", p)
+	}
+	full := make([]store.ShareSaved, 0, 8)
+	for i := 1; i <= 8; i++ {
+		full = append(full, store.ShareSaved{Episode: i})
+	}
+	p = ComputeProgress(&store.ShareTask{TmdbMediaType: "tv", TmdbTotalEpisodes: 8}, full)
+	if !p.Complete || p.Percent != 100 {
+		t.Fatalf("full = %+v", p)
+	}
+	p = ComputeProgress(&store.ShareTask{TmdbMediaType: "tv", TmdbTotalEpisodes: 8}, saved)
+	if p.Complete {
+		t.Fatal("3/8 must not be complete")
+	}
+	p = ComputeProgress(&store.ShareTask{TmdbMediaType: "tv", TmdbTotalEpisodes: 8, ManualComplete: true}, saved)
+	if !p.Complete || p.Percent != 100 {
+		t.Fatalf("manual complete = %+v", p)
+	}
+	p = ComputeProgress(&store.ShareTask{TmdbMediaType: "movie"}, []store.ShareSaved{{Episode: 0}})
+	if !p.Complete || p.Label != "已转存" {
+		t.Fatalf("movie = %+v", p)
+	}
+	p = ComputeProgress(&store.ShareTask{}, []store.ShareSaved{{}, {}})
+	if p.Label != "已转存 2 个文件" || p.Mode != "files" {
+		t.Fatalf("files = %+v", p)
+	}
+}
+
+func TestShareReportsProgressToTransferModule(t *testing.T) {
+	m, st, _, _ := newShareTestEnv(t)
+	var mu sync.Mutex
+	var lastPath, lastAuth string
+	var lastBody store.ExternalProgress
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		lastPath = r.URL.Path
+		lastAuth = r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		mu.Unlock()
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	t.Cleanup(srv.Close)
+	if err := st.UpdateConfig(func(c *store.Config) { c.TransferURL = srv.URL; c.TransferToken = "tok" }); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "追更", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/追",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: true, TransferJobID: 7,
+		TmdbID: 100, TmdbMediaType: "tv", TmdbTitle: "某剧", TmdbSeason: 1, TmdbTotalEpisodes: 8,
+	})
+	if _, err := m.CheckNow(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if lastPath != "/api/integration/v1/progress/share-"+fmt.Sprint(id) || lastAuth != "Bearer tok" || lastBody.Status != "following" || lastBody.JobID != 7 || lastBody.TotalEpisodes != 8 || lastBody.SavedEpisodes == 0 {
+		mu.Unlock()
+		t.Fatalf("report path=%q auth=%q body=%+v", lastPath, lastAuth, lastBody)
+	}
+	mu.Unlock()
+	if err := m.SetManualComplete(context.Background(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if lastBody.Status != "complete" || lastBody.Percent != 100 {
+		t.Fatalf("complete report = %+v", lastBody)
+	}
+}

@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	apiBase   = "https://drive.quark.cn/1/clouddrive"
-	referer   = "https://pan.quark.cn"
-	userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+	apiBase      = "https://drive.quark.cn/1/clouddrive"
+	shareAPIBase = "https://drive-pc.quark.cn/1/clouddrive"
+	referer      = "https://pan.quark.cn"
+	userAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 		"(KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 " +
 		"Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
 )
@@ -123,7 +124,11 @@ type apiResp struct {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, query url.Values, body any, out any) ([]byte, error) {
-	u := apiBase + path
+	return c.requestBase(ctx, apiBase, method, path, query, body, out)
+}
+
+func (c *Client) requestBase(ctx context.Context, base, method, path string, query url.Values, body any, out any) ([]byte, error) {
+	u := base + path
 	if query == nil {
 		query = url.Values{}
 	}
@@ -348,28 +353,48 @@ func (c *Client) Delete(ctx context.Context, fids ...string) error {
 }
 
 func (c *Client) waitTask(ctx context.Context, taskID string) error {
-	for i := 0; i < 60; i++ {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+	_, err := c.waitTaskResultBase(ctx, apiBase, taskID)
+	return err
+}
+
+type taskResp struct {
+	Data struct {
+		Status    int    `json:"status"`
+		TaskTitle string `json:"task_title"`
+		SaveAs    struct {
+			SaveAsTopFIDs []string `json:"save_as_top_fids"`
+		} `json:"save_as"`
+	} `json:"data"`
+}
+
+// waitTaskResult polls /task on the share API host until status 2 and returns
+// the saved top-level fids produced by a share save task.
+func (c *Client) waitTaskResult(ctx context.Context, taskID string) ([]string, error) {
+	return c.waitTaskResultBase(ctx, shareAPIBase, taskID)
+}
+
+func (c *Client) waitTaskResultBase(ctx context.Context, base, taskID string) ([]string, error) {
+	for i := 0; i < 120; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		q := url.Values{}
 		q.Set("task_id", taskID)
 		q.Set("retry_index", strconv.Itoa(i))
-		var resp struct {
-			Data struct {
-				Status int `json:"status"`
-			} `json:"data"`
-		}
-		if _, err := c.request(ctx, http.MethodGet, "/task", q, nil, &resp); err != nil {
-			return err
+		var resp taskResp
+		if _, err := c.requestBase(ctx, base, http.MethodGet, "/task", q, nil, &resp); err != nil {
+			return nil, err
 		}
 		if resp.Data.Status == 2 {
-			return nil
+			return resp.Data.SaveAs.SaveAsTopFIDs, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return nil
+	return nil, fmt.Errorf("夸克任务超时: %s", taskID)
 }
 
 func (c *Client) purgeRecycle(ctx context.Context, fids ...string) error {

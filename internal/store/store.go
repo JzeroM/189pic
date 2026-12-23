@@ -73,9 +73,15 @@ type Config struct {
 	DoubanCookie string `json:"doubanCookie"`
 	// TMDBAPIKey is an optional TMDB key (v3 api_key or v4 bearer token).
 	TMDBAPIKey string `json:"tmdbAPIKey"`
-	// MetaProxy is an optional proxy URL for TMDB lookups only
-	// (http/https/socks5 with optional user:pass); Douban runs direct.
+	// MetaProxy is an optional proxy URL for TMDB lookups (used by the
+	// standalone share module's own settings database).
 	MetaProxy string `json:"metaProxy"`
+	// IntegrationToken authenticates /api/integration/v1/* on the transfer
+	// module. TransferURL / TransferToken are the share module's connection
+	// settings for that API (separate databases, same struct).
+	IntegrationToken string `json:"integrationToken"`
+	TransferURL      string `json:"transferURL"`
+	TransferToken    string `json:"transferToken"`
 	// WashEnabled turns on in-stream fingerprint washing: a deterministic
 	// tail (Beijing timestamp + filler) is appended to every uploaded video
 	// so the entity, digests and .cas describe the washed file. Off by default.
@@ -114,6 +120,10 @@ type Job struct {
 	// only once every video under it has its CAS). Never deletes the source
 	// root. Only effective together with DeleteSource.
 	CleanupDirs bool `json:"cleanupDirs"`
+	// ExternalGate holds source deletion until a linked share task reports
+	// complete through the integration API; then only CAS-completed files are
+	// removed. Disabled = simple deterministic delete-after-CAS behaviour.
+	ExternalGate bool `json:"externalGate"`
 	// Paused marks a job stopped by the user: automatic triggers stay off
 	// until the user runs it again ("立即运行").
 	Paused    bool      `json:"paused"`
@@ -229,6 +239,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   delete_source INTEGER NOT NULL DEFAULT 1,
   skip_existing_cas INTEGER NOT NULL DEFAULT 1,
   paused INTEGER NOT NULL DEFAULT 0,
+  external_gate INTEGER NOT NULL DEFAULT 0,
   threads INTEGER NOT NULL DEFAULT 3,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -274,6 +285,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN cleanup_dirs INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN include_rules TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN file_parallel INTEGER NOT NULL DEFAULT 4`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN external_gate INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -297,6 +309,61 @@ CREATE TABLE IF NOT EXISTS meta_cache (
   provider TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL,
   aliases TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS share_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  share_url TEXT NOT NULL,
+  passcode TEXT NOT NULL DEFAULT '',
+  save_path TEXT NOT NULL,
+  extensions TEXT NOT NULL DEFAULT '',
+  interval_minutes INTEGER NOT NULL DEFAULT 30,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  rename_pattern TEXT NOT NULL DEFAULT '',
+  rename_template TEXT NOT NULL DEFAULT '',
+  selected_items TEXT NOT NULL DEFAULT '',
+  tmdb_id INTEGER NOT NULL DEFAULT 0,
+  tmdb_media_type TEXT NOT NULL DEFAULT '',
+  tmdb_title TEXT NOT NULL DEFAULT '',
+  tmdb_original_title TEXT NOT NULL DEFAULT '',
+  tmdb_year INTEGER NOT NULL DEFAULT 0,
+  tmdb_poster_path TEXT NOT NULL DEFAULT '',
+  tmdb_season INTEGER NOT NULL DEFAULT 0,
+  tmdb_total_episodes INTEGER NOT NULL DEFAULT 0,
+  tmdb_refreshed_at INTEGER NOT NULL DEFAULT 0,
+  transfer_job_id INTEGER NOT NULL DEFAULT 0,
+  manual_complete INTEGER NOT NULL DEFAULT 0,
+  last_check_at INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT NOT NULL DEFAULT '',
+  last_message TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS share_saved (
+  task_id INTEGER NOT NULL,
+  src_fid TEXT NOT NULL,
+  src_path TEXT NOT NULL,
+  dst_path TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  saved_name TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  episode INTEGER NOT NULL DEFAULT 0,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, src_fid)
+);
+CREATE TABLE IF NOT EXISTS external_progress (
+  external_id TEXT PRIMARY KEY,
+  job_id INTEGER NOT NULL,
+  source_path TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  tmdb_id INTEGER NOT NULL DEFAULT 0,
+  media_type TEXT NOT NULL DEFAULT '',
+  season INTEGER NOT NULL DEFAULT 0,
+  total_episodes INTEGER NOT NULL DEFAULT 0,
+  saved_episodes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  percent REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
 );
 `)
 	return err
@@ -362,7 +429,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 func (s *Store) Jobs() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, include_rules, file_parallel,
 		trigger_mode, cron, interval_minutes,
-		delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at FROM jobs ORDER BY id`)
+		delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -370,11 +437,11 @@ func (s *Store) Jobs() ([]Job, error) {
 	var out []Job
 	for rows.Next() {
 		var j Job
-		var enabled, del, skip, cleanup, paused int
+		var enabled, del, skip, cleanup, paused, extGate int
 		var created, updated int64
 		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules, &j.FileParallel,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
-			&del, &skip, &cleanup, &paused, &j.Threads, &created, &updated); err != nil {
+			&del, &skip, &cleanup, &paused, &extGate, &j.Threads, &created, &updated); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled == 1
@@ -382,6 +449,7 @@ func (s *Store) Jobs() ([]Job, error) {
 		j.SkipExistingCAS = skip == 1
 		j.CleanupDirs = cleanup == 1
 		j.Paused = paused == 1
+		j.ExternalGate = extGate == 1
 		if j.TriggerMode == "" {
 			j.TriggerMode = "cron"
 		}
@@ -412,7 +480,7 @@ func (s *Store) Job(id int64) (*Job, error) {
 // SaveJob inserts or updates a job.
 func (s *Store) SaveJob(j *Job) (int64, error) {
 	now := time.Now().Unix()
-	enabled, del, skip, paused := 0, 0, 0, 0
+	enabled, del, skip, paused, extGate := 0, 0, 0, 0, 0
 	if j.Enabled {
 		enabled = 1
 	}
@@ -429,6 +497,9 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.Paused {
 		paused = 1
 	}
+	if j.ExternalGate {
+		extGate = 1
+	}
 	if j.Threads < 1 {
 		j.Threads = 8
 	}
@@ -444,11 +515,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules, file_parallel,
 			trigger_mode, cron, interval_minutes,
-			delete_source, skip_existing_cas, cleanup_dirs, paused, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
-			del, skip, cleanup, paused, j.Threads, now, now)
+			del, skip, cleanup, paused, extGate, j.Threads, now, now)
 		if err != nil {
 			return 0, err
 		}
@@ -456,10 +527,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	}
 	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?, file_parallel=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
-		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, threads=?, updated_at=? WHERE id=?`,
+		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, external_gate=?, threads=?, updated_at=? WHERE id=?`,
 		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
-		del, skip, cleanup, paused, j.Threads, now, j.ID)
+		del, skip, cleanup, paused, extGate, j.Threads, now, j.ID)
 	return j.ID, err
 }
 

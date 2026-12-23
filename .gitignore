@@ -6,3 +6,6 @@
 *.db-shm
 /tmp
 .clawbench/
+
+.local-bin/
+/data-share/

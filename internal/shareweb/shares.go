@@ -1,0 +1,418 @@
+package shareweb
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/rename"
+	"github.com/JzeroM/189pic/internal/share"
+	"github.com/JzeroM/189pic/internal/store"
+)
+
+func (s *Server) shareToken(ctx context.Context, pwdID, passcode string) (string, error) {
+	key := pwdID + "|" + passcode
+	s.tokMu.Lock()
+	if t, ok := s.tokens[key]; ok && time.Now().Before(t.exp) {
+		s.tokMu.Unlock()
+		return t.stoken, nil
+	}
+	s.tokMu.Unlock()
+	q := s.Quark()
+	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		return "", errors.New("未配置夸克 Cookie")
+	}
+	st, err := q.ShareToken(ctx, pwdID, passcode)
+	if err != nil {
+		return "", err
+	}
+	s.tokMu.Lock()
+	s.tokens[key] = shareToken{stoken: st, exp: time.Now().Add(5 * time.Minute)}
+	s.tokMu.Unlock()
+	return st, nil
+}
+
+func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ShareURL string `json:"shareUrl"`
+		Passcode string `json:"passcode"`
+		PdirFID  string `json:"pdirFid"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	link, err := quark.ParseShareURL(req.ShareURL, req.Passcode)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	stoken, err := s.shareToken(ctx, link.PwdID, link.Passcode)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "读取分享失败: "+err.Error())
+		return
+	}
+	entries, err := s.Quark().ListShare(ctx, link.PwdID, stoken, req.PdirFID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "读取分享目录失败: "+err.Error())
+		return
+	}
+	type item struct {
+		FID   string `json:"fid"`
+		Name  string `json:"name"`
+		IsDir bool   `json:"isDir"`
+		Size  int64  `json:"size"`
+	}
+	out := make([]item, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, item{FID: e.FID, Name: e.Name, IsDir: e.IsDir, Size: e.Size})
+	}
+	writeJSON(w, out)
+}
+
+type shareTaskView struct {
+	store.ShareTask
+	Running    bool           `json:"running"`
+	SavedCount int            `json:"savedCount"`
+	Progress   share.Progress `json:"progress"`
+}
+
+func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.st.ShareTasks()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]shareTaskView, 0, len(tasks))
+	for _, t := range tasks {
+		v := shareTaskView{ShareTask: t, Running: s.manager.IsRunning(t.ID)}
+		saved, _ := s.st.ShareSavedList(t.ID)
+		v.SavedCount = len(saved)
+		v.Progress = share.ComputeProgress(&t, saved)
+		out = append(out, v)
+	}
+	writeJSON(w, out)
+}
+
+type shareTaskInput struct {
+	Name            string               `json:"name"`
+	ShareURL        string               `json:"shareUrl"`
+	Passcode        string               `json:"passcode"`
+	SavePath        string               `json:"savePath"`
+	Extensions      string               `json:"extensions"`
+	IntervalMinutes int                  `json:"intervalMinutes"`
+	Enabled         bool                 `json:"enabled"`
+	RenamePattern   string               `json:"renamePattern"`
+	RenameTemplate  string               `json:"renameTemplate"`
+	SelectedItems   []store.SelectedItem `json:"selectedItems"`
+	TmdbID          int64                `json:"tmdbId"`
+	TmdbMediaType   string               `json:"tmdbMediaType"`
+	TmdbTitle       string               `json:"tmdbTitle"`
+	TmdbOriginal    string               `json:"tmdbOriginalTitle"`
+	TmdbYear        int                  `json:"tmdbYear"`
+	TmdbPosterPath  string               `json:"tmdbPosterPath"`
+	TmdbSeason      int                  `json:"tmdbSeason"`
+	TmdbTotal       int                  `json:"tmdbTotalEpisodes"`
+	TransferJobID   int64                `json:"transferJobId"`
+}
+
+func (in *shareTaskInput) validate() (store.ShareTask, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return store.ShareTask{}, errors.New("任务名称不能为空")
+	}
+	rawURL := strings.TrimSpace(in.ShareURL)
+	if rawURL == "" {
+		return store.ShareTask{}, errors.New("分享链接不能为空")
+	}
+	passcode := strings.TrimSpace(in.Passcode)
+	if _, err := quark.ParseShareURL(rawURL, passcode); err != nil {
+		return store.ShareTask{}, err
+	}
+	if strings.TrimSpace(in.SavePath) == "" {
+		return store.ShareTask{}, errors.New("保存目录不能为空")
+	}
+	savePath := cleanPath(in.SavePath)
+	if savePath == "/" {
+		return store.ShareTask{}, errors.New("保存目录不能是根目录")
+	}
+	if in.IntervalMinutes < 1 {
+		return store.ShareTask{}, errors.New("检查间隔至少 1 分钟")
+	}
+	exts := strings.TrimSpace(in.Extensions)
+	if exts == "" {
+		return store.ShareTask{}, errors.New("请填写要转存的扩展名（逗号分隔，* 表示全部）")
+	}
+	pat := strings.TrimSpace(in.RenamePattern)
+	tmpl := strings.TrimSpace(in.RenameTemplate)
+	if tmpl == "" && pat != "" {
+		return store.ShareTask{}, errors.New("填写重命名模板后才能使用匹配正则")
+	}
+	if tmpl != "" {
+		if err := (rename.Rule{Pattern: pat, Template: tmpl}).Validate(); err != nil {
+			return store.ShareTask{}, err
+		}
+	}
+	var selected []store.SelectedItem
+	seen := map[string]bool{}
+	for _, it := range in.SelectedItems {
+		p := cleanPath(it.Path)
+		if p == "" || p == "/" {
+			continue
+		}
+		key := it.FID + "|" + p
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			name = p[strings.LastIndex(p, "/")+1:]
+		}
+		selected = append(selected, store.SelectedItem{FID: strings.TrimSpace(it.FID), Path: p, Name: name, IsDir: it.IsDir})
+	}
+	t := store.ShareTask{
+		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
+		Extensions: exts, IntervalMinutes: in.IntervalMinutes, Enabled: in.Enabled,
+		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
+		TransferJobID: in.TransferJobID,
+	}
+	if in.TmdbID > 0 {
+		mt := strings.TrimSpace(in.TmdbMediaType)
+		if mt != "tv" && mt != "movie" {
+			return store.ShareTask{}, errors.New("TMDB 类型仅支持 tv / movie")
+		}
+		season := in.TmdbSeason
+		if mt == "tv" && season < 1 {
+			season = 1
+		}
+		if mt == "movie" {
+			season = 0
+		}
+		t.TmdbID = in.TmdbID
+		t.TmdbMediaType = mt
+		t.TmdbTitle = strings.TrimSpace(in.TmdbTitle)
+		t.TmdbOriginalTitle = strings.TrimSpace(in.TmdbOriginal)
+		t.TmdbYear = in.TmdbYear
+		t.TmdbPosterPath = strings.TrimSpace(in.TmdbPosterPath)
+		t.TmdbSeason = season
+		t.TmdbTotalEpisodes = in.TmdbTotal
+		if t.TmdbTotalEpisodes < 0 {
+			t.TmdbTotalEpisodes = 0
+		}
+	}
+	if t.TransferJobID < 0 {
+		t.TransferJobID = 0
+	}
+	return t, nil
+}
+
+func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
+	var in shareTaskInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	t, err := in.validate()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id, err := s.st.SaveShareTask(&t)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.manager.ReloadScheduler()
+	writeJSON(w, map[string]any{"id": id})
+}
+
+func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	existing, err := s.st.ShareTask(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "分享任务不存在")
+		return
+	}
+	if s.manager.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		return
+	}
+	var in shareTaskInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	t, err := in.validate()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	t.ID = id
+	t.ManualComplete = existing.ManualComplete
+	if _, err := s.st.SaveShareTask(&t); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.manager.ReloadScheduler()
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.manager.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		return
+	}
+	// Best-effort remove from transfer module so it no longer holds the gate.
+	if t, err := s.st.ShareTask(id); err == nil && t.TransferJobID > 0 {
+		s.unreport(id)
+	}
+	if err := s.st.DeleteShareTask(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.manager.ReloadScheduler()
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) checkShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.manager.StartAsync(id); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) stopShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.manager.Stop(id); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) resetShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.manager.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		return
+	}
+	if _, err := s.st.ShareTask(id); err != nil {
+		writeErr(w, http.StatusNotFound, "分享任务不存在")
+		return
+	}
+	n, _ := s.st.ShareSavedCount(id)
+	if err := s.st.ClearShareSaved(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "cleared": n})
+}
+
+func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Complete bool `json:"complete"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	err := s.manager.SetManualComplete(ctx, id, req.Complete)
+	if err != nil {
+		if _, terr := s.st.ShareTask(id); terr != nil {
+			writeErr(w, http.StatusNotFound, "分享任务不存在")
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "warning": "已更新本地状态，但上报传输模块失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) unreport(taskID int64) {
+	cfg := s.st.Config()
+	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
+	if base == "" || strings.TrimSpace(cfg.TransferToken) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	u := base + "/api/integration/v1/progress/share-" + itoa64(taskID)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.TransferToken))
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+func itoa64(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+func (s *Server) renamePreview(w http.ResponseWriter, r *http.Request) { s.runRename(w, r, false) }
+func (s *Server) renameApply(w http.ResponseWriter, r *http.Request)   { s.runRename(w, r, true) }
+
+func (s *Server) runRename(w http.ResponseWriter, r *http.Request, apply bool) {
+	var req rename.Request
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	q := s.Quark()
+	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	if apply {
+		res, err := rename.Apply(ctx, q, req)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, res)
+		return
+	}
+	res, err := rename.Preview(ctx, q, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
