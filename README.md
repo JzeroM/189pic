@@ -162,6 +162,8 @@ obj, err := d.rapidUploadByCAS(..., sliceSize, overwrite)
 
 ## 快速开始（Docker，推荐）
 
+> **RAM ≤ 1G 的主机先加 swap 再启动**：传输高峰时应用匿名内存会到 ~400 MB，无 swap 的 1G 机器会被内核全局 OOM 直接杀掉进程（表现为运行记录里出现「程序重启，运行中断」、docker logs 无任何报错）。
+
 ```yaml
 services:
   189pic:
@@ -179,6 +181,12 @@ services:
 ```
 
 ```bash
+# 1. 宿主加 swap（RAM ≤ 1G 必须；≥2G 可跳过。立即生效、重启持久）
+fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
+  && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab && free -m
+#    → 输出里出现 Swap: 1023 即成功（分步详解见「小内存主机」一节）
+
+# 2. 启动
 docker compose up -d
 ```
 
@@ -244,9 +252,26 @@ data/
 
 传输高峰时应用匿名内存会到 ~400 MB，**无 swap 的 1G 小机会触发内核全局 OOM 直接杀掉进程**（表现为运行记录里出现「程序重启，运行中断」且 docker logs 无任何报错）。三选一：
 
-1. **加 swap（推荐，一条命令）**：`fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab`；
+1. **加 swap（推荐）**：分步操作如下；
 2. compose 设 `Q2T_MIN_FREE_MEM_MB=64`，让缓冲真正用上内存而不是全部落盘；
 3. 任务「并行文件数」降到 2~3。
+
+**加 swap 的分步操作**（任一步报错见下方备注）：
+
+```bash
+fallocate -l 1G /swapfile      # 1. 创建 1G swap 文件（11G 空闲磁盘毫无压力）
+chmod 600 /swapfile            # 2. 权限收紧（必须 600，否则 swapon 拒绝）
+mkswap /swapfile               # 3. 格式化
+swapon /swapfile               # 4. 立即启用（不用重启容器/宿主）
+echo '/swapfile none swap sw 0 0' >> /etc/fstab   # 5. 重启后自动挂载
+free -m && swapon --show       # 6. 验证：Swap: 1023 即成功
+```
+
+- **立即生效**：正在跑的传输马上受保护，容器/宿主都不用重启；
+- `fallocate` 在个别文件系统上报错 → 改用 `dd if=/dev/zero of=/swapfile bs=1M count=1024` 后从第 2 步继续；
+- 可选微调：`sysctl -w vm.swappiness=10`（swap 只兜底，热数据尽量留内存）；
+- 回滚：`swapoff /swapfile && rm /swapfile && sed -i '\#/swapfile#d' /etc/fstab`；
+- 加了 swap 后 `Q2T_MIN_FREE_MEM_MB` 可以清空用自适应地板（缓冲进内存更快）；坚持不加 swap 则**必须**显式设 `Q2T_MIN_FREE_MEM_MB=256`，把匿名内存压到 OOM 线以下（实测背书：匿名内存 324~440 MB 就会被宿主 OOM 杀掉）。
 
 应用启动时检测到「可用内存 < 512 MB 且无 swap」会在日志里输出 WARN 提醒。
 
