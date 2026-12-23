@@ -91,3 +91,13 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 夸克分享接口：`POST /share/sharepage/token` 换 stoken、`GET /share/sharepage/detail` 分页列目录、`POST /share/sharepage/save` 转存并轮询 `/task` 取 `save_as.save_as_top_fids`；目录自动创建用 `POST /file`（逐级），重命名用 `POST /file/rename`；分享接口使用 `drive-pc.quark.cn`。
 - 转存任务（`internal/share`）：按 `share_tasks` 表配置间隔调度（类似同步任务 watch loop），每次递归遍历分享、按扩展名筛选、用 `share_saved(task_id, src_fid)` 去重；根目录只有一个文件夹时自动展开；目标目录按子目录镜像自动创建，保存后按命名规则重命名并记录实际文件名；已有同名目标文件跳过；支持立即检查、停止、重置记录、失败状态记录。
 - 重命名（`internal/rename`）：`Rule.Apply` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；批量服务先递归列目录生成预览与冲突检测，再执行重命名；`{seq}` 在分享任务中从已转存数量继续递增。
+
+
+## 媒体识别、模板社区与追更快照
+
+- `internal/media`：规范化（全角/控制字符）→提取季集/日期/年份/质量/发布组/特别篇标记→标题剥离与目录回退→媒体类型打分（tv/movie/variety/anime）→输出结构化 `Info` 与置信度。
+- `internal/rename`：统一模板解析器支持 `{title}` `{year}` `{season:02}` `{episode:02}` `{episode_end:02}` `{date}` `{media_type:zh}` `{part}` `{quality}` `{release_group}` 等、`{if:变量}...{/if}` 条件块、`{{`/`}}` 转义、`{{var|default}}`?（通过 `:format|fallback` 写法）和旧变量/`$1` 正则捕获兼容。
+- 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
+- 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
+- 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除任务不删除快照。
+- 本地运行：`go run ./cmd/189pic-share`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。

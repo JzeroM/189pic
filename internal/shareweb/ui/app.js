@@ -2,9 +2,11 @@
 (() => {
   'use strict';
   const state = {
-    view: 'shares', shares: [], shareView: localStorage.getItem('q2s-share-view') || 'card',
+    view: 'shares', shares: [], templates: [], snapshots: [], archive: false,
+    shareView: localStorage.getItem('q2s-share-view') || 'card',
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     picker: null, tmdb: null, dir: null, renamePlan: null,
+    snapshot: null, templatePreviewTimer: null, nameSuggested: '',
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -37,6 +39,7 @@
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
     $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
     if (v === 'shares') loadShares();
+    if (v === 'templates') loadTemplates();
     if (v === 'settings') loadSettings();
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
@@ -52,22 +55,46 @@
 
   // ---------- shares ----------
   async function loadShares() {
-    try { state.shares = (await api('/api/shares')) || []; renderShares(); } catch (err) { toast(err.message, true); }
+    try {
+      if (state.archive) {
+        state.snapshots = (await api('/api/snapshots')) || [];
+        renderArchive();
+      } else {
+        state.shares = (await api('/api/shares')) || [];
+        renderShares();
+      }
+    } catch (err) { toast(err.message, true); }
   }
   function setShareView(v) {
     state.shareView = v; localStorage.setItem('q2s-share-view', v);
     $('#shareViewList').className = 'btn small ' + (v === 'list' ? 'primary' : 'ghost');
     $('#shareViewCard').className = 'btn small ' + (v === 'card' ? 'primary' : 'ghost');
-    renderShares();
+    if (state.archive) renderArchive(); else renderShares();
   }
   on('#shareViewList', 'click', () => setShareView('list'));
   on('#shareViewCard', 'click', () => setShareView('card'));
+  on('#shareArchiveBtn', 'click', () => {
+    state.archive = !state.archive;
+    $('#shareArchiveBtn').className = 'btn small ' + (state.archive ? 'primary' : 'ghost');
+    $('#shareArchiveBtn').textContent = state.archive ? '返回追更任务' : '已完成归档';
+    if (state.archive && state.view !== 'shares') switchView('shares');
+    loadShares();
+  });
 
   function posterUrl(p) { return p ? `/api/tmdb/image?size=w342&path=${encodeURIComponent(p)}` : ''; }
+  function posterCard(p, mediaType) {
+    if (p) return `<img class="share-poster" loading="lazy" src="${posterUrl(p)}" alt="封面">`;
+    return `<div class="share-poster">${mediaType === 'movie' ? '🎬' : '📺'}</div>`;
+  }
   function progressHtml(t) {
     const p = t.progress || {};
-    return `<div class="progress-label">${esc(p.label || '—')}</div>
-      <div class="progress thin"><i style="width:${Math.max(0, Math.min(100, p.percent || 0))}%"></i></div>`;
+    if (p.mode === 'files' || !p.total) {
+      return `<div class="progress-label">${esc(p.label || '已转存 0 个文件')}</div>`;
+    }
+    const cls = p.complete ? 'complete' : 'following';
+    const pct = Math.max(0, Math.min(100, p.percent || 0));
+    return `<div class="progress-label ${cls}">${esc(p.label || '')}</div>
+      <div class="progress season ${cls}"><i style="width:${pct}%"></i></div>`;
   }
   function shareActions(t) {
     const runBtn = t.running
@@ -84,7 +111,16 @@
   function selectedSummary(t) {
     const items = t.selectedItems || [];
     if (!items.length) return '<span class="muted small">全部内容</span>';
-    return items.slice(0, 4).map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)}</span>`).join('') + (items.length > 4 ? `<span class="share-chip">+${items.length - 4}</span>` : '');
+    return items.slice(0, 6).map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)}${it.number !== undefined && it.number !== null ? ' → Season ' + it.number : ''}</span>`).join('') + (items.length > 6 ? `<span class="share-chip">+${items.length - 6}</span>` : '');
+  }
+  function tmdbSummary(t) {
+    if (!t.tmdbId) return '未匹配 TMDB';
+    const seasons = t.tmdbSeasons || [];
+    let extra = '';
+    if (t.tmdbMediaType === 'tv' && seasons.length) {
+      extra = ' · ' + seasons.map(s => 'S' + String(s.seasonNumber).padStart(2, '0') + '(' + s.episodeCount + '集)').join('、');
+    }
+    return `${t.tmdbTitle || ''}${t.tmdbYear ? ' (' + t.tmdbYear + ')' : ''} · ${t.tmdbMediaType === 'tv' ? '剧集' : '电影'}${extra}`;
   }
   function renderShares() {
     const box = $('#sharesList');
@@ -94,10 +130,10 @@
       box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>目标目录</th><th>已选内容</th><th>追更进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
         <tr>
           <td>${t.tmdbPosterPath ? `<img src="${posterUrl(t.tmdbPosterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : (t.tmdbMediaType === 'movie' ? '🎬' : '📺')}</td>
-          <td><b>${esc(t.name)}</b><br><span class="muted small">${t.tmdbId ? esc(t.tmdbTitle || '') + ' · ' + esc(t.tmdbMediaType) + (t.tmdbYear ? ' · ' + t.tmdbYear : '') : '未匹配 TMDB'}</span><br><span class="muted small">${esc(t.shareUrl)}</span></td>
+          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small hide-sm">${esc(t.shareUrl)}</span></td>
           <td>${esc(t.savePath)}</td>
           <td>${selectedSummary(t)}</td>
-          <td style="min-width:150px">${progressHtml(t)}</td>
+          <td style="min-width:140px">${progressHtml(t)}</td>
           <td>${badge(t.running ? 'running' : (t.lastStatus || ''))}<br><span class="muted small">${esc(t.lastMessage || '尚未检查')}</span></td>
           <td><div class="row">${shareActions(t)}</div></td>
         </tr>`).join('')}</tbody></table></div>`;
@@ -105,20 +141,55 @@
     }
     box.innerHTML = `<div class="share-grid">${state.shares.map(t => `
       <div class="card share-card">
-        ${t.tmdbPosterPath ? `<img class="share-poster" loading="lazy" src="${posterUrl(t.tmdbPosterPath)}" alt="封面">` : `<div class="share-poster">${t.tmdbMediaType === 'movie' ? '🎬' : '📺'}</div>`}
+        ${posterCard(t.tmdbPosterPath, t.tmdbMediaType)}
         <div class="share-card-body">
           <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.lastStatus || ''))}</div>
-          <div class="muted small">${t.tmdbId ? `${esc(t.tmdbTitle || '')}${t.tmdbYear ? ' (' + t.tmdbYear + ')' : ''} · ${t.tmdbMediaType === 'tv' ? '剧集 S' + String(t.tmdbSeason || 1).padStart(2, '0') : '电影'}` : '未匹配 TMDB'}</div>
+          <div class="muted small">${esc(tmdbSummary(t))}</div>
           ${progressHtml(t)}
-          <div class="muted small">📁 ${esc(t.savePath)}<br>🎞 ${esc(t.extensions)} · ⏱ 每 ${t.intervalMinutes} 分钟<br>📦 已转存 ${t.savedCount || 0} 个${t.enabled ? ' · 自动追更' : ' · 手动'}</div>
+          <div class="muted small">📁 ${esc(t.savePath)}<br>🎞 ${esc(t.extensions)} · ⏱ 每 ${t.intervalMinutes} 分钟<br>📦 已转存 ${t.savedCount || 0} 个${t.enabled ? ' · 自动追更' : ' · 手动'}${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}</div>
           <div class="share-chips">${selectedSummary(t)}</div>
           <div class="muted small">${t.lastCheckAt ? '上次：' + fmtTime(t.lastCheckAt) + ' · ' + esc(t.lastMessage || '') : '尚未检查'}</div>
         </div>
         <div class="share-card-actions">${shareActions(t)}</div>
       </div>`).join('')}</div>`;
   }
+  function renderArchive() {
+    const box = $('#sharesList');
+    if (!box) return;
+    if (!state.snapshots.length) { box.innerHTML = '<div class="card empty-state">暂无已完成追更快照。追更自动完成或手动标记完成后会在此归档，删除源文件后仍可复盘。</div>'; return; }
+    if (state.shareView === 'list') {
+      box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务</th><th>完成时间</th><th>完成方式</th><th>追更进度</th><th>文件数</th><th>清理状态</th><th>操作</th></tr></thead><tbody>${state.snapshots.map(s => {
+        const d = s.data || {}; const tm = d.tmdb || {}; const p = d.progress || {};
+        return `<tr>
+          <td>${tm.posterPath ? `<img src="${posterUrl(tm.posterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : '📺'}</td>
+          <td><b>${esc(s.taskName)}</b><br><span class="muted small">${esc(tm.title || '')}</span></td>
+          <td>${fmtTime(s.completedAt)}</td>
+          <td>${s.completionType === 'manual' ? '手动标记' : '自动完成'}</td>
+          <td>${esc(p.label || '')}</td>
+          <td>${(d.files || []).length}</td>
+          <td>${esc(d.cleanupStatus || '')}</td>
+          <td><button class="btn small ghost" data-snapshot-open="${s.id}">查看 / 导出</button></td>
+        </tr>`; }).join('')}</tbody></table></div>`;
+      return;
+    }
+    box.innerHTML = `<div class="share-grid">${state.snapshots.map(s => {
+      const d = s.data || {}; const tm = d.tmdb || {}; const p = d.progress || {};
+      const cls = p.complete ? 'complete' : '';
+      return `<div class="card share-card" data-snapshot-open="${s.id}" style="cursor:pointer">
+        ${posterCard(tm.posterPath, tm.mediaType)}
+        <div class="share-card-body">
+          <div class="job-title">${esc(s.taskName)} <span class="badge complete">已完成归档</span></div>
+          <div class="muted small">${esc(tm.title || '')}${tm.year ? ' (' + tm.year + ')' : ''} · ${s.completionType === 'manual' ? '手动完成' : '自动完成'}</div>
+          <div class="progress-label ${cls}">${esc(p.label || '')}</div>
+          ${p.total ? `<div class="progress season complete"><i style="width:100%"></i></div>` : ''}
+          <div class="muted small">完成时间：${fmtTime(s.completedAt)}<br>已转存 ${(d.files || []).length} 个文件 · 清理状态：${esc(d.cleanupStatus || '—')}</div>
+        </div>
+      </div>`; }).join('')}</div>`;
+  }
   on('#addShareBtn', 'click', () => openShareModal(null));
   on('#sharesList', 'click', async e => {
+    const snapEl = e.target.closest('[data-snapshot-open]');
+    if (snapEl) { openSnapshot(Number(snapEl.dataset.snapshotOpen)); return; }
     const btn = e.target.closest('[data-share-action]'); if (!btn) return;
     const id = Number(btn.dataset.id); const t = state.shares.find(x => x.id === id);
     try {
@@ -128,14 +199,14 @@
       else if (act === 'stop') { await api(`/api/shares/${id}/stop`, { method: 'POST' }); toast('已发送停止信号'); loadShares(); }
       else if (act === 'complete' || act === 'reopen') {
         const res = await api(`/api/shares/${id}/complete`, { method: 'POST', body: { complete: act === 'complete' } });
-        toast(res.warning || (act === 'complete' ? '已标记追更完成' : '已重新打开追更'));
+        toast(res.warning || (act === 'complete' ? '已标记追更完成并归档快照' : '已重新打开追更'));
         loadShares();
       } else if (act === 'reset') {
-        if (!confirm('清空该任务的已转存记录？下次检查会重新扫描已选内容。')) return;
+        if (!confirm('清空该任务的已转存记录？下次检查会重新扫描已选内容（归档快照仍会保留）。')) return;
         const res = await api(`/api/shares/${id}/reset`, { method: 'POST' }); toast(`已清空 ${res.cleared || 0} 条记录`); loadShares();
       } else if (act === 'delete') {
-        if (!confirm(`确定删除分享任务「${t ? t.name : id}」？`)) return;
-        await api(`/api/shares/${id}`, { method: 'DELETE' }); toast('已删除'); loadShares();
+        if (!confirm(`确定删除分享任务「${t ? t.name : id}」？已完成追更的历史快照会保留在归档中。`)) return;
+        await api(`/api/shares/${id}`, { method: 'DELETE' }); toast('已删除（归档快照保留）'); loadShares();
       }
     } catch (err) { toast(err.message, true); }
   });
@@ -151,15 +222,19 @@
   }
   function isChecked(it) { return state.picker.selected.has(selKey(it)) || isAncestorSel(it); }
   function initPicker(url, passcode, selected) {
-    state.picker = { url: url || '', passcode: passcode || '', root: [], children: {}, expanded: {}, loading: {}, selected: new Map() };
-    (selected || []).forEach(it => state.picker.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir }));
+    state.picker = { url: url || '', passcode: passcode || '', root: [], children: {}, expanded: {}, selected: new Map() };
+    (selected || []).forEach(it => state.picker.selected.set(selKey(it), {
+      fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir,
+      number: (it.number === undefined || it.number === null) ? null : Number(it.number),
+    }));
   }
   function renderPickSummary() {
     const p = state.picker; if (!p) return;
     const items = Array.from(p.selected.values());
-    $('#sharePickSummary').innerHTML = items.length
-      ? items.map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)} <a href="#" data-unselect="${esc(selKey(it))}" style="text-decoration:none">×</a></span>`).join('')
-      : '<span class="muted small">未选择（旧任务/留空按全部内容转存；建议勾选）</span>';
+    $('#sharePickSummary').innerHTML = (items.length
+      ? items.map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)}${it.isDir && it.number !== null ? ' → Season ' + it.number : ''} <a href="#" data-unselect="${esc(selKey(it))}" style="text-decoration:none">×</a></span>`).join('')
+      : '<span class="muted small">未选择（旧任务/留空按全部内容转存；建议勾选）</span>')
+      + '<span class="muted small"> 编号目录将全局唯一并统一平铺到保存目录同一层 Season N；嵌套编号按最近编号归属。</span>';
   }
   async function loadPickerRoot() {
     const p = state.picker; if (!p) return;
@@ -168,7 +243,14 @@
       const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode } });
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
       p.children = {}; p.expanded = {};
-      renderTree(); renderPickSummary();
+      renderTree();
+      // Auto-suggest task name from resource title prefix.
+      if (p.root.length && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
+        try {
+          const r = await api('/api/media/recognize', { method: 'POST', body: { name: p.root[0].name, relPath: '/' + p.root[0].name, rootName: '', taskName: '' } });
+          if (r && r.title) { state.nameSuggested = r.title; $('#shareName').value = r.title; }
+        } catch (_) {}
+      }
     } catch (err) { $('#shareTree').innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
   }
   function treeRows(items, depth) {
@@ -178,19 +260,24 @@
       const checked = isChecked(it);
       const covered = isAncestorSel(it);
       const exp = p.expanded[it.fid];
+      const selectedDirect = p.selected.has(key);
+      const selItem = p.selected.get(key);
       const kids = it.isDir && exp ? (p.children[it.fid] ? treeRows(p.children[it.fid], depth + 1) : `<div class="share-tree-row" style="padding-left:${(depth + 2) * 16}px"><span class="muted small">加载中…</span></div>`) : '';
+      const numInput = it.isDir && selectedDirect ? `<input type="number" min="0" step="1" class="tree-num" data-tree-num="${esc(key)}" value="${selItem && selItem.number !== null && selItem.number !== undefined ? selItem.number : ''}" placeholder="编号" title="编号 N → 保存目录/Season N">` : '';
       return `<div class="share-tree-row" style="padding-left:${depth * 16}px">
         <input type="checkbox" data-tree-check="${esc(key)}" ${checked ? 'checked' : ''} ${covered ? 'disabled' : ''}>
         ${it.isDir ? `<button type="button" class="icon-btn" style="padding:0 4px" data-tree-expand="${esc(it.fid)}">${exp ? '▾' : '▸'}</button>` : '<span class="spacer"></span>'}
         <span>${it.isDir ? '📁' : '🎬'}</span>
         <span class="tname" title="${esc(it.path)}">${esc(it.name)}</span>
+        ${numInput}
         ${!it.isDir ? `<span class="tsize">${fmtBytes(it.size)}</span>` : ''}
       </div>${kids}`;
     }).join('');
   }
   function renderTree() {
     const p = state.picker; if (!p) return;
-    $('#shareTree').innerHTML = p.root.length ? treeRows(p.root, 0) : '<span class="muted small">分享内没有内容</span>';
+    const head = '<div class="share-tree-head"><span style="width:20px"></span><span class="th-name">目录 / 文件名</span><span>大小 / 编号</span></div>';
+    $('#shareTree').innerHTML = head + (p.root.length ? treeRows(p.root, 0) : '<span class="muted small">分享内没有内容</span>');
     renderPickSummary();
   }
   function findItemByKey(key) {
@@ -209,7 +296,8 @@
         renderTree();
         try {
           const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid } });
-          const parent = (() => { const st = [...p.root]; for (const items of Object.values(p.children)) st.push(...items); return st.find(x => x.fid === fid); })();
+          const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
+          const parent = all.find(x => x.fid === fid);
           const base = parent ? parent.path : '';
           p.children[fid] = (entries || []).map(x => ({ fid: x.fid, name: x.name, isDir: x.isDir, size: x.size, path: base + '/' + x.name }));
         } catch (err) { toast(err.message, true); delete p.expanded[fid]; }
@@ -221,7 +309,7 @@
       const key = cb.dataset.treeCheck; const it = findItemByKey(key); if (!it) return;
       const p = state.picker;
       if (cb.checked) {
-        p.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir });
+        p.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined });
         if (it.isDir) {
           for (const [k, x] of Array.from(p.selected.entries())) {
             if (x.path !== it.path && x.path.startsWith(it.path + '/')) p.selected.delete(k);
@@ -238,6 +326,18 @@
       renderTree();
     }
   });
+  on('#shareTree', 'input', e => {
+    const inp = e.target.closest('[data-tree-num]'); if (!inp || !state.picker) return;
+    const key = inp.dataset.treeNum; const item = state.picker.selected.get(key); if (!item) return;
+    const v = inp.value.trim();
+    if (v === '') item.number = null;
+    else {
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) { toast('编号必须是非负整数', true); inp.value = ''; item.number = null; }
+      else item.number = n;
+    }
+    renderPickSummary();
+  });
   on('#sharePickSummary', 'click', e => {
     const a = e.target.closest('[data-unselect]'); if (!a || !state.picker) return;
     e.preventDefault(); state.picker.selected.delete(a.dataset.unselect); renderTree();
@@ -245,14 +345,12 @@
   on('#loadShareBtn', 'click', () => {
     const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
     if (!url) { toast('请填写分享链接', true); return; }
-    if (state.picker && (state.picker.url !== url || state.picker.passcode !== pass)) {
-      state.picker.selected.clear();
-    }
+    if (state.picker && (state.picker.url !== url || state.picker.passcode !== pass)) state.picker.selected.clear();
     if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass) initPicker(url, pass, []);
     loadPickerRoot();
   });
 
-  // ---------- directory picker (select/create/rename) ----------
+  // ---------- directory picker ----------
   function dirPath() { return '/' + state.dir.stack.map(x => x.name).join('/'); }
   async function openDirPicker(fieldId) {
     state.dir = { stack: [], fieldId };
@@ -288,7 +386,7 @@
     if (!state.dir || !state.dir.fieldId) return;
     const el = $('#' + state.dir.fieldId); if (!el) return;
     const v = el.value.trim();
-    if (!v) { if (state.dir.fieldId !== 'shareSavePath') el.value = newPath; return; }
+    if (!v) { if (state.dir.fieldId === 'shareSavePath') el.value = newPath; return; }
     if (v === oldPrefix || v.startsWith(oldPrefix + '/')) el.value = newPath + v.slice(oldPrefix.length);
   }
   on('#dirCrumb', 'click', e => { const b = e.target.closest('[data-crumb]'); if (!b) return; const i = Number(b.dataset.crumb); state.dir.stack = i < 0 ? [] : state.dir.stack.slice(0, i + 1); loadDirCurrent(); });
@@ -338,64 +436,256 @@
     const b = e.target.closest('[data-dirpick]'); if (b) openDirPicker(b.dataset.dirpick);
   });
 
+  // ---------- template tags ----------
+  const COMMON_TAGS = [
+    { label: '标题', token: '{title}', tip: '识别出的标准化标题' },
+    { label: '季数', token: '{season:02}', tip: '季号，点击可切换补零格式' },
+    { label: '集数', token: '{episode:02}', tip: '集数，点击可切换补零格式' },
+    { label: '年份', token: '{year}', tip: '识别出的年份' },
+    { label: '扩展名', token: '{ext}', tip: '原扩展名（不含点）；不写也会自动补' },
+    { label: '日期', token: '{date}', tip: '日期 YYYY-MM-DD' },
+    { label: '类型', token: '{media_type:zh}', tip: '剧集/电影/综艺/动漫' },
+    { label: '任务名', token: '{task}', tip: '任务名称（默认资源标题）' },
+  ];
+  const EXTRA_TAGS = [
+    { label: '季数(原值)', token: '{season}' }, { label: '季数 2位', token: '{season:02}' }, { label: '季数 3位', token: '{season:03}' },
+    { label: '集数(原值)', token: '{episode}' }, { label: '集数 2位', token: '{episode:02}' }, { label: '集数 3位', token: '{episode:03}' },
+    { label: '结束集', token: '{episode_end:02}' }, { label: '日期紧凑', token: '{date:yyyyMMdd}' },
+    { label: '类型英文', token: '{media_type}' }, { label: '原名', token: '{original_title}' }, { label: 'Part', token: '{part:02}' },
+    { label: '画质', token: '{quality}' }, { label: '发布组', token: '{release_group}' },
+    { label: '原文件名', token: '{name}' }, { label: '原完整名', token: '{orig}' }, { label: '序号', token: '{seq:02}' },
+  ];
+  function tagButtonsHTML(list) {
+    return list.map(t => `<button type="button" class="tag-btn" data-tag-insert="${esc(t.token)}" title="${esc(t.tip || '')}">${esc(t.label)} <small>${esc(t.token)}</small></button>`).join('');
+  }
+  function initTagPanels() {
+    $('#commonTags').innerHTML = tagButtonsHTML(COMMON_TAGS);
+    $('#extraTags').innerHTML = tagButtonsHTML(EXTRA_TAGS) + `<button type="button" class="tag-btn" data-tag-insert="{if:year}" title="条件块开始">条件开始 {if:year}</button><button type="button" class="tag-btn" data-tag-insert="{/if}" title="条件块结束">条件结束 {/if}</button>` + `<button type="button" class="tag-btn" data-tag-insert="$1" title="正则捕获组（填写匹配正则后可用）">捕获 $1</button>`;
+    if ($('#shareTempTags')) $('#shareTempTags').innerHTML = tagButtonsHTML(COMMON_TAGS.slice(0, 8));
+  }
+  function insertAtCursor(el, text) {
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    el.value = el.value.slice(0, start) + text + el.value.slice(end);
+    const pos = start + text.length;
+    el.focus();
+    try { el.setSelectionRange(pos, pos); } catch (_) {}
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-tag-insert]'); if (!btn) return;
+    e.preventDefault();
+    const targetId = btn.closest('#shareModal') ? '#shareRenameTemplate' : '#templateBody';
+    insertAtCursor($(targetId), btn.dataset.tagInsert);
+  });
+  // Season/episode main buttons cycle common padding formats on repeat clicks.
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('#commonTags [data-tag-insert]'); if (!btn) return;
+    const tok = btn.dataset.tagInsert;
+    if (tok === '{season:02}' || tok === '{episode:02}') {
+      let cycle = (btn.dataset.cycle ? Number(btn.dataset.cycle) : 0) + 1;
+      btn.dataset.cycle = String(cycle);
+      const name = tok.slice(1, tok.indexOf(':'));
+      btn.dataset.tagInsert = cycle % 3 === 0 ? `{${name}}` : (cycle % 3 === 2 ? `{${name}:03}` : `{${name}:02}`);
+    }
+  }, true);
+
+  // ---------- template community ----------
+  async function loadTemplates() {
+    try {
+      state.templates = (await api('/api/templates')) || [];
+      renderTemplates();
+      fillTemplateSelect();
+    } catch (err) { toast(err.message, true); }
+  }
+  function mediaTypeZH(t) { return ({ general: '通用', tv: '电视剧', movie: '电影', variety: '综艺', anime: '动漫' }[t] || t || '通用'); }
+  function renderTemplates() {
+    const box = $('#templatesList');
+    if (!box) return;
+    box.innerHTML = state.templates.map(t => `<div class="card share-card" style="padding:14px">
+      <div class="job-title">${esc(t.name)} ${t.builtin ? '<span class="badge">内置</span>' : '<span class="badge success">自定义</span>'} <span class="badge">${esc(mediaTypeZH(t.mediaType))}</span></div>
+      <div class="muted small">${esc(t.description || '')}</div>
+      <code style="word-break:break-all;background:rgba(127,127,127,.08);padding:6px;border-radius:6px;font-size:12px">${esc(t.template)}</code>
+      ${t.pattern ? `<div class="muted small">正则：<code>${esc(t.pattern)}</code></div>` : ''}
+      <div class="share-card-actions" style="padding:0">
+        <button class="btn small ghost" data-template-copy="${t.id}">复制为自定义</button>
+        ${t.builtin ? '' : `<button class="btn small ghost" data-template-edit="${t.id}">编辑</button><button class="btn small danger" data-template-delete="${t.id}">删除</button>`}
+      </div>
+    </div>`).join('');
+  }
+  on('#templatesList', 'click', async e => {
+    const b = e.target.closest('[data-template-copy],[data-template-edit],[data-template-delete]'); if (!b) return;
+    try {
+      if (b.dataset.templateCopy) {
+        const res = await api(`/api/templates/${b.dataset.templateCopy}/copy`, { method: 'POST' });
+        toast('已复制为自定义模板'); await loadTemplates();
+        const tp = state.templates.find(x => x.id === res.id); if (tp) openTemplateModal(tp);
+      } else if (b.dataset.templateEdit) {
+        const tp = state.templates.find(x => x.id === Number(b.dataset.templateEdit)); if (tp) openTemplateModal(tp);
+      } else if (b.dataset.templateDelete) {
+        const tp = state.templates.find(x => x.id === Number(b.dataset.templateDelete));
+        if (!confirm(`确定删除模板「${tp ? tp.name : ''}」？引用它的任务将回退到临时模板/不重命名。`)) return;
+        await api(`/api/templates/${b.dataset.templateDelete}`, { method: 'DELETE' });
+        toast('模板已删除'); loadTemplates();
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#addTemplateBtn', 'click', () => openTemplateModal(null));
+  function openTemplateModal(tp) {
+    $('#templateModalTitle').textContent = tp ? '编辑模板' : '新建模板';
+    $('#templateId').value = tp ? tp.id : '';
+    $('#templateName').value = tp ? tp.name : '';
+    $('#templateDesc').value = tp ? (tp.description || '') : '';
+    $('#templateMediaType').value = tp ? (tp.mediaType || 'general') : 'general';
+    $('#templatePattern').value = tp ? (tp.pattern || '') : '';
+    $('#templateBody').value = tp ? (tp.template || '') : '';
+    $('#templateSampleName').value = '怪奇物语.S01E08.1080p.mkv';
+    $('#templateSamplePath').value = '怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv';
+    $('#templateFormError').textContent = '';
+    initTagPanels();
+    showModal('templateModal');
+    updateTemplatePreview();
+  }
+  function scheduleTemplatePreview() {
+    clearTimeout(state.templatePreviewTimer);
+    state.templatePreviewTimer = setTimeout(updateTemplatePreview, 250);
+  }
+  async function updateTemplatePreview() {
+    const box = $('#templatePreviewBox'); if (!box) return;
+    const body = $('#templateBody').value;
+    if (!body.trim()) { box.textContent = '输入模板后自动预览'; return; }
+    try {
+      const res = await api('/api/rename/template/preview', { method: 'POST', body: {
+        pattern: $('#templatePattern').value, template: body,
+        sampleName: $('#templateSampleName').value, samplePath: $('#templateSamplePath').value,
+        taskName: $('#templateName').value || '任务名',
+      } });
+      const m = res.media || {};
+      box.innerHTML = `<div>原文件：${esc(res.original)}</div>
+        <div>识别：${esc(m.mediaType || 'unknown')} · 标题「${esc(m.title || '')}」 · 年份 ${m.year || '—'} · S${String(m.season || 0).padStart(2, '0')}E${String(m.episode || 0).padStart(2, '0')}${m.episodeEnd ? '-' + m.episodeEnd : ''}${m.date ? ' · ' + esc(m.date) : ''} · 置信度 ${(m.confidence || 0).toFixed(2)}</div>
+        <div><b>输出：${esc(res.output)}</b></div>`;
+    } catch (err) { box.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
+  }
+  ['#templateBody', '#templatePattern', '#templateSampleName', '#templateSamplePath'].forEach(sel => on(sel, 'input', scheduleTemplatePreview));
+  on('#templateForm', 'submit', async e => {
+    e.preventDefault();
+    const id = $('#templateId').value;
+    const payload = {
+      name: $('#templateName').value, description: $('#templateDesc').value,
+      mediaType: $('#templateMediaType').value, pattern: $('#templatePattern').value, template: $('#templateBody').value,
+    };
+    try {
+      if (id) await api(`/api/templates/${id}`, { method: 'PUT', body: payload });
+      else await api('/api/templates', { method: 'POST', body: payload });
+      hideModal('templateModal'); toast('模板已保存'); loadTemplates();
+    } catch (err) { $('#templateFormError').textContent = err.message; }
+  });
+  on('#templateExportBtn', 'click', async () => {
+    try {
+      const data = await api('/api/templates/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '189pic-share-templates.json'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('模板已导出');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#templateImportBtn', 'click', () => $('#templateImportFile').click());
+  on('#templateImportFile', 'change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const text = await f.text();
+      const data = JSON.parse(text);
+      const res = await api('/api/templates/import', { method: 'POST', body: data });
+      toast(`已导入 ${res.imported || 0} 个模板，跳过 ${res.skipped || 0} 个`);
+      loadTemplates();
+    } catch (err) { toast('导入失败：' + (err.message || err), true); }
+    e.target.value = '';
+  });
+
   // ---------- share modal + TMDB ----------
+  async function fillTemplateSelect(selectedId) {
+    const sel = $('#shareTemplateId'); if (!sel) return;
+    let list = state.templates;
+    if (!list.length) { try { list = (await api('/api/templates')) || []; state.templates = list; } catch (_) {} }
+    sel.innerHTML = '<option value="0">不使用模板</option>' + list.map(t => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '（内置）' : ''} · ${esc(mediaTypeZH(t.mediaType))}</option>`).join('');
+    sel.value = String(selectedId || 0);
+    if (sel.value !== String(selectedId || 0)) sel.value = '0';
+    updateTempHint();
+  }
+  function updateTempHint() {
+    const hint = $('#shareTempHint'); if (!hint) return;
+    const hasTemp = $('#shareRenameTemplate').value.trim() || $('#shareRenamePattern').value.trim();
+    if (hasTemp) hint.textContent = '临时模板生效，已覆盖所选模板（优先级最高）。';
+    else hint.textContent = '点击下方标签可快速插入；临时模板优先级最高，留空则使用所选模板。';
+  }
+  ['#shareRenamePattern', '#shareRenameTemplate'].forEach(sel => on(sel, 'input', updateTempHint));
+  on('#shareTemplateId', 'change', updateTempHint);
+
   async function loadTransferJobs(selectedId) {
     const sel = $('#shareTransferJob');
     sel.innerHTML = '<option value="0">不关联</option>';
     try {
       const jobs = await api('/api/transfer/jobs');
       (jobs || []).forEach(j => { sel.innerHTML += `<option value="${j.id}">${esc(j.name)}（${esc(j.sourcePath)}）${j.externalGate ? ' 🔒' : ''}</option>`; });
-    } catch (_) { /* not configured */ }
+    } catch (_) {}
     sel.value = String(selectedId || 0);
     if (sel.value !== String(selectedId || 0)) sel.value = '0';
   }
+  function renderTmdbSelected() {
+    const box = $('#tmdbSelected'); const s = state.tmdb && state.tmdb.selected;
+    const searchArea = $('#tmdbSearchArea');
+    if (!s) {
+      box.classList.add('hidden'); box.innerHTML = '';
+      if (searchArea) searchArea.classList.remove('hidden');
+      return;
+    }
+    if (searchArea && !(state.tmdb && state.tmdb.showSearch)) searchArea.classList.add('hidden');
+    else if (searchArea) searchArea.classList.remove('hidden');
+    box.classList.remove('hidden');
+    const seasons = s.seasons || [];
+    const seasonText = s.mediaType === 'tv' && seasons.length
+      ? '共 ' + seasons.length + ' 季：' + seasons.map(x => 'S' + String(x.seasonNumber).padStart(2, '0') + '(' + x.episodeCount + '集)').join('、')
+      : (s.mediaType === 'tv' ? '未获取到季信息' : '');
+    box.innerHTML = `${s.posterPath ? `<img src="${posterUrl(s.posterPath)}">` : '<div style="width:74px;height:111px;background:#e8eef5;border-radius:6px;display:flex;align-items:center;justify-content:center">' + (s.mediaType === 'movie' ? '🎬' : '📺') + '</div>'}
+      <div style="flex:1;min-width:0">
+        <div><b>${esc(s.title)}</b> ${s.year ? '(' + s.year + ')' : ''} <span class="badge">${s.mediaType === 'tv' ? '剧集' : '电影'}</span></div>
+        <div class="muted small">${esc(s.originalTitle || '')}</div>
+        <div class="muted small">TMDB ID: ${s.id}${s.mediaType === 'tv' ? ' · ' + esc(seasonText) : ''}</div>
+        <div class="muted small">目录编号 N 会匹配 TMDB 第 N 季集数</div>
+        <div class="row" style="margin-top:6px"><button type="button" class="btn small ghost" id="tmdbChangeBtn">更换 / 重新搜索</button><button type="button" class="btn small ghost" id="tmdbClearSelectedBtn">清除选择</button></div>
+      </div>`;
+  }
+  on('#tmdbSelected', 'click', e => {
+    if (e.target.closest('#tmdbChangeBtn')) { state.tmdb.showSearch = true; $('#tmdbSearchArea').classList.remove('hidden'); }
+    if (e.target.closest('#tmdbClearSelectedBtn')) resetTmdb();
+  });
   function resetTmdb() {
-    state.tmdb = { selected: null, seasons: [], results: [] };
+    state.tmdb = { selected: null, seasons: [], results: [], showSearch: true };
     $('#tmdbResults').innerHTML = '';
     const box = $('#tmdbSelected'); box.classList.add('hidden'); box.innerHTML = '';
+    $('#tmdbSearchArea').classList.remove('hidden');
   }
   function initTmdbFromTask(t) {
-    state.tmdb = { selected: null, seasons: [], results: [] };
+    state.tmdb = { selected: null, seasons: [], results: [], showSearch: false };
     if (t && t.tmdbId) {
       state.tmdb.selected = {
         id: t.tmdbId, mediaType: t.tmdbMediaType, title: t.tmdbTitle || '', originalTitle: t.tmdbOriginalTitle || '',
-        year: t.tmdbYear || 0, posterPath: t.tmdbPosterPath || '', season: t.tmdbSeason || 1, totalEpisodes: t.tmdbTotalEpisodes || 0,
+        year: t.tmdbYear || 0, posterPath: t.tmdbPosterPath || '', seasons: t.tmdbSeasons || [],
       };
     }
     renderTmdbSelected();
   }
-  function renderTmdbSelected() {
-    const box = $('#tmdbSelected'); const s = state.tmdb && state.tmdb.selected;
-    if (!s) { box.classList.add('hidden'); box.innerHTML = ''; return; }
-    box.classList.remove('hidden');
-    const seasons = state.tmdb.seasons || [];
-    const seasonSelect = s.mediaType === 'tv' && seasons.length
-      ? `<label class="field" style="max-width:180px"><span>季</span><select id="tmdbSeasonSelect">${seasons.map(x => `<option value="${x.seasonNumber}" ${x.seasonNumber === s.season ? 'selected' : ''}>第 ${x.seasonNumber} 季（${x.episodeCount} 集）</option>`).join('')}</select></label>`
-      : '';
-    box.innerHTML = `${s.posterPath ? `<img src="${posterUrl(s.posterPath)}">` : '<div style="width:74px;height:111px;background:#e8eef5;border-radius:6px;display:flex;align-items:center;justify-content:center">' + (s.mediaType === 'movie' ? '🎬' : '📺') + '</div>'}
-      <div style="flex:1">
-        <div><b>${esc(s.title)}</b> ${s.year ? '(' + s.year + ')' : ''} <span class="badge">${s.mediaType === 'tv' ? '剧集' : '电影'}</span></div>
-        <div class="muted small">${esc(s.originalTitle || '')}</div>
-        <div class="muted small">TMDB ID: ${s.id}${s.mediaType === 'tv' && s.totalEpisodes ? ' · 已选 ' + s.season + ' 季 · 共 ' + s.totalEpisodes + ' 集' : ''}</div>
-        <div style="margin-top:6px">${seasonSelect}</div>
-      </div>`;
-    const ss = $('#tmdbSeasonSelect');
-    if (ss) ss.addEventListener('change', () => {
-      const sn = Number(ss.value); const found = (state.tmdb.seasons || []).find(x => x.seasonNumber === sn);
-      s.season = sn; s.totalEpisodes = found ? found.episodeCount : 0; renderTmdbSelected();
-    });
-  }
   async function selectTmdb(r) {
-    state.tmdb.selected = { id: r.id, mediaType: r.mediaType, title: r.title, originalTitle: r.originalTitle || '', year: r.year || 0, posterPath: r.posterPath || '', season: 1, totalEpisodes: 0 };
+    state.tmdb.selected = { id: r.id, mediaType: r.mediaType, title: r.title, originalTitle: r.originalTitle || '', year: r.year || 0, posterPath: r.posterPath || '', seasons: [] };
     state.tmdb.seasons = [];
+    state.tmdb.showSearch = false;
     renderTmdbSelected();
     if (r.mediaType === 'tv') {
       try {
         const seasons = await api(`/api/tmdb/tv/${r.id}/seasons`);
-        const regular = (seasons || []).filter(x => x.seasonNumber > 0);
-        state.tmdb.seasons = regular.length ? regular : (seasons || []);
-        const pick = state.tmdb.seasons.find(x => x.seasonNumber === 1) || state.tmdb.seasons[0];
-        if (pick) { state.tmdb.selected.season = pick.seasonNumber; state.tmdb.selected.totalEpisodes = pick.episodeCount || 0; }
+        state.tmdb.selected.seasons = seasons || [];
+        state.tmdb.seasons = seasons || [];
         renderTmdbSelected();
       } catch (err) { toast('读取季列表失败：' + err.message, true); }
     }
@@ -418,7 +708,6 @@
     const el = e.target.closest('[data-tmdb-id]'); if (!el) return;
     const id = Number(el.dataset.tmdbId), type = el.dataset.tmdbType;
     const r = (state.tmdb.results || []).find(x => x.id === id && x.mediaType === type); if (!r) return;
-    $$('.tmdb-item').forEach(x => x.classList.remove('selected')); el.classList.add('selected');
     selectTmdb(r);
   });
   on('#tmdbClearBtn', 'click', resetTmdb);
@@ -426,6 +715,7 @@
   async function openShareModal(t) {
     $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
     $('#shareId').value = t ? t.id : '';
+    state.nameSuggested = '';
     $('#shareName').value = t ? t.name : '';
     $('#shareUrl').value = t ? t.shareUrl : '';
     $('#sharePasscode').value = t ? (t.passcode || '') : '';
@@ -438,6 +728,9 @@
     $('#shareFormError').textContent = '';
     $('#tmdbQuery').value = t ? (t.tmdbTitle || t.name || '') : '';
     $('#tmdbYear').value = '';
+    initTagPanels();
+    fillTemplateSelect(t ? t.templateId : 0);
+    updateTempHint();
     initTmdbFromTask(t);
     initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : []);
     $('#shareTree').innerHTML = '<span class="muted small">点击「读取分享」加载内容</span>';
@@ -451,18 +744,28 @@
     const id = $('#shareId').value;
     const p = state.picker || { selected: new Map() };
     const s = state.tmdb && state.tmdb.selected;
+    const selectedItems = Array.from(p.selected.values()).map(it => {
+      const o = { fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir };
+      if (it.isDir && it.number !== null && it.number !== undefined) o.number = Number(it.number);
+      return o;
+    });
+    if (selectedItems.length && state.picker && state.picker.root.length) {
+      const nums = selectedItems.filter(x => x.isDir && x.number !== undefined).map(x => x.number);
+      const dup = nums.find((n, i) => nums.indexOf(n) !== i);
+      if (dup !== undefined) { $('#shareFormError').textContent = `目录编号 ${dup} 重复（编号目录会平铺到同一层，必须全局唯一）`; return; }
+    }
     const payload = {
       name: $('#shareName').value, shareUrl: $('#shareUrl').value, passcode: $('#sharePasscode').value,
       savePath: $('#shareSavePath').value, extensions: $('#shareExtensions').value,
       intervalMinutes: Math.max(1, Math.floor(Number($('#shareInterval').value)) || 30),
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
-      selectedItems: Array.from(p.selected.values()),
+      selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
       transferJobId: Number($('#shareTransferJob').value) || 0,
     };
     if (s) {
       Object.assign(payload, {
         tmdbId: s.id, tmdbMediaType: s.mediaType, tmdbTitle: s.title, tmdbOriginalTitle: s.originalTitle,
-        tmdbYear: s.year, tmdbPosterPath: s.posterPath, tmdbSeason: s.season, tmdbTotalEpisodes: s.totalEpisodes,
+        tmdbYear: s.year, tmdbPosterPath: s.posterPath, tmdbSeasons: s.seasons || [],
       });
     }
     try {
@@ -470,6 +773,36 @@
       else await api('/api/shares', { method: 'POST', body: payload });
       hideModal('shareModal'); toast('分享任务已保存'); loadShares();
     } catch (err) { $('#shareFormError').textContent = err.message; }
+  });
+
+  // ---------- snapshots ----------
+  async function openSnapshot(id) {
+    try {
+      const snap = await api(`/api/snapshots/${id}`);
+      state.snapshot = snap;
+      const d = snap.data || {}; const tm = d.tmdb || {}; const p = d.progress || {};
+      $('#snapshotTitle').textContent = `追更完成快照 · ${snap.taskName}`;
+      const items = (d.selectedItems || []).map(it => `<span class="share-chip">${it.isDir ? '📁 ' : '🎬 '}${esc(it.path)}${it.number !== undefined && it.number !== null ? ' → Season ' + it.number : ''}</span>`).join('') || '<span class="muted small">全部内容</span>';
+      const seasons = (tm.seasons || []).map(s => `S${String(s.seasonNumber).padStart(2, '0')} (${s.episodeCount}集)`).join('、');
+      const files = (d.files || []).map(f => `<tr><td>S${String(f.season || 0).padStart(2, '0')}E${String(f.episode || 0).padStart(2, '0')}</td><td>${esc(f.fileName || '')}</td><td>${esc(f.savedName || '')}</td><td>${esc(f.targetPath || '')}</td><td class="num">${fmtBytes(f.size || 0)}</td><td>${fmtTime(f.savedAt)}</td></tr>`).join('');
+      $('#snapshotBody').innerHTML = `
+        <div class="card" style="margin-bottom:10px">
+          <div class="muted small">完成时间：${fmtTime(snap.completedAt)} · ${snap.completionType === 'manual' ? '手动完成' : '自动完成'} · 清理状态：${esc(d.cleanupStatus || '—')}</div>
+          <div style="margin-top:6px"><b>${esc(tm.title || snap.taskName || '')}</b> ${tm.year ? '(' + tm.year + ')' : ''} · ${tm.mediaType === 'tv' ? '剧集' : (tm.mediaType === 'movie' ? '电影' : '未匹配 TMDB')} ${seasons ? '· ' + esc(seasons) : ''}</div>
+          <div class="muted small">保存目录：${esc(d.savePath || '')} · 分享：${esc(d.shareUrl || '')}</div>
+          <div style="margin-top:6px"><b>${esc(p.label || '')}</b></div>
+          <div class="share-chips">${items}</div>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>季/集</th><th>原文件名</th><th>新文件名</th><th>目标路径</th><th>大小</th><th>转存时间</th></tr></thead><tbody>${files || '<tr><td colspan="6" class="muted">无文件记录</td></tr>'}</tbody></table></div>`;
+      showModal('snapshotModal');
+    } catch (err) { toast(err.message, true); }
+  }
+  on('#snapshotExportBtn', 'click', () => {
+    if (!state.snapshot) return;
+    const blob = new Blob([JSON.stringify(state.snapshot, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `follow-snapshot-${state.snapshot.id}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
   // ---------- batch rename ----------
@@ -540,5 +873,6 @@
 
   // ---------- boot ----------
   setShareView(state.shareView);
+  initTagPanels();
   (async () => { try { await api('/api/me'); showApp(); } catch (_) { showLogin(); } })();
 })();

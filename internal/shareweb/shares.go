@@ -3,6 +3,7 @@ package shareweb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -117,10 +118,12 @@ type shareTaskInput struct {
 	TmdbPosterPath  string               `json:"tmdbPosterPath"`
 	TmdbSeason      int                  `json:"tmdbSeason"`
 	TmdbTotal       int                  `json:"tmdbTotalEpisodes"`
+	TmdbSeasons     []store.TmdbSeason   `json:"tmdbSeasons"`
+	TemplateID      int64                `json:"templateId"`
 	TransferJobID   int64                `json:"transferJobId"`
 }
 
-func (in *shareTaskInput) validate() (store.ShareTask, error) {
+func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return store.ShareTask{}, errors.New("任务名称不能为空")
@@ -159,6 +162,7 @@ func (in *shareTaskInput) validate() (store.ShareTask, error) {
 	}
 	var selected []store.SelectedItem
 	seen := map[string]bool{}
+	usedNumbers := map[int]string{}
 	for _, it := range in.SelectedItems {
 		p := cleanPath(it.Path)
 		if p == "" || p == "/" {
@@ -169,29 +173,45 @@ func (in *shareTaskInput) validate() (store.ShareTask, error) {
 			continue
 		}
 		seen[key] = true
-		name := strings.TrimSpace(it.Name)
-		if name == "" {
-			name = p[strings.LastIndex(p, "/")+1:]
+		itemName := strings.TrimSpace(it.Name)
+		if itemName == "" {
+			itemName = p[strings.LastIndex(p, "/")+1:]
 		}
-		selected = append(selected, store.SelectedItem{FID: strings.TrimSpace(it.FID), Path: p, Name: name, IsDir: it.IsDir})
+		sel := store.SelectedItem{FID: strings.TrimSpace(it.FID), Path: p, Name: itemName, IsDir: it.IsDir}
+		if it.Number != nil {
+			if !it.IsDir {
+				return store.ShareTask{}, errors.New("只有目录可以填写编号")
+			}
+			if *it.Number < 0 {
+				return store.ShareTask{}, errors.New("目录编号必须是非负整数")
+			}
+			if prev, dup := usedNumbers[*it.Number]; dup {
+				return store.ShareTask{}, fmt.Errorf("目录编号 %d 重复：%s 与 %s", *it.Number, prev, p)
+			}
+			usedNumbers[*it.Number] = p
+			n := *it.Number
+			sel.Number = &n
+		}
+		selected = append(selected, sel)
+	}
+	if in.TemplateID < 0 {
+		in.TemplateID = 0
+	}
+	if in.TemplateID > 0 {
+		if _, err := s.st.RenameTemplate(in.TemplateID); err != nil {
+			return store.ShareTask{}, errors.New("所选模板不存在")
+		}
 	}
 	t := store.ShareTask{
 		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
 		Extensions: exts, IntervalMinutes: in.IntervalMinutes, Enabled: in.Enabled,
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
-		TransferJobID: in.TransferJobID,
+		TemplateID: in.TemplateID, TransferJobID: in.TransferJobID,
 	}
 	if in.TmdbID > 0 {
 		mt := strings.TrimSpace(in.TmdbMediaType)
 		if mt != "tv" && mt != "movie" {
 			return store.ShareTask{}, errors.New("TMDB 类型仅支持 tv / movie")
-		}
-		season := in.TmdbSeason
-		if mt == "tv" && season < 1 {
-			season = 1
-		}
-		if mt == "movie" {
-			season = 0
 		}
 		t.TmdbID = in.TmdbID
 		t.TmdbMediaType = mt
@@ -199,10 +219,21 @@ func (in *shareTaskInput) validate() (store.ShareTask, error) {
 		t.TmdbOriginalTitle = strings.TrimSpace(in.TmdbOriginal)
 		t.TmdbYear = in.TmdbYear
 		t.TmdbPosterPath = strings.TrimSpace(in.TmdbPosterPath)
-		t.TmdbSeason = season
-		t.TmdbTotalEpisodes = in.TmdbTotal
-		if t.TmdbTotalEpisodes < 0 {
-			t.TmdbTotalEpisodes = 0
+		if mt == "tv" {
+			seenSeason := map[int]bool{}
+			total := 0
+			for _, sn := range in.TmdbSeasons {
+				if sn.SeasonNumber < 0 || sn.EpisodeCount < 0 {
+					return store.ShareTask{}, errors.New("TMDB 季数据无效")
+				}
+				if seenSeason[sn.SeasonNumber] {
+					continue
+				}
+				seenSeason[sn.SeasonNumber] = true
+				total += sn.EpisodeCount
+				t.TmdbSeasons = append(t.TmdbSeasons, sn)
+			}
+			t.TmdbTotalEpisodes = total
 		}
 	}
 	if t.TransferJobID < 0 {
@@ -216,7 +247,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	t, err := in.validate()
+	t, err := s.validateShareInput(&in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -248,7 +279,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	t, err := in.validate()
+	t, err := s.validateShareInput(&in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

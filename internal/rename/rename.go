@@ -1,5 +1,5 @@
-// Package rename implements user-defined batch rename rules (regex replace +
-// template tokens) and a preview/apply service for Quark folders.
+// Package rename implements user-defined rename rules (regex replace +
+// template tokens/conditionals) and a preview/apply service for Quark folders.
 package rename
 
 import (
@@ -9,21 +9,36 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/JzeroM/189pic/internal/media"
 )
 
 // Rule is one rename rule. Pattern is a regex matched against the filename
-// stem (without extension); empty means match every file. Template is the
-// replacement text and supports Go regex captures ($1, ${1}) plus tokens:
-// {name} original stem, {ext} extension without dot, {orig} full original
-// filename, {task} task/folder label, {seq} / {seq:03} sequence number.
+// stem (empty = every file). Template is rendered from recognized media
+// metadata, context variables and regex captures.
 type Rule struct {
 	Pattern  string `json:"pattern"`
 	Template string `json:"template"`
 }
 
-var reToken = regexp.MustCompile(`\{([a-z]+)(?::(\d+))?\}`)
+// Context carries variables available to template rendering.
+type Context struct {
+	Task    string
+	Seq     int
+	Info    media.Info
+	Matched bool
+}
 
-// Validate checks the regex and template tokens without touching any files.
+var reToken = regexp.MustCompile(`\{([a-z_]+)(?::([^}]+))?\}`)
+
+var validVars = map[string]bool{
+	"name": true, "ext": true, "orig": true, "task": true, "seq": true,
+	"title": true, "original_title": true, "media_type": true,
+	"year": true, "season": true, "episode": true, "episode_end": true,
+	"date": true, "part": true, "quality": true, "release_group": true,
+}
+
+// Validate checks regex, template syntax, variables, formats and conditionals.
 func (r Rule) Validate() error {
 	if strings.TrimSpace(r.Template) == "" {
 		return errors.New("重命名模板不能为空")
@@ -33,12 +48,18 @@ func (r Rule) Validate() error {
 			return fmt.Errorf("正则表达式无效: %w", err)
 		}
 	}
-	for _, m := range reToken.FindAllStringSubmatch(r.Template, -1) {
-		switch m[1] {
-		case "name", "ext", "orig", "task", "seq":
-		default:
-			return fmt.Errorf("不支持的模板变量: {%s}", m[1])
-		}
+	ctx := Context{
+		Task: "test", Seq: 1,
+		Info: media.Info{
+			MediaType: "tv", Title: "test", OriginalTitle: "test", Year: 2024,
+			Season: 1, Episode: 1, EpisodeEnd: 2, Date: "2024-01-02", Part: 1,
+			Quality: "1080p", ReleaseGroup: "grp",
+		},
+		Matched: true,
+	}
+	_, _, err := renderTemplate(r.Template, "test.mp4", ctx, strings.TrimSpace(r.Pattern) != "")
+	if err != nil {
+		return err
 	}
 	return nil
 }
@@ -59,10 +80,15 @@ func (r Rule) Matches(filename string) (bool, error) {
 	return re.MatchString(fileStem(filename)), nil
 }
 
-// Apply returns the new filename. matched is false when the pattern did not
-// match (or no template is configured), in which case the original name is
-// returned unchanged with a nil error.
-func (r Rule) Apply(filename, task string, seq int) (newName string, matched bool, err error) {
+// Apply renders with auto-recognized media info (backward-compatible helper).
+func (r Rule) Apply(filename, task string, seq int) (string, bool, error) {
+	info := media.Recognize(filename, "", "", task)
+	return r.ApplyWithContext(filename, Context{Task: task, Seq: seq, Info: info})
+}
+
+// ApplyWithContext renders the new filename using the supplied recognition
+// result / task context.
+func (r Rule) ApplyWithContext(filename string, ctx Context) (string, bool, error) {
 	pat := strings.TrimSpace(r.Pattern)
 	if strings.TrimSpace(r.Template) == "" {
 		return filename, false, nil
@@ -71,27 +97,25 @@ func (r Rule) Apply(filename, task string, seq int) (newName string, matched boo
 		if _, err := regexp.Compile(pat); err != nil {
 			return filename, false, fmt.Errorf("正则表达式无效: %w", err)
 		}
+		stem := fileStem(filename)
+		re := regexp.MustCompile(pat)
+		if !re.MatchString(stem) {
+			return filename, false, nil
+		}
 	}
-	if ok, err := r.Matches(filename); err != nil || !ok {
-		return filename, false, err
-	}
-	extDot := filepath.Ext(filename)
-	stem := strings.TrimSuffix(filename, extDot)
-	ext := strings.TrimPrefix(extDot, ".")
-	rendered, usesExt, err := renderTemplate(r.Template, stem, ext, filename, task, seq, pat != "")
+	body, usesExt, err := renderTemplate(r.Template, filename, ctx, pat != "")
 	if err != nil {
 		return filename, false, err
 	}
-	var body string
-	if pat == "" {
-		body = rendered
-	} else {
+	if pat != "" {
+		stem := fileStem(filename)
 		re := regexp.MustCompile(pat)
-		body = re.ReplaceAllString(stem, rendered)
+		body = re.ReplaceAllString(stem, body)
 	}
 	if strings.TrimSpace(body) == "" {
 		return filename, false, errors.New("重命名结果为空")
 	}
+	extDot := filepath.Ext(filename)
 	out := body
 	if !usesExt && extDot != "" && !strings.HasSuffix(strings.ToLower(out), strings.ToLower(extDot)) {
 		out += extDot
@@ -102,41 +126,121 @@ func (r Rule) Apply(filename, task string, seq int) (newName string, matched boo
 	return out, true, nil
 }
 
-func fileStem(filename string) string {
-	return strings.TrimSuffix(filename, filepath.Ext(filename))
-}
+func fileStem(filename string) string { return strings.TrimSuffix(filename, filepath.Ext(filename)) }
 
-func renderTemplate(tmpl, stem, ext, full, task string, seq int, escapeDollar bool) (string, bool, error) {
-	usesExt := false
-	var firstErr error
-	out := reToken.ReplaceAllStringFunc(tmpl, func(tok string) string {
-		if firstErr != nil {
-			return tok
-		}
-		m := reToken.FindStringSubmatch(tok)
-		name, widthStr := m[1], m[2]
-		var val string
+// renderTemplate expands conditionals and tokens. If escapeDollar is true
+// (regex replacement mode), literal $ in token values is escaped as $$.
+func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out string, usesExt bool, err error) {
+	usesExt = strings.Contains(tmpl, "{ext}") || strings.Contains(tmpl, "{orig}")
+	conditioned, err := expandConditionals(tmpl, ctx)
+	if err != nil {
+		return "", usesExt, err
+	}
+	extDot := filepath.Ext(filename)
+	stem := strings.TrimSuffix(filename, extDot)
+	ext := strings.TrimPrefix(extDot, ".")
+	info := ctx.Info
+
+	valueOf := func(name string) (string, error) {
 		switch name {
 		case "name":
-			val = stem
+			return stem, nil
 		case "ext":
-			val = ext
-			usesExt = true
+			return ext, nil
 		case "orig":
-			val = full
-			usesExt = true
+			return filename, nil
 		case "task":
-			val = task
+			return ctx.Task, nil
 		case "seq":
-			w, _ := strconv.Atoi(widthStr)
-			if w > 0 {
-				val = fmt.Sprintf("%0*d", w, seq)
-			} else {
-				val = strconv.Itoa(seq)
+			return strconv.Itoa(ctx.Seq), nil
+		case "title":
+			return info.Title, nil
+		case "original_title":
+			return info.OriginalTitle, nil
+		case "media_type":
+			if info.MediaType == "" {
+				return "unknown", nil
+			}
+			return info.MediaType, nil
+		case "year":
+			if info.Year > 0 {
+				return strconv.Itoa(info.Year), nil
+			}
+			return "", nil
+		case "season":
+			if info.Season > 0 {
+				return strconv.Itoa(info.Season), nil
+			}
+			return "", nil
+		case "episode":
+			if info.Episode > 0 {
+				return strconv.Itoa(info.Episode), nil
+			}
+			return "", nil
+		case "episode_end":
+			if info.EpisodeEnd > 0 {
+				return strconv.Itoa(info.EpisodeEnd), nil
+			}
+			return "", nil
+		case "date":
+			return info.Date, nil
+		case "part":
+			if info.Part > 0 {
+				return strconv.Itoa(info.Part), nil
+			}
+			return "", nil
+		case "quality":
+			return info.Quality, nil
+		case "release_group":
+			return info.ReleaseGroup, nil
+		}
+		return "", fmt.Errorf("不支持的模板变量: {%s}", name)
+	}
+
+	var firstErr error
+	replaced := reToken.ReplaceAllStringFunc(conditioned, func(raw string) string {
+		if firstErr != nil {
+			return raw
+		}
+		m := reToken.FindStringSubmatch(raw)
+		name, spec := m[1], strings.TrimSpace(m[2])
+		if !validVars[name] {
+			firstErr = fmt.Errorf("不支持的模板变量: {%s}", name)
+			return raw
+		}
+		val, e := valueOf(name)
+		if e != nil {
+			firstErr = e
+			return raw
+		}
+		fallback := ""
+		if spec != "" {
+			parts := strings.SplitN(spec, "|", 2)
+			spec = strings.TrimSpace(parts[0])
+			if len(parts) == 2 {
+				fallback = parts[1]
+			}
+		}
+		if val == "" && fallback != "" {
+			val = fallback
+		}
+		switch name {
+		case "date":
+			if val != "" && spec != "" {
+				val = formatDateToken(val, spec)
+			}
+		case "media_type":
+			if spec == "zh" {
+				val = mediaTypeZH(val)
 			}
 		default:
-			firstErr = fmt.Errorf("不支持的模板变量: {%s}", name)
-			return tok
+			if spec != "" && val != "" {
+				if width, err := strconv.Atoi(spec); err == nil && width > 0 {
+					if n, err := strconv.Atoi(val); err == nil {
+						val = fmt.Sprintf("%0*d", width, n)
+					}
+				}
+			}
 		}
 		if escapeDollar {
 			val = strings.ReplaceAll(val, "$", "$$")
@@ -144,7 +248,138 @@ func renderTemplate(tmpl, stem, ext, full, task string, seq int, escapeDollar bo
 		return val
 	})
 	if firstErr != nil {
-		return "", false, firstErr
+		return "", usesExt, firstErr
 	}
-	return out, usesExt, nil
+	// Unescape escaped braces after token expansion.
+	replaced = strings.ReplaceAll(replaced, "{{", "{")
+	replaced = strings.ReplaceAll(replaced, "}}", "}")
+	return replaced, usesExt, nil
 }
+
+func mediaTypeZH(v string) string {
+	switch v {
+	case "tv":
+		return "剧集"
+	case "movie":
+		return "电影"
+	case "variety":
+		return "综艺"
+	case "anime":
+		return "动漫"
+	case "unknown", "":
+		return "未知"
+	}
+	return v
+}
+
+func formatDateToken(date, spec string) string {
+	parts := strings.SplitN(date, "-", 3)
+	if len(parts) != 3 {
+		return date
+	}
+	y, m, d := parts[0], parts[1], parts[2]
+	r := strings.NewReplacer("yyyy", y, "yyyy", y, "MM", m, "dd", d)
+	return r.Replace(spec)
+}
+
+// expandConditionals processes {if:var}...{/if} blocks and {{ / }} escapes.
+func expandConditionals(tmpl string, ctx Context) (string, error) {
+	out, pos, closed, err := parseCondSegment(tmpl, 0, ctx, false)
+	if err != nil {
+		return "", err
+	}
+	if closed || pos != len(tmpl) {
+		return "", fmt.Errorf("条件块未闭合")
+	}
+	return out, nil
+}
+
+func parseCondSegment(s string, pos int, ctx Context, allowClose bool) (string, int, bool, error) {
+	var b strings.Builder
+	for pos < len(s) {
+		if strings.HasPrefix(s[pos:], "{{") {
+			b.WriteByte('{')
+			pos += 2
+			continue
+		}
+		if strings.HasPrefix(s[pos:], "}}") {
+			b.WriteByte('}')
+			pos += 2
+			continue
+		}
+		if strings.HasPrefix(s[pos:], "{/if}") {
+			if !allowClose {
+				return "", pos, false, errors.New("多余的 {/if}")
+			}
+			return b.String(), pos + len("{/if}"), true, nil
+		}
+		if strings.HasPrefix(s[pos:], "{if:") {
+			end := strings.IndexByte(s[pos:], '}')
+			if end < 0 {
+				return "", pos, false, errors.New("条件块缺少 }")
+			}
+			varName := strings.TrimSpace(s[pos+len("{if:") : pos+end])
+			if !validVars[varName] {
+				return "", pos, false, fmt.Errorf("条件块变量不存在: {%s}", varName)
+			}
+			inner, next, closed, err := parseCondSegment(s, pos+end+1, ctx, true)
+			if err != nil {
+				return "", pos, false, err
+			}
+			if !closed {
+				return "", pos, false, fmt.Errorf("条件块 {if:%s} 未闭合", varName)
+			}
+			truthy, err := conditionTruthy(varName, ctx)
+			if err != nil {
+				return "", pos, false, err
+			}
+			if truthy {
+				// Recursively expand tokens inside the selected branch later;
+				// escaped braces inside conditionals are already resolved.
+				b.WriteString(inner)
+			}
+			pos = next
+			continue
+		}
+		b.WriteByte(s[pos])
+		pos++
+	}
+	if allowClose {
+		return b.String(), pos, false, nil
+	}
+	return b.String(), pos, false, nil
+}
+
+func conditionTruthy(name string, ctx Context) (bool, error) {
+	info := ctx.Info
+	switch name {
+	case "year":
+		return info.Year > 0, nil
+	case "season":
+		return info.Season > 0, nil
+	case "episode":
+		return info.Episode > 0, nil
+	case "episode_end":
+		return info.EpisodeEnd > 0, nil
+	case "date":
+		return info.Date != "", nil
+	case "part":
+		return info.Part > 0, nil
+	case "quality":
+		return info.Quality != "", nil
+	case "release_group":
+		return info.ReleaseGroup != "", nil
+	case "original_title":
+		return info.OriginalTitle != "", nil
+	case "title":
+		return info.Title != "", nil
+	case "task":
+		return ctx.Task != "", nil
+	case "name", "ext", "orig", "seq":
+		return true, nil
+	}
+	return false, fmt.Errorf("不支持的条件变量: {%s}", name)
+}
+
+// ExtractAliases is kept in meta package; this helper is unused placeholder.
+var _ = filepath.Ext

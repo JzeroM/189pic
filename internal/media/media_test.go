@@ -1,0 +1,40 @@
+package media
+
+import "testing"
+
+func TestRecognizeCases(t *testing.T) {
+	cases := []struct {
+		name, rel, root string
+		typ             string
+		title           string
+		year, season    int
+		ep, epEnd       int
+		date            string
+	}{
+		{"[字幕组][怪奇物语][S01E08][1080p][x265].mkv", "怪奇物语/Season 01/[字幕组][怪奇物语][S01E08][1080p][x265].mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"怪奇物语 第一季 第08集 2160p.mkv", "怪奇物语/怪奇物语 第一季 第08集 2160p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"03.mp4", "某剧/Season 02/03.mp4", "某剧", "tv", "某剧", 0, 2, 3, 0, ""},
+		{"[Fansub] 进击的巨人 第12话 [BDRip 10bit].mkv", "进击的巨人/[Fansub] 进击的巨人 第12话 [BDRip 10bit].mkv", "进击的巨人", "anime", "进击的巨人", 0, 1, 12, 0, ""},
+		{"奔跑吧.20240105.第1期.1080p.mp4", "奔跑吧/奔跑吧.20240105.第1期.1080p.mp4", "奔跑吧", "variety", "奔跑吧", 0, 1, 1, 0, "2024-01-05"},
+		{"流浪地球2.2023.2160p.BluRay.x265.mkv", "流浪地球2.2023.2160p.BluRay.x265.mkv", "流浪地球2", "movie", "流浪地球2", 2023, 0, 0, 0, ""},
+		{"E01-E02.mkv", "某剧/Season 1/E01-E02.mkv", "某剧", "tv", "某剧", 0, 1, 1, 2, ""},
+		{"SP01.mkv", "某剧/特别篇/SP01.mkv", "某剧", "tv", "某剧", 0, 1, 1, 0, ""},
+	}
+	for _, c := range cases {
+		info := Recognize(c.name, c.rel, c.root, "")
+		if info.MediaType != c.typ || info.Title != c.title || info.Year != c.year || info.Season != c.season || info.Episode != c.ep || info.EpisodeEnd != c.epEnd || (c.date != "" && info.Date != c.date) {
+			t.Errorf("%s => %+v; want type=%s title=%q year=%d S%dE%d-%d date=%s", c.name, info, c.typ, c.title, c.year, c.season, c.ep, c.epEnd, c.date)
+		}
+	}
+}
+
+func TestRecognizeNoiseAndFullwidth(t *testing.T) {
+	info := Recognize("［某剧］　第２季　第０５集　４Ｋ.mp4", "某剧/Season 02/［某剧］　第２季　第０５集　４Ｋ.mp4", "某剧", "")
+	if info.Title != "某剧" || info.Season != 2 || info.Episode != 5 {
+		t.Fatalf("info = %+v", info)
+	}
+	info = Recognize("某剧.S02E10.1080p.WEB-DL.DTS-HD.MA.7.1.H.265-GROUP.mkv", "", "", "")
+	if info.Title != "某剧" || info.Season != 2 || info.Episode != 10 || info.Quality != "1080p" {
+		t.Fatalf("info = %+v", info)
+	}
+}

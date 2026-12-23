@@ -290,6 +290,23 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE meta_cache ADD COLUMN aliases TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN rename_pattern TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN rename_template TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN selected_items TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_media_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_title TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_original_title TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_year INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_poster_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_season INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_total_episodes INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_refreshed_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN transfer_job_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN manual_complete INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN template_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_seasons TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_saved ADD COLUMN season INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -330,7 +347,9 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   tmdb_poster_path TEXT NOT NULL DEFAULT '',
   tmdb_season INTEGER NOT NULL DEFAULT 0,
   tmdb_total_episodes INTEGER NOT NULL DEFAULT 0,
+  tmdb_seasons TEXT NOT NULL DEFAULT '',
   tmdb_refreshed_at INTEGER NOT NULL DEFAULT 0,
+  template_id INTEGER NOT NULL DEFAULT 0,
   transfer_job_id INTEGER NOT NULL DEFAULT 0,
   manual_complete INTEGER NOT NULL DEFAULT 0,
   last_check_at INTEGER NOT NULL DEFAULT 0,
@@ -347,9 +366,29 @@ CREATE TABLE IF NOT EXISTS share_saved (
   file_name TEXT NOT NULL,
   saved_name TEXT NOT NULL,
   size INTEGER NOT NULL DEFAULT 0,
+  season INTEGER NOT NULL DEFAULT 0,
   episode INTEGER NOT NULL DEFAULT 0,
   saved_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, src_fid)
+);
+CREATE TABLE IF NOT EXISTS rename_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  media_type TEXT NOT NULL DEFAULT 'general',
+  pattern TEXT NOT NULL DEFAULT '',
+  template TEXT NOT NULL DEFAULT '',
+  builtin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS follow_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL DEFAULT 0,
+  task_name TEXT NOT NULL,
+  completed_at INTEGER NOT NULL,
+  completion_type TEXT NOT NULL DEFAULT '',
+  snapshot_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS external_progress (
   external_id TEXT PRIMARY KEY,

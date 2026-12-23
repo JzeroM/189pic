@@ -509,3 +509,100 @@ func TestShareReportsProgressToTransferModule(t *testing.T) {
 		t.Fatalf("complete report = %+v", lastBody)
 	}
 }
+
+func TestNumberedDirectoriesFlattenAndNestedDeepestWins(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.addShareDir("0", "A", "A")
+	fq.addShareFile("A", "F1", "E01.mp4", 100)
+	fq.addShareFile("A", "F2", "E02.mp4", 100)
+	fq.addShareDir("A", "SP", "特别篇")
+	fq.addShareFile("SP", "F3", "SP01.mp4", 100)
+	n1, n0 := 1, 0
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "编号剧", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{
+			{FID: "A", Path: "/A", Name: "A", IsDir: true, Number: &n1},
+			{FID: "SP", Path: "/A/特别篇", Name: "特别篇", IsDir: true, Number: &n0},
+		},
+		TmdbID: 1, TmdbMediaType: "tv", TmdbSeasons: []store.TmdbSeason{{SeasonNumber: 0, EpisodeCount: 8}, {SeasonNumber: 1, EpisodeCount: 10}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 3 || res.Failed != 0 {
+		t.Fatalf("result=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	byName := map[string]store.ShareSaved{}
+	for _, r := range saved {
+		byName[r.FileName] = r
+	}
+	if byName["E01.mp4"].DstPath != "/dst/Season 1/E01.mp4" || byName["E02.mp4"].DstPath != "/dst/Season 1/E02.mp4" || byName["SP01.mp4"].DstPath != "/dst/Season 0/SP01.mp4" {
+		t.Fatalf("flat Season target paths wrong: %+v", saved)
+	}
+	if fq.findPath("/dst/A") != "" {
+		t.Fatal("original /A hierarchy must be ignored for numbered dirs")
+	}
+	if byName["E01.mp4"].Season != 1 || byName["E02.mp4"].Season != 1 || byName["SP01.mp4"].Season != 0 {
+		t.Fatalf("saved seasons = %+v", saved)
+	}
+	task, _ := st.ShareTask(id)
+	prog := ComputeProgress(task, saved)
+	if prog.Total != 18 || prog.Complete {
+		t.Fatalf("progress = %+v", prog)
+	}
+	if len(prog.Seasons) != 2 {
+		t.Fatalf("season progress = %+v", prog.Seasons)
+	}
+}
+
+func TestCrossBranchNumberingAndAutoSnapshot(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	// Two branches, only one file each, flattened to Season 0/1.
+	fq.addShareDir("0", "X", "分支X")
+	fq.addShareDir("0", "Y", "分支Y")
+	fq.addShareFile("X", "X1", "01.mp4", 100)
+	fq.addShareFile("Y", "Y1", "01.mp4", 100)
+	fq.shareByFID["X1"] = fakeEntry{FID: "X1", Name: "01.mp4", Size: 100, Token: "t"}
+	fq.shareByFID["Y1"] = fakeEntry{FID: "Y1", Name: "01.mp4", Size: 100, Token: "t"}
+	n1, n0 := 1, 0
+	// Use one-episode seasons so saving both completes the task.
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "跨分支", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/flat",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{
+			{FID: "X", Path: "/分支X", Name: "分支X", IsDir: true, Number: &n1},
+			{FID: "Y", Path: "/分支Y", Name: "分支Y", IsDir: true, Number: &n0},
+		},
+		TmdbID: 2, TmdbMediaType: "tv", TmdbSeasons: []store.TmdbSeason{{SeasonNumber: 0, EpisodeCount: 1}, {SeasonNumber: 1, EpisodeCount: 1}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if fq.findPath("/flat/Season 1") == "" || fq.findPath("/flat/Season 0") == "" || fq.findPath("/flat/分支X") != "" || fq.findPath("/flat/分支Y") != "" {
+		t.Fatal("cross-branch numbered dirs must flatten to Season 0/1 only")
+	}
+	snaps, _ := st.FollowSnapshots()
+	if len(snaps) != 1 || snaps[0].CompletionType != "auto" {
+		t.Fatalf("snapshots = %+v", snaps)
+	}
+	if !strings.Contains(snaps[0].SnapshotJSON, `"complete":true`) || !strings.Contains(snaps[0].SnapshotJSON, "/flat") {
+		t.Fatalf("snapshot json = %s", snaps[0].SnapshotJSON)
+	}
+	// A second check must not duplicate the snapshot.
+	if _, err := m.CheckNow(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	snaps, _ = st.FollowSnapshots()
+	if len(snaps) != 1 {
+		t.Fatalf("duplicate snapshot: %d", len(snaps))
+	}
+	// Deleting the task keeps the archive snapshot.
+	if err := st.DeleteShareTask(id); err != nil {
+		t.Fatal(err)
+	}
+	snaps, _ = st.FollowSnapshots()
+	if len(snaps) != 1 {
+		t.Fatal("snapshot must survive task deletion")
+	}
+}

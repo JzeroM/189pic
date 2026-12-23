@@ -10,22 +10,41 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/store"
 )
 
-// Progress is the computed follow progress shown in the share module UI.
-type Progress struct {
-	Mode     string  `json:"mode"` // tv / movie / files
-	Saved    int     `json:"saved"`
+// SeasonProgress is one season's contribution to the single aggregate bar.
+type SeasonProgress struct {
+	Season   int     `json:"season"`
 	Have     int     `json:"have"`
 	Total    int     `json:"total"`
 	Percent  float64 `json:"percent"`
-	Label    string  `json:"label"`
 	Complete bool    `json:"complete"`
+	Label    string  `json:"label"`
 }
 
-// ComputeProgress derives follow progress from saved-file records and the
-// task's TMDB snapshot.
+// Progress is the computed follow progress shown in the share module UI.
+type Progress struct {
+	Mode     string           `json:"mode"` // tv / movie / files
+	Saved    int              `json:"saved"`
+	Have     int              `json:"have"`
+	Total    int              `json:"total"`
+	Percent  float64          `json:"percent"`
+	Label    string           `json:"label"`
+	Complete bool             `json:"complete"`
+	Seasons  []SeasonProgress `json:"seasons,omitempty"`
+}
+
+func intPtr(v int) *int { return &v }
+
+func seasonEpisode(file string) (season, episode int) {
+	p := meta.ParseFilename(file)
+	return p.Season, p.Episode
+}
+
+// ComputeProgress derives aggregate follow progress from saved files and the
+// task's TMDB season snapshots. Season numbering overrides filename parsing.
 func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 	p := Progress{Saved: len(saved), Mode: "files"}
 	if t == nil {
@@ -34,28 +53,159 @@ func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 	switch t.TmdbMediaType {
 	case "tv":
 		p.Mode = "tv"
-		p.Total = t.TmdbTotalEpisodes
-		eps := map[int]bool{}
-		if p.Total > 0 {
-			for _, r := range saved {
-				ep := r.Episode
-				if ep <= 0 {
-					if parsed := parseEpisode(r.SavedName); parsed > 0 {
-						ep = parsed
-					} else if parsed := parseEpisode(r.FileName); parsed > 0 {
-						ep = parsed
+		// TMDB season snapshot map (fallback to legacy single season).
+		sp := map[int]int{}
+		for _, s := range t.TmdbSeasons {
+			sp[s.SeasonNumber] = s.EpisodeCount
+		}
+		if len(sp) == 0 && t.TmdbTotalEpisodes > 0 {
+			sn := t.TmdbSeason
+			if sn < 0 {
+				sn = 0
+			}
+			sp[sn] = t.TmdbTotalEpisodes
+		}
+		// Tracked seasons: numbered selected dirs + seasons seen in saved files.
+		tracked := map[int]bool{}
+		for _, it := range t.SelectedItems {
+			if it.IsDir && it.Number != nil && *it.Number >= 0 {
+				tracked[*it.Number] = true
+			}
+		}
+		type rec struct {
+			season  int
+			episode int
+			name    string
+		}
+		singleSeason := 0
+		if len(sp) == 1 {
+			for sn := range sp {
+				singleSeason = sn
+			}
+		}
+		var recs []rec
+		for _, r := range saved {
+			sn := r.Season
+			ep := r.Episode
+			if sn == 0 || ep == 0 {
+				ps, pe := seasonEpisode(r.FileName)
+				if sn == 0 {
+					sn = ps
+				}
+				if ep == 0 {
+					ep = pe
+				}
+				if sn == 0 {
+					ps, pe = seasonEpisode(r.SavedName)
+					if sn == 0 {
+						sn = ps
+					}
+					if ep == 0 {
+						ep = pe
 					}
 				}
-				if ep >= 1 && ep <= p.Total {
-					eps[ep] = true
+			}
+			if sn == 0 && len(tracked) == 1 {
+				for only := range tracked {
+					sn = only
 				}
 			}
-			p.Have = len(eps)
-			if p.Total > 0 {
-				p.Percent = float64(p.Have) / float64(p.Total) * 100
+			if sn == 0 && singleSeason >= 0 {
+				sn = singleSeason
 			}
-			p.Complete = p.Have >= p.Total
-			p.Label = fmt.Sprintf("已追更 %d / %d 集", p.Have, p.Total)
+			if sn > 0 {
+				tracked[sn] = true
+			}
+			recs = append(recs, rec{season: sn, episode: ep, name: r.SavedName})
+		}
+		if len(tracked) == 0 {
+			if _, ok := sp[1]; ok {
+				tracked[1] = true
+			} else if len(sp) > 0 {
+				for sn := range sp {
+					tracked[sn] = true
+					break
+				}
+			}
+		}
+		if len(tracked) > 0 && len(sp) > 0 {
+			sns := make([]int, 0, len(tracked))
+			for sn := range tracked {
+				sns = append(sns, sn)
+			}
+			// stable order by season number
+			for i := 1; i < len(sns); i++ {
+				for j := i; j > 0 && sns[j] < sns[j-1]; j-- {
+					sns[j], sns[j-1] = sns[j-1], sns[j]
+				}
+			}
+			totalSum, haveSum, allComplete, anyKnown := 0, 0, true, false
+			for _, sn := range sns {
+				total := sp[sn]
+				eps := map[int]bool{}
+				noEpFiles := 0
+				for _, r := range recs {
+					if r.season != sn {
+						continue
+					}
+					if r.episode > 0 {
+						if total <= 0 || r.episode <= total {
+							eps[r.episode] = true
+						}
+					} else if total > 0 {
+						noEpFiles++
+					}
+				}
+				have := len(eps)
+				if total > 0 && noEpFiles > 0 {
+					have += noEpFiles
+					if have > total {
+						have = total
+					}
+				} else if total == 0 {
+					have = len(eps) + noEpFiles
+					if have == 0 {
+						for _, r := range recs {
+							if r.season == sn {
+								have++
+							}
+						}
+					}
+				}
+				spg := SeasonProgress{Season: sn, Have: have, Total: total}
+				if total > 0 {
+					anyKnown = true
+					spg.Percent = float64(have) / float64(total) * 100
+					spg.Complete = have >= total
+					totalSum += total
+					hv := have
+					if hv > total {
+						hv = total
+					}
+					haveSum += hv
+					if !spg.Complete {
+						allComplete = false
+					}
+				} else {
+					allComplete = false
+				}
+				// per-season label (kept for archives/details; UI shows one bar)
+				if total > 0 {
+					spg.Label = fmt.Sprintf("S%02d %d/%d 集", sn, have, total)
+				} else {
+					spg.Label = fmt.Sprintf("S%02d 集数未知（%d 个文件）", sn, have)
+				}
+				p.Seasons = append(p.Seasons, spg)
+			}
+			if anyKnown {
+				p.Total = totalSum
+				p.Have = haveSum
+				p.Percent = float64(haveSum) / float64(totalSum) * 100
+				p.Complete = allComplete
+				p.Label = fmt.Sprintf("已追更 %d / %d 集", haveSum, totalSum)
+			} else {
+				p.Label = fmt.Sprintf("已转存 %d 个文件", len(saved))
+			}
 		} else {
 			p.Label = fmt.Sprintf("已转存 %d 个文件", len(saved))
 		}
@@ -85,7 +235,6 @@ func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 			p.Label = "已标记完成"
 		}
 	default:
-		p.Percent = 0
 		p.Label = fmt.Sprintf("已转存 %d 个文件", len(saved))
 		p.Complete = t.ManualComplete
 		if t.ManualComplete {
@@ -96,27 +245,22 @@ func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 	return p
 }
 
-func parseEpisode(name string) int {
-	p := parseFilenameEpisode(name)
-	return p
-}
-
-// parseFilenameEpisode is a tiny wrapper kept separate for testability.
-func parseFilenameEpisode(name string) int {
-	return metaParseEpisode(name)
-}
-
-// SetManualComplete marks a task complete (or reopens it) and reports the new
-// status to the linked transfer module.
+// SetManualComplete marks a task complete (or reopens it), snapshots on the
+// transition to complete, and reports the new status to the linked transfer.
 func (m *Manager) SetManualComplete(ctx context.Context, id int64, complete bool) error {
 	t, err := m.st.ShareTask(id)
 	if err != nil {
 		return fmt.Errorf("分享任务不存在")
 	}
+	beforeSaved, _ := m.st.ShareSavedList(id)
+	before := ComputeProgress(t, beforeSaved)
 	if err := m.st.SetShareTaskManualComplete(id, complete); err != nil {
 		return err
 	}
 	t.ManualComplete = complete
+	if complete && !before.Complete {
+		m.saveSnapshot(t, "manual")
+	}
 	if err := m.reportProgress(ctx, id); err != nil {
 		m.logs.Warn(0, "分享任务「%s」上报追更状态失败：%v", t.Name, err)
 		return err
@@ -187,4 +331,95 @@ func (m *Manager) reportProgress(ctx context.Context, taskID int64) error {
 		return fmt.Errorf("传输模块 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// SnapshotData is the immutable JSON content of a completed follow archive.
+type SnapshotData struct {
+	SnapshotID     int64                `json:"snapshotId,omitempty"`
+	TaskID         int64                `json:"taskId"`
+	TaskName       string               `json:"taskName"`
+	CompletedAt    int64                `json:"completedAt"`
+	CompletionType string               `json:"completionType"`
+	ShareURL       string               `json:"shareUrl"`
+	SavePath       string               `json:"savePath"`
+	Extensions     string               `json:"extensions"`
+	TemplateID     int64                `json:"templateId,omitempty"`
+	RenamePattern  string               `json:"renamePattern,omitempty"`
+	RenameTemplate string               `json:"renameTemplate,omitempty"`
+	SelectedItems  []store.SelectedItem `json:"selectedItems,omitempty"`
+	TMDB           map[string]any       `json:"tmdb,omitempty"`
+	Progress       Progress             `json:"progress"`
+	Files          []SnapshotFile       `json:"files"`
+	CleanupStatus  string               `json:"cleanupStatus"`
+	TransferJobID  int64                `json:"transferJobId,omitempty"`
+}
+
+// SnapshotFile is one saved file captured in a completion snapshot.
+type SnapshotFile struct {
+	Season     int    `json:"season"`
+	Episode    int    `json:"episode"`
+	FileName   string `json:"fileName"`
+	SavedName  string `json:"savedName"`
+	SrcPath    string `json:"srcPath"`
+	TargetPath string `json:"targetPath"`
+	Size       int64  `json:"size"`
+	SavedAt    int64  `json:"savedAt"`
+}
+
+func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 {
+	if t == nil {
+		return 0
+	}
+	saved, err := m.st.ShareSavedList(t.ID)
+	if err != nil {
+		m.logs.Warn(0, "分享任务「%s」生成快照失败（读取文件记录）: %v", t.Name, err)
+		return 0
+	}
+	prog := ComputeProgress(t, saved)
+	now := time.Now().Unix()
+	snap := SnapshotData{
+		TaskID: t.ID, TaskName: t.Name, CompletedAt: now, CompletionType: completionType,
+		ShareURL: t.ShareURL, SavePath: t.SavePath, Extensions: t.Extensions,
+		TemplateID: t.TemplateID, RenamePattern: t.RenamePattern, RenameTemplate: t.RenameTemplate,
+		SelectedItems: t.SelectedItems, Progress: prog, Files: make([]SnapshotFile, 0, len(saved)),
+		CleanupStatus: "reported", TransferJobID: t.TransferJobID,
+	}
+	if t.TmdbID > 0 {
+		snap.TMDB = map[string]any{
+			"id": t.TmdbID, "mediaType": t.TmdbMediaType, "title": t.TmdbTitle,
+			"originalTitle": t.TmdbOriginalTitle, "year": t.TmdbYear, "posterPath": t.TmdbPosterPath,
+			"seasons": t.TmdbSeasons,
+		}
+	}
+	for _, r := range saved {
+		season := r.Season
+		ep := r.Episode
+		if season == 0 || ep == 0 {
+			ps, pe := seasonEpisode(r.FileName)
+			if season == 0 {
+				season = ps
+			}
+			if ep == 0 {
+				ep = pe
+			}
+		}
+		snap.Files = append(snap.Files, SnapshotFile{
+			Season: season, Episode: ep, FileName: r.FileName, SavedName: r.SavedName,
+			SrcPath: r.SrcPath, TargetPath: r.DstPath, Size: r.Size, SavedAt: r.SavedAt,
+		})
+	}
+	if t.TransferJobID <= 0 {
+		snap.CleanupStatus = "not_linked"
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		m.logs.Warn(0, "分享任务「%s」快照序列化失败: %v", t.Name, err)
+		return 0
+	}
+	id, err := m.st.AddFollowSnapshot(t.ID, t.Name, completionType, string(raw))
+	if err != nil {
+		m.logs.Warn(0, "分享任务「%s」保存快照失败: %v", t.Name, err)
+		return 0
+	}
+	return id
 }

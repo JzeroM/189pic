@@ -9,10 +9,20 @@ import (
 
 // SelectedItem is one checked directory/file in the share content tree.
 type SelectedItem struct {
-	FID   string `json:"fid"`
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	IsDir bool   `json:"isDir"`
+	FID    string `json:"fid"`
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	IsDir  bool   `json:"isDir"`
+	Number *int   `json:"number,omitempty"`
+}
+
+// TmdbSeason is one season snapshot of a selected TMDB TV show.
+type TmdbSeason struct {
+	SeasonNumber int    `json:"seasonNumber"`
+	Name         string `json:"name,omitempty"`
+	EpisodeCount int    `json:"episodeCount"`
+	AirDate      string `json:"airDate,omitempty"`
+	PosterPath   string `json:"posterPath,omitempty"`
 }
 
 // ShareTask is one Quark share-link auto-save task.
@@ -36,7 +46,9 @@ type ShareTask struct {
 	TmdbPosterPath    string         `json:"tmdbPosterPath"`
 	TmdbSeason        int            `json:"tmdbSeason"`
 	TmdbTotalEpisodes int            `json:"tmdbTotalEpisodes"`
+	TmdbSeasons       []TmdbSeason   `json:"tmdbSeasons,omitempty"`
 	TmdbRefreshedAt   int64          `json:"tmdbRefreshedAt"`
+	TemplateID        int64          `json:"templateId"`
 	TransferJobID     int64          `json:"transferJobId"`
 	ManualComplete    bool           `json:"manualComplete"`
 	LastCheckAt       int64          `json:"lastCheckAt"`
@@ -55,6 +67,7 @@ type ShareSaved struct {
 	FileName  string
 	SavedName string
 	Size      int64
+	Season    int
 	Episode   int
 	SavedAt   int64
 }
@@ -64,7 +77,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	rows, err := s.db.Query(`SELECT id, name, share_url, passcode, save_path, extensions, interval_minutes,
 		enabled, rename_pattern, rename_template, selected_items,
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-		tmdb_season, tmdb_total_episodes, tmdb_refreshed_at, transfer_job_id, manual_complete,
+		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete,
 		last_check_at, last_status, last_message, created_at, updated_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
@@ -75,12 +88,12 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	for rows.Next() {
 		var t ShareTask
 		var enabled, manual int
-		var selRaw string
+		var selRaw, seasonsRaw string
 		var created, updated int64
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
 			&enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
-			&t.TmdbSeason, &t.TmdbTotalEpisodes, &t.TmdbRefreshedAt, &t.TransferJobID, &manual,
+			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.TransferJobID, &manual,
 			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -88,6 +101,9 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		t.ManualComplete = manual == 1
 		if selRaw != "" {
 			_ = json.Unmarshal([]byte(selRaw), &t.SelectedItems)
+		}
+		if seasonsRaw != "" {
+			_ = json.Unmarshal([]byte(seasonsRaw), &t.TmdbSeasons)
 		}
 		t.CreatedAt = time.Unix(created, 0)
 		t.UpdatedAt = time.Unix(updated, 0)
@@ -131,18 +147,24 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 		}
 		sel = string(raw)
 	}
+	seasons := ""
+	if len(t.TmdbSeasons) > 0 {
+		if raw, err := json.Marshal(t.TmdbSeasons); err == nil {
+			seasons = string(raw)
+		}
+	}
 	if t.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO share_tasks
 			(name, share_url, passcode, save_path, extensions, interval_minutes, enabled,
 			 rename_pattern, rename_template, selected_items,
 			 tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-			 tmdb_season, tmdb_total_episodes, tmdb_refreshed_at, transfer_job_id, manual_complete,
+			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete,
 			 created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, enabled,
 			t.RenamePattern, t.RenameTemplate, sel,
 			t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-			t.TmdbSeason, t.TmdbTotalEpisodes, t.TmdbRefreshedAt, t.TransferJobID, manual,
+			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual,
 			now, now)
 		if err != nil {
 			return 0, err
@@ -152,11 +174,11 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	_, err := s.db.Exec(`UPDATE share_tasks SET name=?, share_url=?, passcode=?, save_path=?, extensions=?,
 		interval_minutes=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
 		tmdb_id=?, tmdb_media_type=?, tmdb_title=?, tmdb_original_title=?, tmdb_year=?, tmdb_poster_path=?,
-		tmdb_season=?, tmdb_total_episodes=?, tmdb_refreshed_at=?, transfer_job_id=?, manual_complete=?, updated_at=? WHERE id=?`,
+		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, transfer_job_id=?, manual_complete=?, updated_at=? WHERE id=?`,
 		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, enabled,
 		t.RenamePattern, t.RenameTemplate, sel,
 		t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-		t.TmdbSeason, t.TmdbTotalEpisodes, t.TmdbRefreshedAt, t.TransferJobID, manual, now, t.ID)
+		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, now, t.ID)
 	return t.ID, err
 }
 
@@ -213,7 +235,7 @@ func (s *Store) ShareSavedCount(taskID int64) (int, error) {
 
 // ShareSavedList returns all saved records of a task.
 func (s *Store) ShareSavedList(taskID int64) ([]ShareSaved, error) {
-	rows, err := s.db.Query(`SELECT task_id, src_fid, src_path, dst_path, file_name, saved_name, size, episode, saved_at
+	rows, err := s.db.Query(`SELECT task_id, src_fid, src_path, dst_path, file_name, saved_name, size, season, episode, saved_at
 		FROM share_saved WHERE task_id=? ORDER BY saved_at, src_fid`, taskID)
 	if err != nil {
 		return nil, err
@@ -222,7 +244,7 @@ func (s *Store) ShareSavedList(taskID int64) ([]ShareSaved, error) {
 	out := make([]ShareSaved, 0, 16)
 	for rows.Next() {
 		var r ShareSaved
-		if err := rows.Scan(&r.TaskID, &r.SrcFID, &r.SrcPath, &r.DstPath, &r.FileName, &r.SavedName, &r.Size, &r.Episode, &r.SavedAt); err != nil {
+		if err := rows.Scan(&r.TaskID, &r.SrcFID, &r.SrcPath, &r.DstPath, &r.FileName, &r.SavedName, &r.Size, &r.Season, &r.Episode, &r.SavedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -248,12 +270,12 @@ func (s *Store) AddShareSaved(rec ShareSaved) error {
 	if rec.SavedAt == 0 {
 		rec.SavedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(`INSERT INTO share_saved(task_id, src_fid, src_path, dst_path, file_name, saved_name, size, episode, saved_at)
-		VALUES(?,?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO share_saved(task_id, src_fid, src_path, dst_path, file_name, saved_name, size, season, episode, saved_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(task_id, src_fid) DO UPDATE SET
 			src_path=excluded.src_path, dst_path=excluded.dst_path, file_name=excluded.file_name,
-			saved_name=excluded.saved_name, size=excluded.size, episode=excluded.episode, saved_at=excluded.saved_at`,
-		rec.TaskID, rec.SrcFID, rec.SrcPath, rec.DstPath, rec.FileName, rec.SavedName, rec.Size, rec.Episode, rec.SavedAt)
+			saved_name=excluded.saved_name, size=excluded.size, season=excluded.season, episode=excluded.episode, saved_at=excluded.saved_at`,
+		rec.TaskID, rec.SrcFID, rec.SrcPath, rec.DstPath, rec.FileName, rec.SavedName, rec.Size, rec.Season, rec.Episode, rec.SavedAt)
 	return err
 }
 

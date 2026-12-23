@@ -175,9 +175,13 @@ func TestShareTaskAPICRUDAndTMDBFields(t *testing.T) {
 		"name":"某剧追更","shareUrl":"https://pan.quark.cn/s/abc?pwd=1234",
 		"savePath":"/追更/某剧","extensions":"mp4,mkv","intervalMinutes":30,"enabled":false,
 		"renamePattern":"^(\\d+)","renameTemplate":"S01E${1}",
-		"selectedItems":[{"fid":"D1","path":"/剧集/第一季","name":"第一季","isDir":true}],
+		"selectedItems":[
+			{"fid":"D1","path":"/剧集/第一季","name":"第一季","isDir":true,"number":1},
+			{"fid":"D0","path":"/剧集/特别篇","name":"特别篇","isDir":true,"number":0}
+		],
 		"tmdbId":66732,"tmdbMediaType":"tv","tmdbTitle":"怪奇物语","tmdbOriginalTitle":"Stranger Things",
-		"tmdbYear":2016,"tmdbPosterPath":"/poster.jpg","tmdbSeason":1,"tmdbTotalEpisodes":8,
+		"tmdbYear":2016,"tmdbPosterPath":"/poster.jpg",
+		"tmdbSeasons":[{"seasonNumber":0,"episodeCount":8},{"seasonNumber":1,"episodeCount":10}],
 		"transferJobId":3
 	}`, ck)
 	if rec.Code != http.StatusOK {
@@ -197,20 +201,20 @@ func TestShareTaskAPICRUDAndTMDBFields(t *testing.T) {
 		t.Fatalf("list = %v", list)
 	}
 	task := list[0]
-	if task["tmdbTitle"] != "怪奇物语" || task["tmdbTotalEpisodes"].(float64) != 8 || task["transferJobId"].(float64) != 3 {
+	if task["tmdbTitle"] != "怪奇物语" || task["tmdbTotalEpisodes"].(float64) != 18 || task["transferJobId"].(float64) != 3 {
 		t.Fatalf("task tmdb fields = %v", task)
 	}
-	if len(task["selectedItems"].([]any)) != 1 || task["selectedItems"].([]any)[0].(map[string]any)["path"] != "/剧集/第一季" {
+	if len(task["selectedItems"].([]any)) != 2 || task["selectedItems"].([]any)[0].(map[string]any)["path"] != "/剧集/第一季" {
 		t.Fatalf("selectedItems = %v", task["selectedItems"])
 	}
 	prog := task["progress"].(map[string]any)
-	if prog["label"] != "已追更 0 / 8 集" || prog["complete"] != false {
+	if prog["label"] != "已追更 0 / 18 集" || prog["complete"] != false {
 		t.Fatalf("progress = %v", prog)
 	}
 
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
 		"name":"改名","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/新","extensions":"mp4","intervalMinutes":15,"enabled":false,
-		"tmdbId":66732,"tmdbMediaType":"tv","tmdbTitle":"怪奇物语","tmdbSeason":2,"tmdbTotalEpisodes":9
+		"tmdbId":66732,"tmdbMediaType":"tv","tmdbTitle":"怪奇物语","tmdbSeasons":[{"seasonNumber":2,"episodeCount":9}]
 	}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update = %d", rec.Code)
@@ -305,6 +309,8 @@ func TestShareModuleUI(t *testing.T) {
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="transferUrl"`, `id="tmdbApiKey"`,
+		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
+		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
@@ -318,9 +324,180 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/shares/browse", "/api/shares", "/api/tmdb/search", "/api/tmdb/image",
 		"/api/quark/mkdir", "/api/quark/rename-dir", "/api/transfer/jobs",
 		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster",
+		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
+		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
+		}
+	}
+}
+
+func TestTemplateCommunityAndPreview(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	req, _ := http.NewRequest("GET", "/api/templates", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "电视剧标准名") || !strings.Contains(r.Body.String(), "综艺标准名") {
+		t.Fatalf("builtin templates = %d %s", r.Code, r.Body.String())
+	}
+	var builtin []map[string]any
+	_ = json.Unmarshal(r.Body.Bytes(), &builtin)
+	if len(builtin) < 4 {
+		t.Fatalf("builtin count = %d", len(builtin))
+	}
+	// Builtin cannot be edited or deleted.
+	rec, _ := doJSONTest(t, handler, "PUT", "/api/templates/"+fmt.Sprint(int64(builtin[0]["id"].(float64))), `{"name":"x","template":"{title}","mediaType":"tv"}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("edit builtin = %d", rec.Code)
+	}
+	// Invalid template rejected.
+	rec, _ = doJSONTest(t, handler, "POST", "/api/templates", `{"name":"bad","template":"{unknown}","mediaType":"tv"}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad template = %d", rec.Code)
+	}
+	// Create custom with new tokens/conditionals.
+	rec, body := doJSONTest(t, handler, "POST", "/api/templates", `{
+		"name":"我的剧集","description":"desc","mediaType":"tv","pattern":"",
+		"template":"{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}"
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create template = %d %v", rec.Code, body)
+	}
+	tid := int64(body["id"].(float64))
+	// Copy builtin.
+	rec, body = doJSONTest(t, handler, "POST", "/api/templates/"+fmt.Sprint(int64(builtin[0]["id"].(float64)))+"/copy", ``, ck)
+	if rec.Code != http.StatusOK || body["id"] == nil {
+		t.Fatalf("copy template = %d %v", rec.Code, body)
+	}
+	// Preview endpoint.
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}",
+		"sampleName":"怪奇物语.S01E08.1080p.mkv","samplePath":"怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "怪奇物语.S01E08.mkv" {
+		t.Fatalf("preview = %d %v", rec.Code, body)
+	}
+	media := body["media"].(map[string]any)
+	if media["mediaType"] != "tv" || media["title"] != "怪奇物语" || media["season"].(float64) != 1 || media["episode"].(float64) != 8 {
+		t.Fatalf("recognized media = %v", media)
+	}
+	// Export/import.
+	rec, body = doJSONTest(t, handler, "GET", "/api/templates/export", ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export = %d", rec.Code)
+	}
+	rec, _ = doJSONTest(t, handler, "POST", "/api/templates/import", `{"templates":[{"name":"导入模板","mediaType":"anime","template":"{title}.{episode:02}.{ext}"}]}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import = %d", rec.Code)
+	}
+	// Delete custom clears task references (tested via store indirectly).
+	rec, _ = doJSONTest(t, handler, "DELETE", "/api/templates/"+fmt.Sprint(tid), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete template = %d", rec.Code)
+	}
+	// Media recognize endpoint.
+	rec, body = doJSONTest(t, handler, "POST", "/api/media/recognize", `{"name":"奔跑吧.20240105.第1期.1080p.mp4","relPath":"奔跑吧/奔跑吧.20240105.第1期.1080p.mp4"}`, ck)
+	if rec.Code != http.StatusOK || body["mediaType"] != "variety" || body["date"] != "2024-01-05" {
+		t.Fatalf("recognize = %d %v", rec.Code, body)
+	}
+}
+
+func TestShareNumberingValidation(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	// Duplicate global numbers across different branches rejected.
+	rec, _ := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"重复编号","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/x","extensions":"mp4","intervalMinutes":30,
+		"selectedItems":[
+			{"fid":"D1","path":"/A","name":"A","isDir":true,"number":1},
+			{"fid":"D2","path":"/B/C","name":"C","isDir":true,"number":1}
+		]
+	}`, ck)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "重复") {
+		t.Fatalf("duplicate number = %d %s", rec.Code, rec.Body.String())
+	}
+	// Negative / file numbering rejected.
+	for _, body := range []string{
+		`{"name":"x","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,"selectedItems":[{"fid":"D","path":"/A","isDir":true,"number":-1}]}`,
+		`{"name":"x","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,"selectedItems":[{"fid":"F","path":"/a.mp4","isDir":false,"number":1}]}`,
+	} {
+		rec, _ := doJSONTest(t, handler, "POST", "/api/shares", body, ck)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid number payload = %d", rec.Code)
+		}
+	}
+	// Cross-directory unique numbers accepted and persisted.
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"多季编号","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/x","extensions":"mp4","intervalMinutes":30,
+		"selectedItems":[
+			{"fid":"D1","path":"/A/第一季","name":"第一季","isDir":true,"number":1},
+			{"fid":"D2","path":"/B/特别篇","name":"特别篇","isDir":true,"number":0}
+		]
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid numbers = %d %v", rec.Code, body)
+	}
+}
+
+func TestFollowSnapshotArchiveAPI(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"快照任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/x","extensions":"mp4","intervalMinutes":30,"enabled":false,
+		"selectedItems":[{"fid":"D1","path":"/正片","name":"正片","isDir":true,"number":1}],
+		"tmdbId":66732,"tmdbMediaType":"tv","tmdbTitle":"怪奇物语","tmdbYear":2016,"tmdbPosterPath":"/p.jpg",
+		"tmdbSeasons":[{"seasonNumber":1,"episodeCount":8}]
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d %v", rec.Code, body)
+	}
+	id := int64(body["id"].(float64))
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares/"+fmt.Sprint(id)+"/complete", `{"complete":true}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete = %d %s", rec.Code, rec.Body.String())
+	}
+	req, _ := http.NewRequest("GET", "/api/snapshots", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "快照任务") {
+		t.Fatalf("snapshots = %d %s", r.Code, r.Body.String())
+	}
+	var snaps []map[string]any
+	_ = json.Unmarshal(r.Body.Bytes(), &snaps)
+	if len(snaps) != 1 || snaps[0]["completionType"] != "manual" {
+		t.Fatalf("snapshots = %v", snaps)
+	}
+	snapID := int64(snaps[0]["id"].(float64))
+	// Delete the share task; snapshot must remain.
+	rec, _ = doJSONTest(t, handler, "DELETE", "/api/shares/"+fmt.Sprint(id), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete share = %d", rec.Code)
+	}
+	req, _ = http.NewRequest("GET", "/api/snapshots/"+fmt.Sprint(snapID), nil)
+	req.AddCookie(ck)
+	r = httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"number":1`) || !strings.Contains(r.Body.String(), "怪奇物语") {
+		t.Fatalf("snapshot after delete = %d %s", r.Code, r.Body.String())
+	}
+	req, _ = http.NewRequest("DELETE", "/api/snapshots/"+fmt.Sprint(snapID), nil)
+	req.AddCookie(ck)
+	r = httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	if r.Code != http.StatusOK {
+		t.Fatalf("delete snapshot = %d", r.Code)
+	}
+}
+
+func TestShareMobileCSS(t *testing.T) {
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px"} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("share style.css missing %q", want)
 		}
 	}
 }

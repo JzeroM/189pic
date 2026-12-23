@@ -63,6 +63,7 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 		tokens: map[string]shareToken{},
 	}
 	s.ReloadQuark()
+	_ = st.EnsureBuiltinTemplates()
 	s.manager = share.New(st, logs, s.Quark)
 	s.routes()
 	return s
@@ -155,6 +156,20 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("POST /api/rename/preview", s.auth(s.renamePreview))
 	s.mux.HandleFunc("POST /api/rename/apply", s.auth(s.renameApply))
+	s.mux.HandleFunc("POST /api/rename/template/preview", s.auth(s.templatePreview))
+	s.mux.HandleFunc("POST /api/media/recognize", s.auth(s.recognizeMedia))
+
+	s.mux.HandleFunc("GET /api/templates", s.auth(s.listTemplates))
+	s.mux.HandleFunc("POST /api/templates", s.auth(s.createTemplate))
+	s.mux.HandleFunc("PUT /api/templates/{id}", s.auth(s.updateTemplate))
+	s.mux.HandleFunc("DELETE /api/templates/{id}", s.auth(s.deleteTemplate))
+	s.mux.HandleFunc("POST /api/templates/{id}/copy", s.auth(s.copyTemplate))
+	s.mux.HandleFunc("GET /api/templates/export", s.auth(s.exportTemplates))
+	s.mux.HandleFunc("POST /api/templates/import", s.auth(s.importTemplates))
+
+	s.mux.HandleFunc("GET /api/snapshots", s.auth(s.listSnapshots))
+	s.mux.HandleFunc("GET /api/snapshots/{id}", s.auth(s.getSnapshot))
+	s.mux.HandleFunc("DELETE /api/snapshots/{id}", s.auth(s.deleteSnapshot))
 
 	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

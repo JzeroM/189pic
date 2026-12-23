@@ -24,6 +24,7 @@
     <nav class="tabs">
       <button class="tab active" data-view="shares">分享转存</button>
       <button class="tab" data-view="rename">批量重命名</button>
+      <button class="tab" data-view="templates">模板社区</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
     <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
@@ -37,12 +38,26 @@
           <p class="muted">定时检查夸克分享链接，只转存选中的目录中符合扩展名的新文件；可关联 TMDB 显示追更进度并上报传输模块。</p>
         </div>
         <div class="share-toolbar">
+          <button id="shareArchiveBtn" class="btn ghost small">已完成归档</button>
           <button id="shareViewList" class="btn ghost small">列表</button>
           <button id="shareViewCard" class="btn ghost small">卡片</button>
           <button id="addShareBtn" class="btn primary">新建分享任务</button>
         </div>
       </div>
       <div id="sharesList"></div>
+    </section>
+
+    <section id="view-templates" class="view">
+      <div class="section-head">
+        <div><h2>模板社区</h2><p class="muted">内置常用标准命名模板，可复制后自定义；创建转存任务时可直接选用，临时模板优先级最高。</p></div>
+        <div class="share-toolbar">
+          <button id="templateExportBtn" class="btn ghost small">导出 JSON</button>
+          <button id="templateImportBtn" class="btn ghost small">导入 JSON</button>
+          <input type="file" id="templateImportFile" accept=".json,application/json" class="hidden">
+          <button id="addTemplateBtn" class="btn primary">新建模板</button>
+        </div>
+      </div>
+      <div id="templatesList" class="share-grid"></div>
     </section>
 
     <section id="view-rename" class="view">
@@ -116,21 +131,61 @@
       <div class="form-grid" style="margin-top:10px">
         <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
         <label class="field"><span>转存扩展名（逗号分隔，* 全部）</span><input id="shareExtensions" required placeholder="mp4,mkv,avi"></label>
-        <label class="field"><span>重命名匹配正则（可选）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
-        <label class="field span2"><span>重命名模板（可选，不填保持原名）</span><input id="shareRenameTemplate" placeholder="例如：{task} - {seq:02}"></label>
+        <label class="field"><span>选择模板社区模板（可选）</span><select id="shareTemplateId"><option value="0">不使用模板</option></select></label>
+        <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
+        <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>
+        <div class="field span2"><div id="shareTempTags" class="share-chips"></div></div>
         <label class="field"><span>关联传输模块任务（追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
         <label class="check"><input id="shareEnabled" type="checkbox" checked><span>启用定时追更</span></label>
       </div>
       <div class="field" style="margin-top:12px">
-        <span>TMDB 匹配（可选，用于追更进度；选择剧集后可选季）</span>
-        <div class="input-row"><input id="tmdbQuery" placeholder="输入剧名/电影名搜索"><input id="tmdbYear" placeholder="年份（可选）" style="max-width:110px"><button type="button" id="tmdbSearchBtn" class="btn ghost small">搜索 TMDB</button><button type="button" id="tmdbClearBtn" class="btn ghost small">清除选择</button></div>
-        <div id="tmdbResults" class="tmdb-results"></div>
+        <span>TMDB 匹配（可选，用于追更进度；选中剧集后自动记录全部季，按目录编号匹配季）</span>
+        <div id="tmdbSearchArea">
+          <div class="input-row"><input id="tmdbQuery" placeholder="输入剧名/电影名搜索"><input id="tmdbYear" placeholder="年份（可选）" style="max-width:110px"><button type="button" id="tmdbSearchBtn" class="btn ghost small">搜索 TMDB</button><button type="button" id="tmdbClearBtn" class="btn ghost small">清除选择</button></div>
+          <div id="tmdbResults" class="tmdb-results"></div>
+        </div>
         <div id="tmdbSelected" class="tmdb-selected hidden"></div>
       </div>
       <p id="shareFormError" class="error-text"></p>
     </div>
     <div class="modal-foot"><button type="button" class="btn ghost" data-close="shareModal">取消</button><button type="submit" class="btn primary">保存</button></div>
   </form>
+</div>
+
+<!-- 模板编辑 -->
+<div id="templateModal" class="modal hidden">
+  <form id="templateForm" class="modal-card wide">
+    <div class="modal-head"><h3 id="templateModalTitle">新建模板</h3><button type="button" class="icon-btn" data-close="templateModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="templateId">
+      <div class="form-grid">
+        <label class="field"><span>模板名称</span><input id="templateName" required placeholder="例如：我的剧集模板"></label>
+        <label class="field"><span>适用媒体类型</span><select id="templateMediaType"><option value="general">通用</option><option value="tv">电视剧</option><option value="movie">电影</option><option value="variety">综艺</option><option value="anime">动漫</option></select></label>
+        <label class="field span2"><span>说明（可选）</span><input id="templateDesc" placeholder="模板用途说明"></label>
+        <label class="field span2"><span>匹配正则（可选；留空表示模板应用于全部文件）</span><input id="templatePattern" placeholder="例如：^(\d+)"></label>
+        <label class="field span2"><span>重命名模板</span><textarea id="templateBody" rows="3" placeholder="{title}.S{season:02}E{episode:02}.{ext}"></textarea></label>
+      </div>
+      <div class="field"><span>常用标签（点击插入到光标处；季数/集数可切换补零格式）</span>
+        <div id="commonTags" class="share-chips"></div>
+        <div id="extraTags" class="share-chips"></div>
+      </div>
+      <div class="field" style="margin-top:8px"><span>实时预览（可修改样例文件名/路径）</span>
+        <div class="input-row"><input id="templateSampleName" value="怪奇物语.S01E08.1080p.mkv"><input id="templateSamplePath" value="怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv"></div>
+        <div id="templatePreviewBox" class="muted small" style="margin-top:6px">输入模板后自动预览</div>
+      </div>
+      <p id="templateFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="templateModal">取消</button><button type="submit" class="btn primary">保存模板</button></div>
+  </form>
+</div>
+
+<!-- 归档快照详情 -->
+<div id="snapshotModal" class="modal hidden">
+  <div class="modal-card extra-wide">
+    <div class="modal-head"><h3 id="snapshotTitle">追更完成快照</h3><button type="button" class="icon-btn" data-close="snapshotModal">×</button></div>
+    <div class="modal-body"><div id="snapshotBody"></div></div>
+    <div class="modal-foot"><button type="button" class="btn ghost" id="snapshotExportBtn">导出 JSON</button><button type="button" class="btn primary" data-close="snapshotModal">关闭</button></div>
+  </div>
 </div>
 
 <!-- 目录选择器 -->

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JzeroM/189pic/internal/media"
 	"github.com/JzeroM/189pic/internal/quark"
 )
 
@@ -203,5 +204,49 @@ func TestPreviewConflictsAndSeqTemplate(t *testing.T) {
 	}
 	if plan.Items[0].NewName != "怪奇物语 - 01.mp4" || plan.Items[2].NewName != "怪奇物语 - 03.mp4" {
 		t.Fatalf("seq names = %+v", plan.Items)
+	}
+}
+
+func TestTemplateNewSyntaxAndConditionals(t *testing.T) {
+	info := media.Info{MediaType: "tv", Title: "怪奇物语", OriginalTitle: "Stranger Things", Year: 2016, Season: 1, Episode: 8, EpisodeEnd: 9, Date: "2024-01-02", Quality: "1080p"}
+	ctx := Context{Task: "任务", Seq: 7, Info: info}
+	r := Rule{Template: `{title}.S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{if:year}.{year}{/if}.{ext}`}
+	out, matched, err := r.ApplyWithContext("orig.mkv", ctx)
+	if err != nil || !matched || out != "怪奇物语.S01E08-E09.2016.mkv" {
+		t.Fatalf("out=%q matched=%v err=%v", out, matched, err)
+	}
+	r = Rule{Template: `{media_type:zh}-{type}`}
+	if _, _, err := r.ApplyWithContext("a.mp4", ctx); err == nil {
+		t.Fatal("unknown token must error")
+	}
+	r = Rule{Template: `{media_type:zh}.{date:yyyyMMdd}.{orig}`}
+	out, _, err = r.ApplyWithContext("a.mp4", ctx)
+	if err != nil || out != "剧集.20240102.a.mp4" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	r = Rule{Template: `{title}{if:year}({year}){/if}`}
+	ctx.Info.Year = 0
+	out, _, err = r.ApplyWithContext("a.mp4", ctx)
+	if err != nil || out != "怪奇物语.mp4" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	r = Rule{Pattern: `^(\d+)`, Template: `S01E${1}.{ext}`}
+	out, matched, err = r.ApplyWithContext("03.mp4", Context{Task: "t", Seq: 1, Info: media.Info{Title: "x"}})
+	if err != nil || !matched || out != "S01E03.mp4" {
+		t.Fatalf("regex capture out=%q matched=%v err=%v", out, matched, err)
+	}
+	if err := (Rule{Template: `{if:year}x{/if}`}).Validate(); err != nil {
+		t.Fatalf("nested valid conditional failed: %v", err)
+	}
+	if err := (Rule{Template: `{if:year}x`}).Validate(); err == nil {
+		t.Fatal("unclosed conditional must error")
+	}
+}
+
+func TestTemplateSeasonFallbackAndDefaults(t *testing.T) {
+	r := Rule{Template: `{season:02|01}.{episode:02|00}.{task}.{ext}`}
+	out, _, err := r.ApplyWithContext("a.mp4", Context{Task: "show", Info: media.Info{Title: "x"}})
+	if err != nil || out != "01.00.show.mp4" {
+		t.Fatalf("out=%q err=%v", out, err)
 	}
 }

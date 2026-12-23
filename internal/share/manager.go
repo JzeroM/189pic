@@ -1,8 +1,4 @@
-// Package share implements scheduled Quark share-link auto-save tasks:
-// recursively scan a share, filter files by extension, save only new files
-// into a Quark folder (mirroring subdirectories), and optionally rename them
-// with a user-defined rule. Saved-file records are stored in share_saved so
-// later checks do not re-save the same file.
+// Package share implements scheduled Quark share-link auto-save tasks.
 package share
 
 import (
@@ -17,7 +13,7 @@ import (
 	"unicode"
 
 	"github.com/JzeroM/189pic/internal/logx"
-	"github.com/JzeroM/189pic/internal/meta"
+	"github.com/JzeroM/189pic/internal/media"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/rename"
 	"github.com/JzeroM/189pic/internal/store"
@@ -35,8 +31,7 @@ type Result struct {
 	Failed   int `json:"failed"`
 }
 
-// Manager schedules and runs share tasks. It is independent from the sync
-// engine and only shares the Quark client + store.
+// Manager schedules and runs share tasks.
 type Manager struct {
 	st    *store.Store
 	logs  *logx.Hub
@@ -50,9 +45,7 @@ type Manager struct {
 // New creates a manager and loads the current schedules.
 func New(st *store.Store, logs *logx.Hub, qf QuarkFunc) *Manager {
 	m := &Manager{
-		st:      st,
-		logs:    logs,
-		quark:   qf,
+		st: st, logs: logs, quark: qf,
 		running: map[int64]context.CancelFunc{},
 		sched:   map[int64]context.CancelFunc{},
 	}
@@ -179,6 +172,8 @@ func (m *Manager) CheckNow(ctx context.Context, id int64) (Result, error) {
 }
 
 func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Result, error) {
+	beforeSaved, _ := m.st.ShareSavedList(t.ID)
+	before := ComputeProgress(t, beforeSaved)
 	res, err := m.check(ctx, t)
 	now := time.Now().Unix()
 	if err != nil {
@@ -205,15 +200,41 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 	}
 	_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
 	m.logs.Info(0, "分享任务「%s」检查完成：%s", t.Name, msg)
+	// Completion snapshot on the following -> complete transition.
+	if fresh, ferr := m.st.ShareTask(t.ID); ferr == nil {
+		afterSaved, _ := m.st.ShareSavedList(t.ID)
+		after := ComputeProgress(fresh, afterSaved)
+		if !before.Complete && after.Complete {
+			m.saveSnapshot(fresh, "auto")
+		}
+	}
 	if rerr := m.reportProgress(context.Background(), t.ID); rerr != nil {
 		m.logs.Warn(0, "分享任务「%s」上报追更进度失败：%v", t.Name, rerr)
 	}
 	return res, nil
 }
 
+func (m *Manager) effectiveRule(t *store.ShareTask) (rename.Rule, bool, error) {
+	pat := strings.TrimSpace(t.RenamePattern)
+	tmpl := strings.TrimSpace(t.RenameTemplate)
+	if tmpl != "" {
+		return rename.Rule{Pattern: pat, Template: tmpl}, true, nil
+	}
+	if t.TemplateID > 0 {
+		tp, err := m.st.RenameTemplate(t.TemplateID)
+		if err == nil && tp != nil {
+			return rename.Rule{Pattern: tp.Pattern, Template: tp.Template}, true, nil
+		}
+	}
+	return rename.Rule{}, false, nil
+}
+
 type shareFile struct {
-	entry  quark.ShareEntry
-	relDir string
+	entry        quark.ShareEntry
+	srcRelDir    string
+	targetRelDir string
+	season       int
+	info         media.Info
 }
 
 type plannedFile struct {
@@ -244,6 +265,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	}
 	selFIDs := map[string]bool{}
 	selPaths := map[string]bool{}
+	numByFID := map[string]int{}
+	numByPath := map[string]int{}
+	hasNumByFID := map[string]bool{}
+	hasNumByPath := map[string]bool{}
 	for _, it := range t.SelectedItems {
 		if it.FID != "" {
 			selFIDs[it.FID] = true
@@ -251,21 +276,39 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		if it.Path != "" {
 			selPaths[it.Path] = true
 		}
+		if it.IsDir && it.Number != nil && *it.Number >= 0 {
+			if it.FID != "" {
+				numByFID[it.FID] = *it.Number
+				hasNumByFID[it.FID] = true
+			}
+			if it.Path != "" {
+				numByPath[it.Path] = *it.Number
+				hasNumByPath[it.Path] = true
+			}
+		}
 	}
 	selectionActive := len(t.SelectedItems) > 0
 	seenFIDs := map[string]bool{}
 	seenPaths := map[string]bool{}
 	visited := map[string]bool{}
 
-	// A share whose root is a single folder is flattened into the save path
-	// when no selection is active or exactly that root folder is selected.
+	rootName := ""
 	flattenSelected := false
+	flatten := false
 	if len(entries) == 1 && entries[0].IsDir && link.PdirFID == "" {
 		root := entries[0]
 		rootPath := "/" + root.Name
+		rootNum := -1
+		if hasNumByFID[root.FID] {
+			rootNum = numByFID[root.FID]
+		} else if hasNumByPath[rootPath] {
+			rootNum = numByPath[rootPath]
+		}
 		exactlyRoot := selectionActive && len(t.SelectedItems) == 1 && (selFIDs[root.FID] || selPaths[rootPath])
-		if !selectionActive || exactlyRoot {
-			flattenSelected = exactlyRoot
+		if !selectionActive || (exactlyRoot && rootNum < 0) {
+			flattenSelected = selectionActive && exactlyRoot
+			flatten = true
+			rootName = root.Name
 			seenFIDs[root.FID] = true
 			seenPaths[rootPath] = true
 			visited[root.FID] = true
@@ -277,23 +320,50 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	}
 
 	var files []shareFile
-	var walk func(list []quark.ShareEntry, relDir string, inherited bool) error
-	walk = func(list []quark.ShareEntry, relDir string, inherited bool) error {
+	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error
+	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error {
 		for _, e := range list {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			relPath := "/" + strings.TrimPrefix(path.Join(relDir, e.Name), "/")
+			relPath := "/" + strings.TrimPrefix(path.Join(srcRelDir, e.Name), "/")
 			isSel := selFIDs[e.FID] || selPaths[relPath]
 			seenFIDs[e.FID] = true
 			seenPaths[relPath] = true
 			if e.IsDir {
-				dirSelected := inherited || isSel
-				includeBranch := !selectionActive || dirSelected
+				hasNum := hasNumByFID[e.FID] || hasNumByPath[relPath]
+				num := 0
+				if hasNumByFID[e.FID] {
+					num = numByFID[e.FID]
+				} else if hasNumByPath[relPath] {
+					num = numByPath[relPath]
+				}
+				dirTarget := ""
+				dirSeason := seasonInherited
+				dirInherited := inherited || isSel
+				if hasNum {
+					// Numbered directories all flatten to saveRoot/Season N,
+					// regardless of their original location; deepest wins.
+					dirTarget = fmt.Sprintf("Season %d", num)
+					dirSeason = num
+					dirInherited = true
+				} else {
+					dirTarget = path.Join(targetRel, e.Name)
+					if dirInherited {
+						// inherited stays true for contents of selected/numbered ancestors
+					}
+				}
+				includeBranch := !selectionActive || dirInherited
 				if !includeBranch {
 					prefix := relPath + "/"
 					for p := range selPaths {
 						if strings.HasPrefix(p, prefix) {
+							includeBranch = true
+							break
+						}
+					}
+					for _, it := range t.SelectedItems {
+						if it.FID == e.FID {
 							includeBranch = true
 							break
 						}
@@ -307,7 +377,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				if err != nil {
 					return fmt.Errorf("读取分享子目录「%s」失败: %w", e.Name, err)
 				}
-				if err := walk(sub, path.Join(relDir, e.Name), dirSelected); err != nil {
+				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirInherited, dirSeason); err != nil {
 					return err
 				}
 				continue
@@ -326,13 +396,28 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				res.Skipped++
 				continue
 			}
-			files = append(files, shareFile{entry: e, relDir: relDir})
+			srcPath := path.Join(srcRelDir, e.Name)
+			info := media.Recognize(e.Name, srcPath, rootName, t.Name)
+			season := info.Season
+			if seasonInherited >= 0 {
+				season = seasonInherited
+				info.Season = seasonInherited
+			}
+			files = append(files, shareFile{
+				entry: e, srcRelDir: srcRelDir, targetRelDir: targetRel, season: season, info: info,
+			})
 		}
 		return nil
 	}
-	if err := walk(entries, "", flattenSelected); err != nil {
+	rootInherited := false
+	if flatten {
+		rootInherited = flattenSelected
+	}
+	_ = rootInherited
+	if err := walk(entries, "", "", flattenSelected || !selectionActive && flatten, -1); err != nil {
 		return res, err
 	}
+	_ = rootInherited
 	if selectionActive {
 		for _, it := range t.SelectedItems {
 			if (it.FID != "" && seenFIDs[it.FID]) || (it.Path != "" && seenPaths[it.Path]) {
@@ -346,31 +431,35 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	if len(files) == 0 {
 		return res, nil
 	}
-
-	// Resolve/create the save root once.
 	if _, err := q.EnsureDir(ctx, t.SavePath); err != nil {
 		return res, fmt.Errorf("准备保存目录失败: %w", err)
+	}
+
+	rule, hasRename, err := m.effectiveRule(t)
+	if err != nil {
+		return res, err
+	}
+	if hasRename {
+		if err := rule.Validate(); err != nil {
+			return res, err
+		}
 	}
 
 	totalSaved, err := m.st.ShareSavedCount(t.ID)
 	if err != nil {
 		return res, err
 	}
-	rule := rename.Rule{Pattern: t.RenamePattern, Template: t.RenameTemplate}
-	hasRename := strings.TrimSpace(t.RenameTemplate) != ""
-	if hasRename {
-		if err := rule.Validate(); err != nil {
-			return res, err
-		}
-	}
 	byDir := map[string][]plannedFile{}
 	var dirOrder []string
 	seq := totalSaved
+	seqBySeason := map[int]int{}
 	for _, sf := range files {
 		seq++
+		seqBySeason[sf.season]++
 		desired := sf.entry.Name
 		if hasRename {
-			newName, matched, aerr := rule.Apply(sf.entry.Name, t.Name, seq)
+			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: sf.info}
+			newName, matched, aerr := rule.ApplyWithContext(sf.entry.Name, ctxRule)
 			if aerr != nil {
 				m.logs.Warn(0, "分享任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)
 				res.Failed++
@@ -380,10 +469,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				desired = newName
 			}
 		}
-		if _, ok := byDir[sf.relDir]; !ok {
-			dirOrder = append(dirOrder, sf.relDir)
+		if _, ok := byDir[sf.targetRelDir]; !ok {
+			dirOrder = append(dirOrder, sf.targetRelDir)
 		}
-		byDir[sf.relDir] = append(byDir[sf.relDir], plannedFile{sf: sf, desired: desired})
+		byDir[sf.targetRelDir] = append(byDir[sf.targetRelDir], plannedFile{sf: sf, desired: desired})
 	}
 
 	dirFID := map[string]string{}
@@ -457,23 +546,20 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 						res.Renamed++
 					}
 				}
-				srcPath := path.Join("/", pf.sf.relDir, pf.sf.entry.Name)
+				srcPath := path.Join("/", pf.sf.srcRelDir, pf.sf.entry.Name)
 				dstPath := path.Join(targetPath, finalName)
-				episode := 0
-				if p := meta.ParseFilename(pf.sf.entry.Name); p.Episode > 0 {
-					episode = p.Episode
-				} else if p := meta.ParseFilename(finalName); p.Episode > 0 {
-					episode = p.Episode
+				episode := pf.sf.info.Episode
+				if episode == 0 {
+					if p := metaParse(pf.sf.entry.Name); p > 0 {
+						episode = p
+					} else if p := metaParse(finalName); p > 0 {
+						episode = p
+					}
 				}
 				if err := m.st.AddShareSaved(store.ShareSaved{
-					TaskID:    t.ID,
-					SrcFID:    pf.sf.entry.FID,
-					SrcPath:   srcPath,
-					DstPath:   dstPath,
-					FileName:  pf.sf.entry.Name,
-					SavedName: finalName,
-					Size:      pf.sf.entry.Size,
-					Episode:   episode,
+					TaskID: t.ID, SrcFID: pf.sf.entry.FID, SrcPath: srcPath, DstPath: dstPath,
+					FileName: pf.sf.entry.Name, SavedName: finalName, Size: pf.sf.entry.Size,
+					Season: pf.sf.season, Episode: episode,
 				}); err != nil {
 					m.logs.Warn(0, "分享任务「%s」写入转存记录失败：%v", t.Name, err)
 				}
@@ -489,13 +575,16 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	return res, nil
 }
 
+func metaParse(name string) int {
+	info := media.Recognize(name, "", "", "")
+	return info.Episode
+}
+
 func sortShareFiles(files []shareFile) {
-	// Insertion sort by relative path keeps this package dependency-free while
-	// giving a deterministic sequence for {seq}.
 	for i := 1; i < len(files); i++ {
 		for j := i; j > 0; j-- {
-			a := path.Join(files[j-1].relDir, files[j-1].entry.Name)
-			b := path.Join(files[j].relDir, files[j].entry.Name)
+			a := path.Join(files[j-1].targetRelDir, files[j-1].entry.Name)
+			b := path.Join(files[j].targetRelDir, files[j].entry.Name)
 			if a <= b {
 				break
 			}

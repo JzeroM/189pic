@@ -472,3 +472,10 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
   .modal { padding: 8px; }
   .modal-card, .modal-card.wide { max-height: calc(100vh - 16px); }
 }
+
+#integrationToken { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+@media (max-width: 560px) {
+  #integrationToken { font-size: 11px; }
+  .job-paths, .job-meta { word-break: break-word; }
+  .job-meta span { display: inline-block; max-width: 100%; }
+}
