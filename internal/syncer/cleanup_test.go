@@ -126,13 +126,19 @@ func (f *fakeQuarkTree) server(t *testing.T) *httptest.Server {
 }
 
 type fakeMeta struct {
-	total map[string]int // "title|season" → episodes
+	total map[string]int // "title|season|year" → episodes
 	kind  map[string]meta.Kind
 	err   map[string]error
+	calls []string
 }
 
-func (f *fakeMeta) Identify(_ context.Context, title string, season int) (meta.Info, error) {
-	key := fmt.Sprintf("%s|%d", strings.ToLower(title), season)
+func metaKey(title string, season, year int) string {
+	return fmt.Sprintf("%s|%d|%d", strings.ToLower(title), season, year)
+}
+
+func (f *fakeMeta) Identify(_ context.Context, title string, season, year int) (meta.Info, error) {
+	key := metaKey(title, season, year)
+	f.calls = append(f.calls, key)
 	if err, ok := f.err[key]; ok {
 		return meta.Info{}, err
 	}
@@ -186,7 +192,7 @@ func TestCleanupWaitsForSeasonFinale(t *testing.T) {
 	for i := 1; i <= 6; i++ {
 		l.markCAS(fmt.Sprintf("A/Season01/怪奇物语.S01E%02d.mkv", i))
 	}
-	e.metaID = &fakeMeta{total: map[string]int{"怪奇物语|1": 8}}
+	e.metaID = &fakeMeta{total: map[string]int{metaKey("怪奇物语", 1, 0): 8}}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
 
@@ -207,7 +213,7 @@ func TestCleanupDeletesWhenSeasonComplete(t *testing.T) {
 	for _, n := range names {
 		l.markCAS(n)
 	}
-	e.metaID = &fakeMeta{total: map[string]int{"怪奇物语|1": 8}}
+	e.metaID = &fakeMeta{total: map[string]int{metaKey("怪奇物语", 1, 0): 8}}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
 
@@ -235,7 +241,7 @@ func TestCleanupKeepsFolderWithPendingVideo(t *testing.T) {
 	e, st, tree := newCleanupFixture(t)
 	l := ledgerFor("A/Season01/怪奇物语.S01E01.mkv")
 	l.markCAS("A/Season01/怪奇物语.S01E01.mkv")
-	e.metaID = &fakeMeta{total: map[string]int{"怪奇物语|1": 8}}
+	e.metaID = &fakeMeta{total: map[string]int{metaKey("怪奇物语", 1, 0): 8}}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
 	tree.mu.Lock()
@@ -259,8 +265,8 @@ func TestCleanupMovieDeletesImmediately(t *testing.T) {
 	l := ledgerFor("深海异兽 (2020)/深海异兽.2020.libitv.mkv")
 	l.markCAS("深海异兽 (2020)/深海异兽.2020.libitv.mkv")
 	e.metaID = &fakeMeta{
-		total: map[string]int{"深海异兽|0": 0},
-		kind:  map[string]meta.Kind{"深海异兽|0": meta.KindMovie},
+		total: map[string]int{metaKey("深海异兽", 0, 2020): 0},
+		kind:  map[string]meta.Kind{metaKey("深海异兽", 0, 2020): meta.KindMovie},
 	}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
@@ -275,7 +281,7 @@ func TestCleanupUnknownMetadataKeepsEverything(t *testing.T) {
 	e, st, tree := newCleanupFixture(t)
 	l := ledgerFor("A/Season01/怪奇物语.S01E08.mkv")
 	l.markCAS("A/Season01/怪奇物语.S01E08.mkv")
-	e.metaID = &fakeMeta{err: map[string]error{"怪奇物语|1": fmt.Errorf("识别失败")}}
+	e.metaID = &fakeMeta{err: map[string]error{metaKey("怪奇物语", 1, 0): fmt.Errorf("识别失败")}}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
 	tree.mu.Lock()
@@ -299,7 +305,7 @@ func TestCleanupVanishedFinaleDoesNotBlock(t *testing.T) {
 		l.markCAS(fmt.Sprintf("A/Season01/怪奇物语.S01E%02d.mkv", i))
 	}
 	l.markVanished("A/Season01/怪奇物语.S01E08.mkv")
-	e.metaID = &fakeMeta{total: map[string]int{"怪奇物语|1": 8}}
+	e.metaID = &fakeMeta{total: map[string]int{metaKey("怪奇物语", 1, 0): 8}}
 
 	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
 	tree.mu.Lock()
@@ -316,7 +322,7 @@ func TestGroupSeasons(t *testing.T) {
 		{rel: "A/S01/怪奇物语.S01E02.mkv", name: "怪奇物语.S01E02.mkv", hasCAS: true},
 		{rel: "A/S01/怪奇物语.S01E08.mkv", name: "怪奇物语.S01E08.mkv", hasCAS: false},
 	}
-	seasons := groupSeasons(entries)
+	seasons := groupSeasons(entries, "")
 	if len(seasons) != 1 {
 		t.Fatalf("seasons = %d", len(seasons))
 	}
@@ -352,4 +358,82 @@ func mustLogs(t *testing.T) *logx.Hub {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// 同名不同年份的剧放在不同年份文件夹里：2016 版共 8 集，E08 已有 CAS，
+// 应清理；2020 版共 10 集，E08 只是中间集，必须保留等待 E10。
+func TestCleanupUsesFolderYearForSameTitle(t *testing.T) {
+	tree := newFakeQuarkTree()
+	tree.addDir("ROOT", "Y16", "某剧 (2016)")
+	tree.addDir("Y16", "S16", "Season 01")
+	tree.addDir("ROOT", "Y20", "某剧 (2020)")
+	tree.addDir("Y20", "S20", "Season 01")
+	var names []string
+	for _, spec := range []struct{ dir, fid, year string }{{"S16", "F16", "2016"}, {"S20", "F20", "2020"}} {
+		for i := 1; i <= 8; i++ {
+			name := fmt.Sprintf("某剧.S01E%02d.mkv", i)
+			tree.addFile(spec.dir, fmt.Sprintf("%s-%d", spec.fid, i), name, 1<<30)
+			names = append(names, fmt.Sprintf("某剧 (%s)/Season 01/%s", spec.year, name))
+		}
+	}
+	srv := tree.server(t)
+	q := quark.New(quark.Options{Cookie: "a=b"})
+	q.SetTestBase(srv.URL)
+	logs, _ := logx.New("")
+	e := &Engine{logs: logs}
+	st := &runState{engine: e,
+		job: &store.Job{ID: 1, SourcePath: "/夸克/剧集", Exts: "mkv", DeleteSource: true, CleanupDirs: true},
+		ar:  &ActiveRun{JobID: 1}, q: q}
+	l := ledgerFor(names...)
+	for _, n := range names {
+		l.markCAS(n)
+	}
+	fm := &fakeMeta{total: map[string]int{
+		metaKey("某剧", 1, 2016): 8,
+		metaKey("某剧", 1, 2020): 10,
+	}}
+	e.metaID = fm
+
+	e.cleanupSourceDirs(context.Background(), st, "ROOT", l)
+
+	if len(fm.calls) < 2 {
+		t.Fatalf("expected metadata lookups for both years, calls=%v", fm.calls)
+	}
+	seen16, seen20 := false, false
+	for _, c := range fm.calls {
+		switch c {
+		case metaKey("某剧", 1, 2016):
+			seen16 = true
+		case metaKey("某剧", 1, 2020):
+			seen20 = true
+		}
+	}
+	if !seen16 || !seen20 {
+		t.Fatalf("metadata must be queried with folder years, calls=%v", fm.calls)
+	}
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	if _, ok := tree.dirs["S16"]; ok {
+		t.Fatalf("2016 complete season should be deleted, dirs=%v", tree.dirs["ROOT"])
+	}
+	if _, ok := tree.dirs["S20"]; !ok {
+		t.Fatal("2020 season waiting for E10 must be kept")
+	}
+	if len(tree.dirs["S20"]) != 8 {
+		t.Fatalf("2020 videos must all stay, got %d", len(tree.dirs["S20"]))
+	}
+}
+
+func TestCheckSeasonUnknownTotalKeeps(t *testing.T) {
+	e := &Engine{logs: mustLogs(t), metaID: &fakeMeta{total: map[string]int{
+		metaKey("某剧", 1, 2020): 0,
+	}}}
+	s := &season{title: "某剧", season: 1, year: 2020, eps: map[int]bool{8: true}, maxEp: 8}
+	st := e.checkSeason(context.Background(), s, true)
+	if st.complete {
+		t.Fatalf("unknown total must not be treated as complete: %+v", st)
+	}
+	if !strings.Contains(st.reason, "总集数未知") {
+		t.Fatalf("reason = %q", st.reason)
+	}
 }

@@ -64,9 +64,10 @@ type Config struct {
 	// hybrid channel (mirrors OpenList's Link.Concurrency). 0 = default (3).
 	ReadConcurrency int `json:"readConcurrency"`
 	// MetaGating gates source deletion for TV seasons: source videos and
-	// folders are only removed once the season's final episode has its CAS
-	// (identified via Douban first, TMDB fallback). Movies delete as soon as
-	// their CAS exists. Enabled unless explicitly turned off.
+	// folders are only removed once the season's final episode has its CAS.
+	// Movies delete as soon as their CAS exists. Identification uses TMDB
+	// first when configured (Douban aliases retry TMDB, then the Douban total
+	// as fallback). Enabled unless explicitly turned off.
 	MetaGating bool `json:"metaGating"`
 	// DoubanCookie is an optional cookie string for Douban lookups.
 	DoubanCookie string `json:"doubanCookie"`
@@ -276,6 +277,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE meta_cache ADD COLUMN aliases TEXT NOT NULL DEFAULT ''`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -293,7 +295,8 @@ CREATE TABLE IF NOT EXISTS meta_cache (
   title TEXT NOT NULL,
   total_episodes INTEGER NOT NULL DEFAULT 0,
   provider TEXT NOT NULL DEFAULT '',
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  aliases TEXT NOT NULL DEFAULT ''
 );
 `)
 	return err

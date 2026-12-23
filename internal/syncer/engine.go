@@ -133,7 +133,7 @@ type Engine struct {
 // metaIdentifier is the media identification surface the engine needs
 // (implemented by *meta.Identifier and by test doubles).
 type metaIdentifier interface {
-	Identify(ctx context.Context, title string, season int) (meta.Info, error)
+	Identify(ctx context.Context, title string, season, year int) (meta.Info, error)
 }
 
 // New creates an engine and initialises clients and the scheduler.

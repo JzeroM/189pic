@@ -227,8 +227,8 @@
         </div>
 
         <div class="card">
-          <div class="card-head">元数据识别与源清理（豆瓣优先，TMDB 后备）</div>
-          <p class="muted small">用于判断「电影直接删 / 剧集要等本季最后一集生成 cas」。先用豆瓣识别（无需 Key），识别不到再用 TMDB；都识别不到时源文件保留不删，下轮自动重试。</p>
+          <div class="card-head">元数据识别与源清理（TMDB 优先，豆瓣兜底）</div>
+          <p class="muted small">用于判断「电影直接删 / 剧集要等本季最后一集生成 cas」。配置了 TMDB Key 时优先用 TMDB 集数；未命中时查豆瓣（本地按年份过滤），再用豆瓣的英文名/又名重查 TMDB，仍未命中才采用豆瓣集数。都没识别到或集数未知时源文件保留不删，下轮自动重试。</p>
           <label class="check span2">
             <input id="metaGating" type="checkbox" checked>
             <span>开启季完结门控：剧集等本季最后一集生成 cas 后，才删除源视频与源文件夹（电影仍即时删除）</span>

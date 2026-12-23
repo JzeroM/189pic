@@ -77,24 +77,25 @@ func videoBlocked(entries []quark.Entry, exts string) (blocked bool, residue int
 type season struct {
 	title   string
 	season  int
+	year    int
 	eps     map[int]bool // episodes that have a CAS
 	missing map[int]bool // episodes whose source vanished (deleted externally)
 	maxEp   int
 	samples []string
 }
 
-// groupSeasons groups the given videos by (parsed title, season).
-func groupSeasons(entries []ledgerEntry) map[string]*season {
+// groupSeasons groups the given videos by (parsed title, season, year).
+func groupSeasons(entries []ledgerEntry, sourcePath string) map[string]*season {
 	out := map[string]*season{}
 	for _, e := range entries {
-		p := meta.ParseFilename(e.name)
+		p := meta.ParsePath(sourcePath, e.rel)
 		if p.Episode <= 0 {
 			continue
 		}
-		key := strings.ToLower(p.Title) + "|" + itoaSmall(p.Season)
+		key := strings.ToLower(p.Title) + "|" + itoaSmall(p.Season) + "|" + itoaSmall(p.Year)
 		s := out[key]
 		if s == nil {
-			s = &season{title: p.Title, season: p.Season, eps: map[int]bool{}, missing: map[int]bool{}}
+			s = &season{title: p.Title, season: p.Season, year: p.Year, eps: map[int]bool{}, missing: map[int]bool{}}
 			out[key] = s
 		}
 		if e.hasCAS {
@@ -117,6 +118,7 @@ func groupSeasons(entries []ledgerEntry) map[string]*season {
 type seasonState struct {
 	title    string
 	season   int
+	year     int
 	total    int  // total episodes reported by metadata (0 = unknown)
 	haveCAS  int  // episodes with a CAS
 	maxEp    int  // highest episode number present
@@ -126,10 +128,11 @@ type seasonState struct {
 }
 
 // checkSeason decides whether a season may be deleted. When gating is off it
-// is always complete. Metadata is consulted (Douban → TMDB); a failed lookup
-// keeps the season (safe default).
+// is always complete. Metadata is consulted (TMDB first when configured,
+// Douban fallback); a failed lookup or unknown episode total keeps the season
+// (safe default).
 func (e *Engine) checkSeason(ctx context.Context, s *season, gating bool) seasonState {
-	st := seasonState{title: s.title, season: s.season, haveCAS: len(s.eps), maxEp: s.maxEp}
+	st := seasonState{title: s.title, season: s.season, year: s.year, haveCAS: len(s.eps), maxEp: s.maxEp}
 	if !gating {
 		st.complete = true
 		st.reason = "门控已关闭"
@@ -140,7 +143,7 @@ func (e *Engine) checkSeason(ctx context.Context, s *season, gating bool) season
 		st.reason = "未配置元数据识别"
 		return st
 	}
-	info, err := e.metaID.Identify(ctx, s.title, s.season)
+	info, err := e.metaID.Identify(ctx, s.title, s.season, s.year)
 	if err != nil {
 		st.reason = fmt.Sprintf("识别失败（%v），保留", shortErr(err))
 		return st
@@ -154,7 +157,8 @@ func (e *Engine) checkSeason(ctx context.Context, s *season, gating bool) season
 	}
 	total := info.TotalEpisodes
 	if total <= 0 {
-		total = s.maxEp // provider gave no count: fall back to what we saw
+		st.reason = fmt.Sprintf("%s S%02d：总集数未知，保留", info.Title, s.season)
+		return st
 	}
 	st.total = total
 	st.finalEp = total
@@ -166,7 +170,11 @@ func (e *Engine) checkSeason(ctx context.Context, s *season, gating bool) season
 	}
 	st.complete = has
 	if !st.complete {
-		st.reason = fmt.Sprintf("%s S%02d：已 %d/%d 集，等待 E%02d", info.Title, s.season, len(s.eps), total, total)
+		label := info.Title
+		if s.year > 0 {
+			label = fmt.Sprintf("%s (%d)", info.Title, s.year)
+		}
+		st.reason = fmt.Sprintf("%s S%02d：已 %d/%d 集，等待 E%02d", label, s.season, len(s.eps), total, total)
 	}
 	return st
 }
@@ -277,7 +285,7 @@ func (e *Engine) cleanupSourceDirs(ctx context.Context, st *runState, rootID str
 					e.logs.Info(st.ar.RunID, "源目录保留：%s 未生成 cas", en.Name)
 				}
 			}
-			serials := groupSeasons(here)
+			serials := groupSeasons(here, job.SourcePath)
 			allSeasonsDone := true
 			for _, s := range serials {
 				state := e.checkSeason(ctx, s, gating)

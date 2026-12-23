@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// TMDBClient identifies titles via The Movie Database. It is the fallback for
-// titles Douban cannot resolve (needs an API key, free at themoviedb.org).
+// TMDBClient identifies titles via The Movie Database. When configured it is
+// the preferred provider for episode counts.
 type TMDBClient struct {
 	base  string
 	hc    *http.Client
@@ -52,11 +52,14 @@ func (c *TMDBClient) ProxyURL() string {
 }
 
 type tmdbResult struct {
-	ID            int    `json:"id"`
-	Name          string `json:"name"`
-	OriginalName  string `json:"original_name"`
-	Title         string `json:"title"`
-	OriginalTitle string `json:"original_title"`
+	ID            int     `json:"id"`
+	Name          string  `json:"name"`
+	OriginalName  string  `json:"original_name"`
+	Title         string  `json:"title"`
+	OriginalTitle string  `json:"original_title"`
+	FirstAirDate  string  `json:"first_air_date"`
+	ReleaseDate   string  `json:"release_date"`
+	Popularity    float64 `json:"popularity"`
 }
 
 type tmdbSearchResp struct {
@@ -70,32 +73,72 @@ type tmdbSeasonResp struct {
 	} `json:"episodes"`
 }
 
-// Identify classifies a title and resolves the season episode count.
-func (c *TMDBClient) Identify(ctx context.Context, title string, season int) (Info, error) {
-	// TV first: a title with an explicit season is almost certainly a series.
-	tv, err := c.searchTV(ctx, title)
+// Identify classifies a title/season/year and resolves the episode count.
+// season > 0 (a series-like file) searches TV first, then movie; season == 0
+// (a movie-like file) searches movie first, then TV. A TV hit with no episode
+// count for the requested season is treated as a miss so the caller can try
+// Douban.
+func (c *TMDBClient) Identify(ctx context.Context, title string, season, year int) (Info, error) {
+	if season > 0 {
+		tv, err := c.searchTV(ctx, title, year)
+		if err != nil {
+			return Info{}, err
+		}
+		if res, ok := pickTV(tv, title, year); ok {
+			total := c.seasonEpisodes(ctx, res.ID, season)
+			if total <= 0 {
+				return Info{}, fmt.Errorf("TMDB 未给出 S%02d 集数：%s", season, title)
+			}
+			return Info{
+				Kind:          KindTV,
+				Title:         displayTitle(res.Name, res.OriginalName, title),
+				Season:        season,
+				TotalEpisodes: total,
+				Provider:      "tmdb",
+			}, nil
+		}
+		// A TV-looking file without a TMDB TV match is treated as a miss so
+		// the caller can ask Douban (and retry TMDB with Douban aliases).
+		return Info{}, fmt.Errorf("TMDB 未找到剧集：%s", title)
+	}
+
+	// Movie-like file: try movie first, then TV as a fallback.
+	mov, err := c.searchMovie(ctx, title, year)
 	if err != nil {
 		return Info{}, err
 	}
-	if len(tv) > 0 {
-		id := pickTV(tv, title)
-		total := c.seasonEpisodes(ctx, tv[id].ID, season)
+	if res, ok := pickMovie(mov, title, year); ok {
+		return Info{
+			Kind:     KindMovie,
+			Title:    displayTitle(res.Title, res.OriginalTitle, title),
+			Provider: "tmdb",
+		}, nil
+	}
+	tv, terr := c.searchTV(ctx, title, year)
+	if terr != nil {
+		return Info{}, terr
+	}
+	if res, ok := pickTV(tv, title, year); ok {
+		total := c.seasonEpisodes(ctx, res.ID, 1)
 		return Info{
 			Kind:          KindTV,
-			Title:         title,
+			Title:         displayTitle(res.Name, res.OriginalName, title),
 			Season:        season,
 			TotalEpisodes: total,
 			Provider:      "tmdb",
 		}, nil
 	}
-	mov, err := c.searchMovie(ctx, title)
-	if err != nil {
-		return Info{}, err
-	}
-	if len(mov) > 0 {
-		return Info{Kind: KindMovie, Title: title, Provider: "tmdb"}, nil
-	}
 	return Info{}, fmt.Errorf("TMDB 未找到：%s", title)
+}
+
+func displayTitle(primary, original, fallback string) string {
+	if strings.TrimSpace(primary) != "" {
+		return primary
+	}
+	if strings.TrimSpace(original) != "" {
+		return original
+	}
+	return fallback
 }
 
 func (c *TMDBClient) get(ctx context.Context, path string, q url.Values, out any) error {
@@ -135,8 +178,11 @@ func (c *TMDBClient) getWithBase(ctx context.Context, base, path string, q url.V
 	return json.Unmarshal(body, out)
 }
 
-func (c *TMDBClient) searchTV(ctx context.Context, title string) ([]tmdbResult, error) {
+func (c *TMDBClient) searchTV(ctx context.Context, title string, year int) ([]tmdbResult, error) {
 	q := url.Values{"query": {title}, "language": {"zh-CN"}}
+	if year > 0 {
+		q.Set("first_air_date_year", strconv.Itoa(year))
+	}
 	if strings.Count(c.key, ".") != 2 {
 		q.Set("api_key", c.key)
 	}
@@ -147,8 +193,11 @@ func (c *TMDBClient) searchTV(ctx context.Context, title string) ([]tmdbResult, 
 	return resp.Results, nil
 }
 
-func (c *TMDBClient) searchMovie(ctx context.Context, title string) ([]tmdbResult, error) {
+func (c *TMDBClient) searchMovie(ctx context.Context, title string, year int) ([]tmdbResult, error) {
 	q := url.Values{"query": {title}, "language": {"zh-CN"}}
+	if year > 0 {
+		q.Set("year", strconv.Itoa(year))
+	}
 	if strings.Count(c.key, ".") != 2 {
 		q.Set("api_key", c.key)
 	}
@@ -175,29 +224,73 @@ func (c *TMDBClient) seasonEpisodes(ctx context.Context, tvID, season int) int {
 	return len(resp.Episodes)
 }
 
-// pickTV chooses the search result whose name matches the query best
-// (exact > contains > first).
-func pickTV(results []tmdbResult, title string) int {
-	low := strings.ToLower(strings.TrimSpace(title))
-	best, bestScore := 0, -1
-	for i, r := range results {
-		score := 0
-		for _, n := range []string{r.Name, r.OriginalName} {
-			nl := strings.ToLower(n)
-			switch {
-			case nl == low:
-				score = 3
-			case nl != "" && (strings.Contains(nl, low) || strings.Contains(low, nl)):
-				if score < 2 {
-					score = 2
-				}
+// pickResult chooses the best title+year match. It returns false when no
+// result matches the title or when every title match has a known different
+// year (avoids grabbing an arbitrary first search hit).
+func pickResult(results []tmdbResult, names func(tmdbResult) []string, date func(tmdbResult) string, title string, year int) (tmdbResult, bool) {
+	var best tmdbResult
+	bestEff := -1
+	bestPop := -1.0
+	for _, r := range results {
+		score := nameMatchScore(names(r), title)
+		if score <= 0 {
+			continue
+		}
+		y := yearFromText(date(r))
+		eff := score
+		if year > 0 {
+			if y != 0 && y != year {
+				continue
+			}
+			if y == year {
+				eff += 10 // a matching year outranks an unknown-year candidate
 			}
 		}
-		if score > bestScore {
-			best, bestScore = i, score
+		if eff > bestEff || (eff == bestEff && r.Popularity > bestPop) {
+			best, bestEff, bestPop = r, eff, r.Popularity
+		}
+	}
+	if bestEff < 0 {
+		return tmdbResult{}, false
+	}
+	return best, true
+}
+
+func nameMatchScore(names []string, title string) int {
+	q := normalizeTitle(title)
+	if q == "" {
+		return 0
+	}
+	best := 0
+	for _, n := range names {
+		nn := normalizeTitle(n)
+		if nn == "" {
+			continue
+		}
+		if nn == q {
+			return 3
+		}
+		if strings.Contains(nn, q) || strings.Contains(q, nn) {
+			if best < 2 {
+				best = 2
+			}
 		}
 	}
 	return best
+}
+
+func pickTV(results []tmdbResult, title string, year int) (tmdbResult, bool) {
+	return pickResult(results,
+		func(r tmdbResult) []string { return []string{r.Name, r.OriginalName} },
+		func(r tmdbResult) string { return r.FirstAirDate },
+		title, year)
+}
+
+func pickMovie(results []tmdbResult, title string, year int) (tmdbResult, bool) {
+	return pickResult(results,
+		func(r tmdbResult) []string { return []string{r.Title, r.OriginalTitle} },
+		func(r tmdbResult) string { return r.ReleaseDate },
+		title, year)
 }
 
 // BuildProxyURL assembles a proxy URL from the settings form fields

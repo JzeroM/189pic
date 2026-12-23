@@ -598,16 +598,19 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			gating = e.st.Config().MetaGating
 		}
 		if e.metaEnabled() && gating {
-			p := meta.ParseFilename(f.entry.Name)
+			p := meta.ParseFilenameInPath(job.SourcePath, f.relDir, f.entry.Name)
 			if p.Episode > 0 {
 				season := p.Season
-				info, err := e.metaID.Identify(ctx, p.Title, season)
+				info, err := e.metaID.Identify(ctx, p.Title, season, p.Year)
 				switch {
 				case err != nil:
 					e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
 				case info.Kind == meta.KindTV && info.TotalEpisodes > 0 && p.Episode < info.TotalEpisodes:
-					e.logs.Info(ar.RunID, "源文件保留（%s S%02d 共 %d 集，已生成本集 E%02d，等待 E%02d）：%s",
-						info.Title, season, info.TotalEpisodes, p.Episode, info.TotalEpisodes, f.entry.Name)
+					e.logs.Info(ar.RunID, "源文件保留（%s S%02d 共 %d 集，已生成本集 E%02d，等待 E%02d，来源 %s）：%s",
+						info.Title, season, info.TotalEpisodes, p.Episode, info.TotalEpisodes, info.Provider, f.entry.Name)
+				case info.Kind == meta.KindTV && info.TotalEpisodes <= 0:
+					e.logs.Warn(ar.RunID, "源文件保留（%s S%02d 总集数未知，来源 %s）：%s",
+						info.Title, season, info.Provider, f.entry.Name)
 				default:
 					// Movie, or a series whose final episode this is.
 					if err := st.q.Delete(ctx, f.entry.FID); err != nil {
@@ -616,7 +619,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 						e.logs.Info(ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
 					}
 				}
-			} else if _, err := e.metaID.Identify(ctx, p.Title, 0); err != nil {
+			} else if _, err := e.metaID.Identify(ctx, p.Title, 0, p.Year); err != nil {
 				e.logs.Warn(ar.RunID, "源文件保留（元数据识别失败：%v）：%s", shortErr(err), f.entry.Name)
 			} else {
 				if err := st.q.Delete(ctx, f.entry.FID); err != nil {

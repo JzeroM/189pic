@@ -330,10 +330,16 @@ func TestMetaCacheRoundTrip(t *testing.T) {
 	if _, ok := c.Get("x|1"); ok {
 		t.Fatal("unexpected cache hit")
 	}
-	c.Put("x|1", meta.Info{Kind: meta.KindTV, Title: "x", TotalEpisodes: 8, Provider: "douban"})
+	c.Put("x|1", meta.Info{
+		Kind: meta.KindTV, Title: "x", TotalEpisodes: 8, Provider: "douban",
+		Aliases: []string{"Stranger Things", "怪奇物语"},
+	})
 	got, ok := c.Get("x|1")
 	if !ok || got.TotalEpisodes != 8 || got.Kind != meta.KindTV {
 		t.Fatalf("cache round trip: %+v %v", got, ok)
+	}
+	if len(got.Aliases) != 2 || got.Aliases[0] != "Stranger Things" || got.Aliases[1] != "怪奇物语" {
+		t.Fatalf("cache aliases = %v", got.Aliases)
 	}
 }
 
@@ -415,5 +421,44 @@ VALUES('旧任务', '/a', '/b', 'mkv', 1, 1);`)
 	}
 	if len(jobs) != 1 || jobs[0].Name != "旧任务" || jobs[0].IncludeRules != "" {
 		t.Fatalf("legacy job migration = %+v", jobs)
+	}
+}
+
+func TestLegacyMetaCacheMigratesAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-cache.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+CREATE TABLE meta_cache (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  total_episodes INTEGER NOT NULL DEFAULT 0,
+  provider TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO meta_cache(key, kind, title, total_episodes, provider, updated_at)
+VALUES('old|1', 'tv', '旧缓存', 8, 'douban', strftime('%s','now'));`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	defer st.Close()
+	c := st.MetaCache()
+	got, ok := c.Get("old|1")
+	if !ok || got.TotalEpisodes != 8 || len(got.Aliases) != 0 {
+		t.Fatalf("legacy cache row = %+v %v", got, ok)
+	}
+	c.Put("new|1", meta.Info{Kind: meta.KindTV, Title: "新缓存", TotalEpisodes: 9, Provider: "douban", Aliases: []string{"Alias"}})
+	got, ok = c.Get("new|1")
+	if !ok || len(got.Aliases) != 1 || got.Aliases[0] != "Alias" {
+		t.Fatalf("aliases after migration = %+v %v", got, ok)
 	}
 }
