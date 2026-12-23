@@ -143,9 +143,10 @@ func New(st *store.Store, logs *logx.Hub) *Engine {
 		cooldownUntil: map[string]time.Time{},
 		started:       time.Now(),
 	}
-	cleanupSpill(spillDir(dataDir)) // 上次进程被硬杀（OOM/断电）可能留下孤儿 spill 文件
-	cleanupSpill(os.TempDir())      // 旧版本溢出到系统临时目录，一并清理
-	logMemHint(logs)                // 小内存主机提示
+	cleanupSpill(spillDir(dataDir))               // 上次进程被硬杀（OOM/断电）可能留下孤儿 spill 文件
+	cleanupSpill(os.TempDir())                    // 旧版本溢出到系统临时目录，一并清理
+	cleanupCheckpoints(dataDir, checkpointMaxAge) // 断点检查点过期清理
+	logMemHint(logs)                              // 小内存主机提示
 	e.ReloadClients()
 	_ = st.FailRunningRuns()
 	e.ReloadScheduler()

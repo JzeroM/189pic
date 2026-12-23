@@ -105,6 +105,27 @@ func NewReader(src io.Reader, plan *Plan) *Reader {
 	return &Reader{src: src, plan: plan}
 }
 
+// ResumeReader wraps src for a transfer resumed at washed-space offset
+// （断点续传）：body bytes continue from that offset（body 与 washed 偏移在
+// 尾段之前一一对应），the tail resumes at offset-SourceSize. offset must
+// not exceed FinalSize and should land on a slice boundary.
+func ResumeReader(src io.Reader, plan *Plan, offset int64) *Reader {
+	r := NewReader(src, plan)
+	r.readSrc = offset
+	if r.readSrc > plan.SourceSize {
+		r.readSrc = plan.SourceSize
+	}
+	tail := offset - r.readSrc
+	if tail < 0 {
+		tail = 0
+	}
+	if tail > int64(len(plan.Tail)) {
+		tail = int64(len(plan.Tail))
+	}
+	r.tailOff = int(tail)
+	return r
+}
+
 // Read implements io.Reader.
 func (r *Reader) Read(p []byte) (int, error) {
 	if len(p) == 0 {

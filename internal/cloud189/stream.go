@@ -73,6 +73,12 @@ type UploadSession struct {
 	SliceSize int64
 }
 
+// ID returns the server-side upload session id (断点续传检查点用)。
+func (s *UploadSession) ID() string { return s.uploadFileID }
+
+// SliceSizeIs reports the slice size the endpoint actually accepted.
+func (s *UploadSession) SliceSizeIs() int64 { return s.sliceSize }
+
 // InvalidPartSizeError means the endpoint rejected the requested slice size.
 type InvalidPartSizeError struct {
 	SliceSize int64
@@ -109,6 +115,22 @@ func (c *Client) BeginUpload(ctx context.Context, parentID, name string, size, s
 // accepted by the endpoint.
 func (c *Client) BeginUploadWithSize(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, int64, error) {
 	return c.beginUpload(ctx, parentID, name, size, sliceSize)
+}
+
+// RestoreUploadSession rebuilds a session from a previous initMultiUpload
+// （断点续传）: no init call — the server tracks accepted parts per
+// uploadFileID, so missing parts are re-PUT with their digests and Commit
+// finalizes as usual. If the session has expired server-side the resumed
+// part PUTs fail and the caller falls back to a fresh full transfer.
+func (c *Client) RestoreUploadSession(uploadFileID string, size, sliceSize int64) *UploadSession {
+	return &UploadSession{
+		c:            c,
+		fileURL:      c.uploadBase + "/person",
+		uploadFileID: uploadFileID,
+		size:         size,
+		sliceSize:    sliceSize,
+		SliceSize:    sliceSize,
+	}
 }
 
 func (c *Client) beginUpload(ctx context.Context, parentID, name string, size, sliceSize int64) (*UploadSession, int64, error) {

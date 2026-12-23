@@ -41,6 +41,11 @@ type streamFixture struct {
 	putGate    <-chan struct{} // if set, PUT replies wait until closed
 	putStarted chan<- struct{} // notified after a PUT body is received
 	failPut    bool
+	// failPutPart 按分片号注入 500（断点续传测试用）。值为剩余失败次数：
+	// 1 = 只在第一次 PUT 失败、续传时放行；UploadPart 内部有 3 次重试，
+	// 所以「持久失败（会话失效）」要写 ≥3。
+	failPutPart map[int]int
+	partQueue   []int
 
 	// putBodyDelay, when > 0, sleeps after each 4 KiB read while consuming a
 	// PUT body — simulates a slow upload link so the downloader legitimately
@@ -91,6 +96,9 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 		case strings.HasSuffix(r.URL.Path, "/getMultiUploadUrls"):
 			// Decrypt the AES-ECB params to learn which parts were requested.
 			parts := decryptParts(r.URL.Query().Get("params"))
+			fx.mu.Lock()
+			fx.partQueue = append(fx.partQueue, parts...) // /put 出队得到分片号（顺序请求下 1:1）
+			fx.mu.Unlock()
 			fmt.Fprint(w, `{"code":"","uploadUrls":{`)
 			for i, pn := range parts {
 				if i > 0 {
@@ -113,6 +121,15 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 				}
 			}
 			fx.mu.Lock()
+			part := 0
+			if len(fx.partQueue) > 0 {
+				part = fx.partQueue[0]
+				fx.partQueue = fx.partQueue[1:]
+			}
+			failPart := fx.failPutPart[part] > 0
+			if failPart {
+				fx.failPutPart[part]--
+			}
 			fx.putParts[len(fx.putParts)+1] = b.Len()
 			fx.mu.Unlock()
 			if fx.putStarted != nil {
@@ -128,7 +145,7 @@ func newStreamFixture(t *testing.T, payload []byte, rapid bool) (*streamFixture,
 					return
 				}
 			}
-			if fx.failPut {
+			if fx.failPut || failPart {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}

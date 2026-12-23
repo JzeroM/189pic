@@ -16,9 +16,11 @@ package cas
 import (
 	"bytes"
 	"crypto/md5"
+	"encoding"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"strconv"
@@ -283,6 +285,112 @@ func (w *Hasher) finishSlice() {
 	w.currentSliceSize = 0
 }
 
+// HasherSnapshot is the serializable hasher state right after a slice
+// finished hashing（断点续传）：恢复后无需重读已哈希前缀即可继续计算摘要。
+//
+// SliceMD5s/SliceB64s are the NOT-yet-serialized, append-only prefix form:
+// the hasher keeps them shared (no per-slice copy — a 1999-part file would
+// otherwise retain ~160 MB of duplicated digest lists), and the checkpoint
+// writer only materialises them when it persists. See DigestPrefix below.
+type HasherSnapshot struct {
+	FileMD5State []byte   `json:"fileMd5State"` // md5.MarshalBinary 的内部状态
+	SliceMD5s    []string `json:"sliceMd5s"`    // 已完成分片的十六进制大写摘要（前 Done 项有效）
+	SliceB64s    []string `json:"sliceB64s"`    // 已完成分片的 base64(raw md5)（前 Done 项有效）
+	Done         int      `json:"done"`         // 快照时刻已完成的分片数（有效前缀长度）
+	Written      int64    `json:"written"`      // 已哈希字节数
+}
+
+// Snapshot captures the hasher state at a slice boundary. Call it when
+// currentSliceSize == 0 (right after a slice finished hashing); it returns
+// nil when the runtime cannot serialize the md5 state (caller skips the
+// checkpoint, transfer keeps working).
+//
+// The returned slice lists alias the hasher's own append-only storage and
+// carry Done as their valid prefix; Snapshot is cheap (no digest copying).
+func (w *Hasher) Snapshot() *HasherSnapshot {
+	m, ok := w.fileHash.(encoding.BinaryMarshaler)
+	if !ok {
+		return nil
+	}
+	st, err := m.MarshalBinary()
+	if err != nil {
+		return nil
+	}
+	return &HasherSnapshot{
+		FileMD5State: st,
+		SliceMD5s:    w.sliceMD5s,
+		SliceB64s:    w.sliceB64s,
+		Done:         len(w.sliceMD5s),
+		Written:      w.written,
+	}
+}
+
+// DigestPrefix returns the snapshots' digest lists truncated to Done,
+// backed by a fresh copy that is safe to keep after the hasher moves on
+// (the checkpoint writer calls it right before persisting).
+func (s *HasherSnapshot) DigestPrefix() (md5s, b64s []string) {
+	n := s.Done
+	if n > len(s.SliceMD5s) {
+		n = len(s.SliceMD5s)
+	}
+	if n > len(s.SliceB64s) {
+		n = len(s.SliceB64s)
+	}
+	return append([]string(nil), s.SliceMD5s[:n]...), append([]string(nil), s.SliceB64s[:n]...)
+}
+
+// Trim returns a snapshot whose slice lists hold exactly the valid prefix,
+// suitable for serialisation (json.Marshal must not see shared backing).
+func (s *HasherSnapshot) Trim() *HasherSnapshot {
+	md5s, b64s := s.DigestPrefix()
+	return &HasherSnapshot{
+		FileMD5State: s.FileMD5State,
+		SliceMD5s:    md5s,
+		SliceB64s:    b64s,
+		Done:         len(md5s),
+		Written:      s.Written,
+	}
+}
+
+// Restore continues hashing from a snapshot taken at a slice boundary.
+// Fully-hashed data whose last slice is short (the regular EOF case) is
+// accepted too: written must equal Done*sliceSize + the pending slice bytes.
+func (w *Hasher) Restore(s *HasherSnapshot) error {
+	if s == nil || len(s.FileMD5State) == 0 {
+		return errors.New("哈希快照为空")
+	}
+	um, ok := w.fileHash.(encoding.BinaryUnmarshaler)
+	if !ok {
+		return errors.New("哈希器不支持状态恢复")
+	}
+	md5s, b64s := s.DigestPrefix()
+	if len(md5s) != len(b64s) {
+		return fmt.Errorf("哈希快照损坏：分片摘要 %d 条，base64 %d 条", len(md5s), len(b64s))
+	}
+	done := int64(len(md5s))
+	// 合法快照满足：written ∈ [(done-1)*sliceSize, done*sliceSize]，
+	// 即「第 done 片（可能不满）刚刚计入摘要」或「恰好停在 done 片边界」。
+	lo := (done - 1) * w.sliceSize
+	if done == 0 {
+		lo = 0
+	}
+	if s.Written < lo || s.Written > done*w.sliceSize {
+		return fmt.Errorf("哈希快照与分片大小不符：written=%d，已完成 %d 片", s.Written, done)
+	}
+	if s.Written == lo && done > 0 {
+		return fmt.Errorf("哈希快照停在不完整分片中间：written=%d，已完成 %d 片", s.Written, done)
+	}
+	if err := um.UnmarshalBinary(s.FileMD5State); err != nil {
+		return err
+	}
+	w.sliceMD5s = md5s
+	w.sliceB64s = b64s
+	w.written = s.Written
+	w.currentSliceSize = 0
+	w.sliceHash.Reset()
+	return nil
+}
+
 // Sum returns the lower-case file MD5 and the 189 slice MD5.
 func (w *Hasher) Sum() (fileMD5, sliceMD5 string, size int64) {
 	if w.written > w.sliceSize && w.currentSliceSize > 0 {
@@ -323,6 +431,11 @@ func (w *Hasher) finalize() {
 		w.finishSlice()
 	}
 }
+
+// Finalize flushes a pending short tail slice so the hasher sits exactly on
+// a slice boundary (断点续传：末片不满时取快照前调用)。Idempotent: calling it
+// twice (or on an already-finished stream) changes nothing.
+func (w *Hasher) Finalize() { w.finalize() }
 
 // SliceMD5s returns the upper-case MD5 of every slice in order, the
 // "slice_md5s" list of the upstream CAS payload. A file that fits in one

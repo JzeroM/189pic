@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/base64"
@@ -57,10 +58,11 @@ const stallHintTimeout = 20 * time.Second
 // uploadJob is one hashed slice handed from the sequential reader to an upload
 // worker (upstream 189pc's Before → Do split).
 type uploadJob struct {
-	part int
-	blk  block
-	b64  string // base64(raw slice md5), the 189 partInfo digest
-	size int64
+	part     int
+	blk      block
+	b64      string // base64(raw slice md5), the 189 partInfo parameter
+	size     int64
+	md5State *cas.HasherSnapshot // 分片边界处的哈希快照（断点续传检查点用）
 }
 
 // streamTransferOrdered mirrors upstream OpenList's 189pc StreamUpload flow:
@@ -81,6 +83,23 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	if size <= 0 || sliceSize <= 0 {
 		return nil, fmt.Errorf("无效的文件大小: %d", size)
 	}
+
+	// ---- 断点续传检查点（方案 b）----
+	// 一次失败的传输会留下「189 上传会话 + 已接受分片 + 哈希中间态 + 洗码
+	// 计划」。与本文件完全匹配时恢复续传（已接受分片不作废），否则全新开始。
+	// 检查点键含源文件大小/修改时间：源一变键就变，旧检查点自然失效。
+	cpKey := checkpointKey(f.src, size, f.entry.Modified.UnixMilli())
+	var cp *transferCheckpoint
+	if cp, _ = loadCheckpoint(e.dataDir, cpKey); cp != nil {
+		if cp.Size != size || cp.SrcMtime != f.entry.Modified.UnixMilli() || cp.SrcPath != f.src || cp.SliceSize <= 0 {
+			cp = nil // 与本文件不一致，丢弃
+		} else if (cp.WashPlan == nil) != (washPlan == nil) {
+			cp = nil // 洗码开关与检查点不一致，丢弃
+		} else if cp.WashPlan != nil {
+			washPlan = cp.WashPlan // 复用存储的洗码计划：内容指纹与已传分片一致
+		}
+	}
+
 	// The upload entity (and the .cas) uses the washed size when enabled; the
 	// source is still read at its original size.
 	finalSize := size
@@ -106,22 +125,71 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	info := quark.DownloadInfo{URL: link, Header: headers}
 
 	ar.setFileDetail(rel, "初始化上传会话…", "link")
-	session, acceptedSlice, err := c.BeginUploadWithSize(ctx, parentID, f.entry.Name, finalSize, sliceSize)
-	if err != nil {
-		return nil, err
-	}
-	if acceptedSlice > 0 && acceptedSlice != sliceSize {
-		// The endpoint rejected the preferred slice size; adopt the accepted
-		// one so part count, digests and partInfo all agree.
-		e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
-			f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
-		sliceSize = acceptedSlice
+	var session *cloud189.UploadSession
+	var resumed bool
+	var acceptedBefore int64
+	if cp != nil {
+		// 断点续传：不重新 init——服务端按 uploadFileID 记录已收分片，
+		// 恢复会话后缺失分片按原摘要补传即可。
+		session = c.RestoreUploadSession(cp.UploadFileID, cp.Size, cp.SliceSize)
+		acceptedBefore = cp.Accepted
+		resumed = true
+	} else {
+		var acceptedSlice int64
+		var err error
+		session, acceptedSlice, err = c.BeginUploadWithSize(ctx, parentID, f.entry.Name, finalSize, sliceSize)
+		if err != nil {
+			return nil, err
+		}
+		if acceptedSlice > 0 && acceptedSlice != sliceSize {
+			// The endpoint rejected the preferred slice size; adopt the accepted
+			// one so part count, digests and partInfo all agree.
+			e.logs.Warn(ar.RunID, "%s：分片大小 %s 不被接受，改用 %s",
+				f.entry.Name, humanBytes(sliceSize), humanBytes(acceptedSlice))
+			sliceSize = acceptedSlice
+		}
 	}
 	rapid := session.Rapid
+	sliceSize = session.SliceSize
 	partCount := cas.ExpectedParts(finalSize, sliceSize)
+	if resumed {
+		age := time.Since(time.Unix(cp.SessionCreated, 0)).Round(time.Second)
+		e.logs.Info(ar.RunID, "%s：检测到断点（已接受 %d/%d 片），续传中（会话已存活 %s）",
+			f.entry.Name, acceptedBefore, partCount, age)
+		ar.setFileDetail(rel, fmt.Sprintf("断点续传（已接受 %d/%d 片）", acceptedBefore, partCount), "link")
+	}
 	if rapid {
 		ar.setRapid(true)
 		e.logs.Info(ar.RunID, "⚡ 命中秒传：%s（云端已有相同内容，跳过上传）", f.entry.Name)
+	}
+
+	// 断点检查点：非秒传且数据目录可用时启用（每接受一个分片原子落盘，
+	// 连续前缀推进）。秒传不产生检查点。
+	var cpState *transferCheckpoint
+	var cpMu sync.Mutex
+	var cpWritten int64 // 已写入检查点的最大连续前缀
+	var partTried, partOK int32
+	var partSnap = map[int]*cas.HasherSnapshot{}
+	var acceptedPartsSet = map[int]bool{}
+	if !rapid && e.dataDir != "" {
+		if resumed && cp != nil {
+			cpState = cp
+			cpWritten = cp.Accepted
+			// 已接受分片的前缀要先播种，否则本次补齐 2..N 时前缀永远推不动。
+			for p := int64(1); p <= cp.Accepted; p++ {
+				acceptedPartsSet[int(p)] = true
+			}
+		} else {
+			cpState = &transferCheckpoint{
+				SrcPath:        f.src,
+				Size:           size,
+				SrcMtime:       f.entry.Modified.UnixMilli(),
+				UploadFileID:   session.ID(),
+				SliceSize:      sliceSize,
+				WashPlan:       washPlan,
+				SessionCreated: time.Now().Unix(),
+			}
+		}
 	}
 
 	upWorkers := clampUploadWorkers(threads)
@@ -134,6 +202,30 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		downKB, upKB = cfg.DownLimitKbps, cfg.UpLimitKbps
 		minFreeMB, maxConn = cfg.MinFreeMemMB, cfg.MaxConn
 	}
+	// 断点续传偏移：washedStart = 已哈希的洗码流字节数（检查点哈希快照的
+	// Written 精确值）；rawStart = 对应的源流偏移（尾段不来自网络）。
+	var rawStart, washedStart int64
+	if resumed && cp != nil && cp.Hasher != nil {
+		washedStart = cp.Hasher.Written
+		if washedStart > finalSize {
+			washedStart = finalSize
+		}
+		rawStart = washedStart
+		if rawStart > size {
+			rawStart = size
+		}
+		// 不变式：已接受分片（acceptedBefore）必须已被哈希覆盖。哈希可以
+		// 领先于上传（预取窗口），但不能落后——否则会跳过未哈希的数据。
+		// 检查点自相矛盾时直接丢弃并让上层退避重来，避免在恢复的旧会话上
+		// 做全量重传（会话与服务端状态会不一致）。
+		if floorBoundary := acceptedBefore * cp.SliceSize; washedStart < floorBoundary {
+			removeCheckpoint(e.dataDir, cpKey)
+			e.logs.Warn(ar.RunID, "%s：断点数据不一致（哈希 %d < 已接受 %d 片），丢弃检查点后重试",
+				f.entry.Name, washedStart, acceptedBefore)
+			return nil, fmt.Errorf("断点检查点不一致，已丢弃，稍后重试")
+		}
+	}
+
 	window := streamWindow(preferredWindow, upWorkers)
 	budget := memBudget(preferredBudget)
 	if minFreeMB > 0 {
@@ -185,6 +277,10 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		failErr   error
 		failOnce  sync.Once
 	)
+	if resumed {
+		downBytes.Store(rawStart)
+		upBytes.Store(washedStart)
+	}
 	fail := func(err error) {
 		failOnce.Do(func() {
 			failErr = err
@@ -242,7 +338,18 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}()
 	defer close(progressDone)
 
+	// 断点续传：恢复哈希中间态（已接受分片不再重读重算）
 	hasher := cas.NewHasher(sliceSize)
+	if resumed {
+		if err := hasher.Restore(cp.Hasher); err != nil {
+			// 哈希状态与分片对不上：不能在这条旧会话上「全量重传」（服务端
+			// 已收了部分分片，摘要必然对不上），直接丢弃检查点让上层退避后
+			// 走全新会话，正确性优先。
+			removeCheckpoint(e.dataDir, cpKey)
+			e.logs.Warn(ar.RunID, "%s：断点哈希恢复失败，丢弃检查点后重试：%v", f.entry.Name, err)
+			return nil, fmt.Errorf("断点检查点损坏，已丢弃，稍后重试: %w", err)
+		}
+	}
 	store := newBlockStore(budget, spillDir(e.dataDir))
 	// 落盘读写失败（磁盘满/只读等）原本会被分块重试和断点续传完全吞掉，
 	// 表现为龟速；限频 WARN 让它们一眼可见。
@@ -266,12 +373,35 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 				defer upWg.Done()
 				for job := range jobCh {
 					rc := &seekCounter{ctx: tCtx, r: job.blk.Reader(), counter: &upBytes, lim: upLim}
+					atomic.AddInt32(&partTried, 1)
 					err := session.UploadPart(tCtx, job.part, job.b64, rc, job.size)
 					store.Put(job.blk)
 					releaseSlot()
 					if err != nil {
 						fail(fmt.Errorf("上传分片 %d 失败: %w", job.part, err))
 						return
+					}
+					atomic.AddInt32(&partOK, 1)
+					// 断点检查点：推进连续前缀并原子落盘（每分片一次，KB 级）。
+					// 已接受分片集合允许乱序完成，检查点只推进最大连续前缀。
+					if cpState != nil && job.md5State != nil {
+						cpMu.Lock()
+						partSnap[job.part] = job.md5State
+						acceptedPartsSet[job.part] = true
+						k := 0
+						for acceptedPartsSet[k+1] {
+							k++
+						}
+						if int64(k) > cpWritten {
+							cpWritten = int64(k)
+							cpState.Accepted = int64(k)
+							cpState.Hasher = partSnap[k]
+							cpState.Updated = time.Now().Unix()
+							if serr := saveCheckpoint(e.dataDir, cpKey, cpState); serr != nil {
+								e.logs.Warn(ar.RunID, "%s：断点检查点保存失败（不影响本次传输）：%v", f.entry.Name, serr)
+							}
+						}
+						cpMu.Unlock()
 					}
 				}
 			}()
@@ -290,33 +420,47 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 
 	// ---- whole-file sequential download (upstream net.Downloader stream) ----
 	// Parallel chunk fetch → ordered stream; StreamSectionReader slices it.
-	down := udownload.New(udownload.Config{
-		Concurrency: readN,
-		PartSize:    downPartSize,
-		Limiter:     globalConnLimiter(),
-		Buffers:     bufferStoreAdapter{store}, // chunk buffers obey the memory budget + disk spill
-		Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
-			rc, err := q.FetchRange(ctx, info, s, l)
-			if err != nil {
-				return nil, err
+	// 断点续传：源体已全部下载完成时（仅尾段未传）跳过下载器——下载器对
+	// size 之后的 Range 请求会失败，洗码尾由计划补齐即可。
+	var stream io.Reader
+	if resumed && rawStart >= size {
+		stream = bytes.NewReader(nil)
+		if washPlan != nil {
+			stream = wash.ResumeReader(stream, washPlan, washedStart)
+		}
+	} else {
+		down := udownload.New(udownload.Config{
+			Concurrency: readN,
+			PartSize:    downPartSize,
+			Limiter:     globalConnLimiter(),
+			Buffers:     bufferStoreAdapter{store}, // chunk buffers obey the memory budget + disk spill
+			Fetch: func(ctx context.Context, s, l int64) (io.ReadCloser, error) {
+				rc, err := q.FetchRange(ctx, info, s, l)
+				if err != nil {
+					return nil, err
+				}
+				return &throttledReader{ctx: ctx, r: rc, lim: dlLim}, nil
+			},
+			Touch:   guard.touch,
+			OnBytes: func(n int64) { downBytes.Add(n) },
+		})
+		// ResumableReader (upstream stream.ResumableReader) wraps the whole-file
+		// Downloader stream and auto-resumes from its offset if it breaks mid-file.
+		resum, rerr := udownload.NewResumableReader(gctx, down.Download, rawStart, size-rawStart)
+		if rerr != nil {
+			return nil, fmt.Errorf("建立下载流失败: %w", rerr)
+		}
+		defer resum.Close()
+		// All downstream stages (slicing, whole-file/slice hashing, uploads and
+		// Commit) consume the washed byte stream as one consistent source.
+		stream = resum
+		if washPlan != nil {
+			if resumed {
+				stream = wash.ResumeReader(resum, washPlan, washedStart)
+			} else {
+				stream = wash.NewReader(resum, washPlan)
 			}
-			return &throttledReader{ctx: ctx, r: rc, lim: dlLim}, nil
-		},
-		Touch:   guard.touch,
-		OnBytes: func(n int64) { downBytes.Add(n) },
-	})
-	// ResumableReader (upstream stream.ResumableReader) wraps the whole-file
-	// Downloader stream and auto-resumes from its offset if it breaks mid-file.
-	resum, rerr := udownload.NewResumableReader(gctx, down.Download, 0, size)
-	if rerr != nil {
-		return nil, fmt.Errorf("建立下载流失败: %w", rerr)
-	}
-	defer resum.Close()
-	// All downstream stages (slicing, whole-file/slice hashing, uploads and
-	// Commit) consume the washed byte stream as one consistent source.
-	var stream io.Reader = resum
-	if washPlan != nil {
-		stream = wash.NewReader(resum, washPlan)
+		}
 	}
 	ssr := newStreamSectionReader(stream, store)
 
@@ -325,6 +469,9 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 		for idx := 0; idx < partCount; idx++ {
 			if tCtx.Err() != nil {
 				return tCtx.Err()
+			}
+			if int64(idx) < acceptedBefore {
+				continue // 已接受分片：哈希/上传状态均已恢复，跳过
 			}
 			select {
 			case slots <- struct{}{}:
@@ -353,7 +500,17 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 				releaseSlot()
 				continue
 			}
-			job := uploadJob{part: idx + 1, blk: blk, b64: base64.StdEncoding.EncodeToString(h.Sum(nil)), size: segLen}
+			partMD5 := h.Sum(nil)
+			// 断点续传：末片不满时 hasher 停在不完整分片中间，快照必须在
+			// 计入该片摘要之后取（否则恢复时会因不在边界而拒绝）。
+			var snap *cas.HasherSnapshot
+			if finalSize <= int64(idx+1)*sliceSize {
+				hasher.Finalize() // 末片：把本片摘要计入后快照即落在「全文件完成」
+				snap = hasher.Snapshot()
+			} else {
+				snap = hasher.Snapshot() // 整片结束，天然在边界上
+			}
+			job := uploadJob{part: idx + 1, blk: blk, b64: base64.StdEncoding.EncodeToString(partMD5), size: segLen, md5State: snap}
 			select {
 			case jobCh <- job:
 			case <-tCtx.Done():
@@ -371,8 +528,17 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	close(jobCh)
 	upWg.Wait()
 
+	// 会话失效启发式：本次尝试有分片 PUT 被尝试但无一成功 → 会话大概率已
+	// 过期，丢弃检查点让下一次尝试全新开始（否则该文件永远续传失败）。
+	// 读侧失败（partTried == 0）不触发：会话仍有效，下次继续续传。
+	sessionExpired := resumed && atomic.LoadInt32(&partTried) > 0 && atomic.LoadInt32(&partOK) == 0
+	if sessionExpired {
+		removeCheckpoint(e.dataDir, cpKey)
+		e.logs.Warn(ar.RunID, "%s：断点会话已失效，丢弃检查点回退全量重传", f.entry.Name)
+	}
+
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, ctx.Err() // 停止：检查点保留，下次运行断点续传
 	}
 	if failErr != nil {
 		return nil, failErr
@@ -386,7 +552,17 @@ func (e *Engine) streamTransferOrdered(ctx context.Context, ar *ActiveRun, q *qu
 	}
 	entry, err := session.Commit(ctx, hashes.MD5, hashes.SliceMD5, true)
 	if err != nil {
+		// 全部分片已接受但提交失败（会话过期/已提交）：丢弃检查点回退全量，
+		// 避免每次续传都卡在提交上无限循环。
+		if resumed && acceptedBefore >= int64(partCount) {
+			removeCheckpoint(e.dataDir, cpKey)
+			e.logs.Warn(ar.RunID, "%s：全部分片已接受但提交失败，丢弃检查点回退全量重传：%v", f.entry.Name, err)
+		}
 		return nil, err
+	}
+	// 提交成功：检查点使命完成（CAS 写入紧随其后，窗口极小）
+	if cpState != nil {
+		removeCheckpoint(e.dataDir, cpKey)
 	}
 	if onProgress != nil {
 		onProgress(size, finalSize, 0, 0)

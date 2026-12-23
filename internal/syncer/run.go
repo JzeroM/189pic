@@ -331,6 +331,10 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		if reason != "" {
 			msg += "：" + reason
 		}
+		// 断点续传：让用户明确知道已传分片没有丢（检查点落在数据卷）。
+		if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
+			msg += fmt.Sprintf("（已接受 %d 片，重新运行时断点续传）", cp.Accepted)
+		}
 		ar.setFileDetail(rel, msg, "")
 		if itemID > 0 {
 			_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, msg, true)
