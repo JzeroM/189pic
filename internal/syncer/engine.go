@@ -48,6 +48,11 @@ type ActiveRun struct {
 	files       map[string]*FileProgress
 	order       []string
 	fileCancels map[string]context.CancelCauseFunc
+	// resumeCh lets the web API hand a paused file back to the scheduler;
+	// pausedFiles keeps the full sourceFile of every paused row so a resume
+	// request can rebuild it exactly (FID, size, mtime).
+	resumeCh    chan string
+	pausedFiles map[string]sourceFile
 }
 
 // FileProgress is the live progress of one file inside a running job.
@@ -310,6 +315,24 @@ func (e *Engine) Start(jobID int64, trigger string, resumeOnly bool) (int64, err
 	return runID, nil
 }
 
+// StartResume is the web "续传" entry point: it continues a stopped run from
+// its checkpoints as a NEW run record, and clears the pause so automatic
+// triggers resume (the user just asked for the job to run again).
+func (e *Engine) StartResume(jobID int64) (int64, error) {
+	job, err := e.st.Job(jobID)
+	if err != nil {
+		return 0, fmt.Errorf("任务不存在")
+	}
+	if job.Paused {
+		job.Paused = false
+		if _, err := e.st.SaveJob(job); err != nil {
+			return 0, err
+		}
+		e.ReloadScheduler()
+	}
+	return e.Start(jobID, "resume", true)
+}
+
 // StartRun is the web entry point: a full streaming scan that clears a pause
 // and restores the schedule.
 func (e *Engine) StartRun(jobID int64, _ string) (int64, error) {
@@ -401,6 +424,10 @@ func triggerText(t string) string {
 		return "间隔"
 	case "watch":
 		return "监控"
+	case "resume":
+		return "续传"
+	case "fresh":
+		return "从头开始"
 	}
 	return t
 }
@@ -615,30 +642,109 @@ func (a *ActiveRun) beginFile(rel, name string, size int64) {
 	a.mu.Unlock()
 }
 
-// requeueFile resets a manually stopped file to waiting and moves it to the
-// tail of the queue. The attempt is discarded (no failure, no cooldown).
-func (a *ActiveRun) requeueFile(rel string) {
+// pauseFile marks a manually stopped file as paused in place: it keeps its
+// row (and its position) in the running tab, keeps the progress it reached,
+// and its only action becomes "续传". accepted is how many parts the 189
+// session already holds (0 when resuming is not possible).
+func (a *ActiveRun) pauseFile(rel string, f sourceFile, accepted int64) {
 	a.mu.Lock()
-	fp := a.files[rel]
-	if fp != nil {
-		fp.Status = "queued"
-		fp.Phase = "queued"
-		fp.Progress = 0
-		fp.ETA = -1
-		fp.Down, fp.Up = 0, 0
+	if a.pausedFiles == nil {
+		a.pausedFiles = map[string]sourceFile{}
+	}
+	a.pausedFiles[rel] = f
+	if fp := a.files[rel]; fp != nil {
+		fp.Status = "paused"
+		fp.Phase = "paused"
 		fp.DownSpeed, fp.UpSpeed = 0, 0
-		fp.Rapid = false
-		fp.Detail = "已手动停止，重新排队"
-		touchLocked(fp)
-		// Move to the tail of the waiting queue display order.
-		for i, r := range a.order {
-			if r == rel {
-				a.order = append(append(a.order[:i:i], a.order[i+1:]...), rel)
-				break
-			}
+		fp.ETA = -1
+		fp.Stalled = false
+		if accepted > 0 {
+			fp.Detail = fmt.Sprintf("已停止（已接受 %d 片，点击续传）", accepted)
+		} else {
+			fp.Detail = "已停止（点击续传）"
 		}
+		touchLocked(fp)
 	}
 	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// setResumeChan installs (or clears) the channel the scheduler reads resume
+// requests from.
+func (a *ActiveRun) setResumeChan(ch chan string) {
+	a.mu.Lock()
+	a.resumeCh = ch
+	a.mu.Unlock()
+}
+
+// requestFileResume hands a paused file back to the scheduler. It returns
+// false when the file is not paused (or the task is not accepting resumes).
+func (a *ActiveRun) requestFileResume(rel string) bool {
+	a.mu.Lock()
+	fp := a.files[rel]
+	ch := a.resumeCh
+	f, ok := a.pausedFiles[rel]
+	if fp == nil || fp.Status != "paused" || ch == nil || !ok {
+		a.mu.Unlock()
+		return false
+	}
+	fp.Detail = "正在续传…"
+	fp.Phase = "link"
+	touchLocked(fp)
+	delete(a.pausedFiles, rel)
+	a.mu.Unlock()
+	select {
+	case ch <- rel:
+		return true
+	default:
+		// Scheduler buffer full: put the row back so the user can click again.
+		a.mu.Lock()
+		if p := a.files[rel]; p != nil && p.Status == "paused" {
+			p.Detail = "已停止（点击续传）"
+			p.Phase = "paused"
+		}
+		a.pausedFiles[rel] = f
+		a.mu.Unlock()
+		return false
+	}
+}
+
+// seedResumeProgress pre-fills a queued file's row with the progress already
+// held by its checkpoint, so a resumed run does not show 0% for work that is
+// already uploaded. accepted/sliceSize come straight from the checkpoint and
+// the mapping mirrors updateFile's 1..95 streaming scale over the uploaded
+// (washed) size.
+func (a *ActiveRun) seedResumeProgress(rel string, accepted, sliceSize, finalSize int64) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		done := accepted * sliceSize
+		if done > finalSize {
+			done = finalSize
+		}
+		// updateFile uses `done*94/(2*Size)` where Size is the source size and
+		// done is measured on the washed stream; here finalSize covers both.
+		pct := 1
+		if finalSize > 0 {
+			pct = 1 + int(done*94/(2*finalSize))
+		}
+		if pct > 95 {
+			pct = 95
+		}
+		if pct < 1 {
+			pct = 1
+		}
+		fp.Progress = pct
+		fp.Detail = fmt.Sprintf("等待续传（已接受 %d 片）", accepted)
+		touchLocked(fp)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// clearPaused drops every paused-file record (the task is over).
+func (a *ActiveRun) clearPaused() {
+	a.mu.Lock()
+	a.pausedFiles = nil
 	a.mu.Unlock()
 }
 

@@ -151,6 +151,11 @@ func TestFileQueueUI(t *testing.T) {
 		"data-action=\"stop-file\"",
 		"停止中…",
 		"`/api/jobs/${id}/files/stop`",
+		"data-action=\"resume-file\"",
+		"`/api/jobs/${id}/files/resume`",
+		"data-action=\"resume\"",
+		"data-action=\"fresh\"",
+		"从头开始",
 		"ensureLastItems",
 		"defaultQueueTab",
 	} {
@@ -162,7 +167,7 @@ func TestFileQueueUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".job-queue", ".queue-tabs", ".queue-tab", ".file-stop-btn"} {
+	for _, want := range []string{".job-queue", ".queue-tabs", ".queue-tab", ".file-stop-btn", ".file-resume-btn", ".badge.paused"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("style.css missing %q", want)
 		}

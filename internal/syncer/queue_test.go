@@ -65,20 +65,47 @@ func TestActiveRunQueueLifecycle(t *testing.T) {
 		t.Fatalf("stopStatus = %q", stopStatus(ctx))
 	}
 	ar.clearFileCancel("d/a.mkv")
-	ar.requeueFile("d/a.mkv")
+	ar.pauseFile("d/a.mkv", files[0], 3)
 	snap = ar.Snapshot()
-	// Requeued at the tail: b is now first, a is last and reset.
-	if snap.Files[0].Name != "b.mkv" || snap.Files[1].Name != "a.mkv" {
-		t.Fatalf("order after requeue = %+v", snap.Files)
+	// Paused in place: same position in the list, progress kept.
+	if snap.Files[0].Name != "a.mkv" || snap.Files[1].Name != "b.mkv" {
+		t.Fatalf("order after pause = %+v", snap.Files)
 	}
-	a := snap.Files[1]
-	if a.Status != "queued" || a.Progress != 0 || a.Down != 0 || a.DownSpeed != 0 || a.Detail == "" {
-		t.Fatalf("requeued file = %+v", a)
+	a := snap.Files[0]
+	if a.Status != "paused" || a.Progress == 0 {
+		t.Fatalf("paused file = %+v (progress must be kept)", a)
 	}
+	if !strings.Contains(a.Detail, "3 片") {
+		t.Fatalf("paused detail = %q", a.Detail)
+	}
+	// A paused file is no longer stoppable but is resumable once a resume
+	// channel is installed by the scheduler.
+	if ar.requestFileStop("d/a.mkv") {
+		t.Fatal("paused file must not be stoppable again")
+	}
+	ch := make(chan string, 1)
+	ar.setResumeChan(ch)
+	if !ar.requestFileResume("d/a.mkv") {
+		t.Fatal("paused file should be resumable")
+	}
+	select {
+	case rel := <-ch:
+		if rel != "d/a.mkv" {
+			t.Fatalf("resume request = %q", rel)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("resume request not delivered")
+	}
+	if ar.requestFileResume("d/a.mkv") {
+		t.Fatal("a second resume before the scheduler picks it up must fail")
+	}
+	ar.setResumeChan(nil)
+	// 任务停止：等待中的文件被取消；paused 的行由调度器收尾（见下面
+	// runFileQueueWith 的测试），这里断言 cancelQueued 只影响 queued。
 	ar.cancelQueued("任务已停止")
 	snap = ar.Snapshot()
 	for _, f := range snap.Files {
-		if f.Status != "canceled" || f.Detail != "任务已停止" {
+		if f.Name == "b.mkv" && (f.Status != "canceled" || f.Detail != "任务已停止") {
 			t.Fatalf("cancelQueued left %+v", f)
 		}
 	}
@@ -124,7 +151,9 @@ func TestRunFileQueueLimitsConcurrency(t *testing.T) {
 	}
 }
 
-func TestRunFileQueueSingleFileStopRequeuesTail(t *testing.T) {
+// 单文件停止的新语义：原地暂停（行保留、进度保留、释放并发名额），
+// 点「续传」后从断点重新投入调度。
+func TestRunFileQueueSingleFileStopPausesInPlace(t *testing.T) {
 	t.Setenv("Q2T_FILE_PARALLEL", "")
 	files := testQueueFiles("", "a.mkv", "b.mkv", "c.mkv")
 	logs, _ := logx.New("")
@@ -169,32 +198,48 @@ func TestRunFileQueueSingleFileStopRequeuesTail(t *testing.T) {
 	if !((first == "a.mkv" && second == "b.mkv") || (first == "b.mkv" && second == "a.mkv")) {
 		t.Fatalf("initial starts = %q/%q", first, second)
 	}
-	// Stop a while b occupies the other slot; c must take a's slot before a
-	// restarts, proving the stopped file went to the tail of the queue.
+	// 停止 a：它原地暂停并释放名额，等待中的 c 立刻补位（证明不是排队重来）。
 	if err := e.StopFile(1, "a.mkv"); err != nil {
 		t.Fatalf("StopFile: %v", err)
 	}
 	if third := next(); third != "c.mkv" {
-		t.Fatalf("third start = %q, want c.mkv before requeued a", third)
+		t.Fatalf("third start = %q, want c.mkv taking the freed slot", third)
 	}
-	select {
-	case name := <-started:
-		t.Fatalf("requeued file %q started before slots freed", name)
-	case <-time.After(100 * time.Millisecond):
+	// a 仍留在「进行中」标签页里，状态 paused
+	snap := ar.Snapshot()
+	var aRow *FileProgress
+	for i := range snap.Files {
+		if snap.Files[i].Name == "a.mkv" {
+			aRow = &snap.Files[i]
+		}
+	}
+	if aRow == nil || aRow.Status != "paused" {
+		t.Fatalf("a.mkv row = %+v, want paused", aRow)
+	}
+	if !strings.Contains(aRow.Detail, "续传") {
+		t.Fatalf("paused detail = %q", aRow.Detail)
+	}
+	// 排队中的文件不能续传
+	if err := e.ResumeFile(1, "nope.mkv"); err == nil {
+		t.Fatal("unknown file must not resume")
+	}
+	// 点续传：a 重新投入调度
+	if err := e.ResumeFile(1, "a.mkv"); err != nil {
+		t.Fatalf("ResumeFile: %v", err)
+	}
+	if fourth := next(); fourth != "a.mkv" {
+		t.Fatalf("fourth start = %q, want resumed a.mkv", fourth)
 	}
 	close(release)
-	if fourth := next(); fourth != "a.mkv" {
-		t.Fatalf("fourth start = %q, want requeued a.mkv", fourth)
-	}
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("queue did not finish")
 	}
 	if atomic.LoadInt32(&aAttempts) != 2 {
-		t.Fatalf("a attempts = %d, want 2", aAttempts)
+		t.Fatalf("a attempts = %d, want 2 (initial + resume)", aAttempts)
 	}
-	snap := ar.Snapshot()
+	snap = ar.Snapshot()
 	if snap.OK != 3 || snap.Failed != 0 || snap.Skipped != 0 {
 		t.Fatalf("counters = %+v", snap)
 	}
@@ -202,10 +247,6 @@ func TestRunFileQueueSingleFileStopRequeuesTail(t *testing.T) {
 		if f.Status != "success" {
 			t.Fatalf("file %s = %+v", f.Name, f)
 		}
-	}
-	// Display order follows the queue tail move: b, c, a.
-	if snap.Files[2].Name != "a.mkv" {
-		t.Fatalf("tail order = %+v", snap.Files)
 	}
 }
 

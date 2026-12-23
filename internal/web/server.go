@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/jobs/{id}/run", s.auth(s.runJob))
 	s.mux.HandleFunc("POST /api/jobs/{id}/stop", s.auth(s.stopJob))
 	s.mux.HandleFunc("POST /api/jobs/{id}/files/stop", s.auth(s.stopJobFile))
+	s.mux.HandleFunc("POST /api/jobs/{id}/files/resume", s.auth(s.resumeJobFile))
 	s.mux.HandleFunc("POST /api/jobs/{id}/forget", s.auth(s.forgetJob))
 
 	s.mux.HandleFunc("GET /api/runs", s.auth(s.listRuns))
@@ -287,9 +288,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 
 type jobView struct {
 	store.Job
-	Running bool             `json:"running"`
-	LastRun *store.Run       `json:"lastRun,omitempty"`
-	Live    *syncer.Snapshot `json:"live,omitempty"`
+	Running bool `json:"running"`
+	// Resumable reports that the previous run was stopped by hand and the
+	// job still has transfer checkpoints to continue from (the UI then shows
+	// 续传 as the primary button).
+	Resumable bool             `json:"resumable"`
+	LastRun   *store.Run       `json:"lastRun,omitempty"`
+	Live      *syncer.Snapshot `json:"live,omitempty"`
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -312,6 +317,9 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		if live, ok := active[j.ID]; ok {
 			v.Running = true
 			v.Live = &live
+		}
+		if !v.Running && v.LastRun != nil && v.LastRun.Status == "canceled" {
+			v.Resumable = s.engine.HasCheckpoints(j.ID)
 		}
 		out = append(out, v)
 	}
@@ -493,16 +501,40 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = "run"
 	}
-	if req.Mode != "run" {
-		writeErr(w, http.StatusBadRequest, "mode 仅支持 run")
-		return
+	switch req.Mode {
+	case "run":
+		// Normal start: keeps checkpoints (they only save bandwidth).
+		runID, err := s.engine.StartRun(id, "run")
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
+	case "resume":
+		// Continue a stopped run from its checkpoints (new run record).
+		runID, err := s.engine.StartResume(id)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
+	case "fresh":
+		// From scratch: drop this job's checkpoints first (the UI asks for
+		// confirmation before calling this).
+		cleared, err := s.engine.ClearCheckpoints(id)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		runID, err := s.engine.Start(id, "fresh", false)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode, "cleared": cleared})
+	default:
+		writeErr(w, http.StatusBadRequest, "mode 仅支持 run / resume / fresh")
 	}
-	runID, err := s.engine.StartRun(id, "run")
-	if err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
 }
 
 func (s *Server) stopJob(w http.ResponseWriter, r *http.Request) {
@@ -517,8 +549,8 @@ func (s *Server) stopJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// stopJobFile cancels one in-flight file attempt and puts it back at the tail
-// of the job's waiting queue (without failing the run or cooling it down).
+// stopJobFile stops one in-flight file attempt in place: the file keeps its
+// row in the running tab as "paused" and can be resumed from its checkpoint.
 func (s *Server) stopJobFile(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -536,6 +568,30 @@ func (s *Server) stopJobFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.StopFile(id, rel); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// resumeJobFile continues a paused file from its checkpoint (one click).
+func (s *Server) resumeJobFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	rel := strings.TrimSpace(req.Path)
+	if rel == "" {
+		writeErr(w, http.StatusBadRequest, "缺少文件路径")
+		return
+	}
+	if err := s.engine.ResumeFile(id, rel); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}

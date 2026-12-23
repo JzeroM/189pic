@@ -223,6 +223,9 @@ main { max-width: 1180px; margin: 0 auto; padding: 26px 24px 60px; }
 .queue-empty { padding: 18px 8px; text-align: center; }
 .file-row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .file-stop-btn { padding: 3px 9px; font-size: 11.5px; }
+.file-resume-btn { padding: 3px 9px; font-size: 11.5px; background: #e5f0ff; color: #245fae; border: 1px solid #c3daf9; }
+.file-resume-btn:hover { background: #d6e7ff; }
+.file-row.queue-file.paused .progress.thin i { background: #a9b8c8; }
 
 /* tables */
 .table-wrap { overflow-x: auto; }
@@ -245,6 +248,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .badge.partial { background: var(--warn-soft); color: #96620f; }
 .badge.skipped { background: #f0f2f5; color: #667085; }
 .badge.canceled { background: #f4f0fb; color: #6b4fa8; }
+.badge.paused { background: var(--warn-soft); color: #96620f; }
 
 /* jobs */
 .jobs-list { display: flex; flex-direction: column; gap: 14px; }

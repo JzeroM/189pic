@@ -102,7 +102,13 @@ func loadCheckpoint(dir, key string) (*transferCheckpoint, error) {
 	if dir == "" || key == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(checkpointPath(dir, key))
+	return loadCheckpointFile(checkpointPath(dir, key))
+}
+
+// loadCheckpointFile decodes one checkpoint file; a missing file is not an
+// error (returns nil, nil).
+func loadCheckpointFile(p string) (*transferCheckpoint, error) {
+	data, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

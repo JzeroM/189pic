@@ -333,10 +333,49 @@ func TestRunJobModeValidation(t *testing.T) {
 		t.Fatalf("bad mode = %d, want 400", rec.Code)
 	}
 
-	// run mode works.
+	// fresh 模式可用（无检查点时 cleared = 0）。
+	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"fresh"}`, ck)
+	if rec.Code != http.StatusOK || body["mode"] != "fresh" {
+		t.Fatalf("fresh = %d %v", rec.Code, body)
+	}
+	if n, _ := body["cleared"].(float64); n != 0 {
+		t.Fatalf("fresh cleared = %v, want 0", body["cleared"])
+	}
+
+	// run 模式可用。
 	rec, body = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/run", `{"mode":"run"}`, ck)
 	if rec.Code != http.StatusOK || body["mode"] != "run" {
 		t.Fatalf("run = %d %v", rec.Code, body)
+	}
+}
+
+// TestResumeFileAPI: the per-file resume endpoint mirrors the stop endpoint's
+// validation (missing path → 400, unknown job → 409, not paused → 409).
+func TestResumeFileAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"续传","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/resume", `{}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing path = %d, want 400", rec.Code)
+	}
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/999999/files/resume", `{"path":"x.mkv"}`, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unknown job = %d, want 409", rec.Code)
+	}
+	rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/resume", `{"path":"x.mkv"}`, ck)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("not running = %d, want 409", rec.Code)
 	}
 }
 

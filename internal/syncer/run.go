@@ -145,6 +145,21 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	st.ledger = ledgerFromScan(files, videoExts, e.st)
 	ar.setTotal(len(files))
 	ar.initFiles(files, e.jobFileParallelFor(job))
+	// 续传：把每个文件的检查点进度预置到行上（进度条不从 0 起跳），并告诉
+	// 用户这一轮有多少文件是「接着上次传」的。已完成（在 done 清单里）的
+	// 文件已被 scan 排除，不会出现在这里。
+	if ar.resumeOnly {
+		cpFiles := 0
+		for _, f := range files {
+			if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
+				cpFiles++
+				rel := path.Join(f.relDir, f.entry.Name)
+				ar.seedResumeProgress(rel, cp.Accepted, cp.SliceSize, checkpointFinalSize(cp))
+			}
+		}
+		e.logs.Info(ar.RunID, "续传：%d 个文件有断点（已传分片不重传），其余 %d 个从头传输",
+			cpFiles, len(files)-cpFiles)
+	}
 	_ = e.st.UpdateRun(ar.RunID, len(files), 0, 0, 0, 0)
 	e.logs.Info(ar.RunID, "共 %d 个待处理文件", len(files))
 	if len(files) == 0 {
@@ -321,19 +336,23 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	itemID := int64(0)
 
 	// stopOutcome handles a stop that lands before/while the transfer runs:
-	// a per-file stop requeues, a task stop cancels; neither is a failure.
+	// a per-file stop pauses the file in place (resume one click away), a task
+	// stop cancels; neither counts as a failure.
 	stopOutcome := func(reason string) string {
 		sts := stopStatus(ctx)
 		msg := "已停止"
-		if sts == "stopped" {
-			msg = "已手动停止，重新排队"
-		}
 		if reason != "" {
 			msg += "：" + reason
 		}
-		// 断点续传：让用户明确知道已传分片没有丢（检查点落在数据卷）。
-		if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
-			msg += fmt.Sprintf("（已接受 %d 片，重新运行时断点续传）", cp.Accepted)
+		// 断点续传：停止是「原地暂停」，已传分片仍在，点「续传」从断点继续。
+		if sts == "stopped" {
+			if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
+				msg += fmt.Sprintf("（已接受 %d 片，点击续传继续）", cp.Accepted)
+			} else {
+				msg += "（点击续传继续）"
+			}
+		} else {
+			msg += "：任务已停止"
 		}
 		ar.setFileDetail(rel, msg, "")
 		if itemID > 0 {

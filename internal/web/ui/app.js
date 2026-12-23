@@ -20,6 +20,7 @@
     expandedJobs: {},
     queueTab: {},
     stoppingFiles: {},
+    resumingFiles: {},
     lastItems: {},
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
   };
@@ -120,7 +121,7 @@
 
   function statusLabel(s) {
     return ({
-      running: '运行中', success: '成功', partial: '部分失败', failed: '失败',
+      running: '运行中', paused: '已停止', success: '成功', partial: '部分失败', failed: '失败',
       canceled: '已停止', skipped: '跳过', queued: '等待中',
     }[s] || s || '—');
   }
@@ -438,7 +439,8 @@
   }
 
   const FILE_QUEUE_TABS = [
-    { key: 'running', label: '进行中', statuses: ['running'] },
+    // paused: stopped in place — keeps its row here so 续传 is one click away.
+    { key: 'running', label: '进行中', statuses: ['running', 'paused'] },
     { key: 'queued', label: '等待中', statuses: ['queued'] },
     { key: 'success', label: '成功', statuses: ['success'] },
     { key: 'failed', label: '失败', statuses: ['failed'] },
@@ -496,22 +498,33 @@
     if (f.downSpeed > 0) speeds.push(`⬇ ${fmtSpeed(f.downSpeed)}`);
     if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
     const group = fileQueueTab(f.status);
-    const stateText = group === 'running' ? (phaseLabel(f.phase) || '传输中') : statusLabel(f.status);
+    const paused = f.status === 'paused';
+    const stateText = group === 'running'
+      ? (paused ? '已停止' : (phaseLabel(f.phase) || '传输中'))
+      : statusLabel(f.status);
     const path = f.path || f.name;
     const key = job.id + '|' + path;
     const stopping = !!state.stoppingFiles[key];
-    const stopBtn = group === 'running' && job.running
-      ? `<button type="button" class="btn small danger file-stop-btn" data-action="stop-file" data-id="${job.id}" data-path="${esc(path)}" ${stopping ? 'disabled' : ''}>${stopping ? '停止中…' : '停止'}</button>`
-      : '';
-    const badgeClass = group === 'running' ? 'running'
+    const resuming = !!state.resumingFiles[key];
+    let actionBtn = '';
+    if (paused) {
+      // 停止态：按钮变成「续传」，点一下从检查点继续
+      actionBtn = job.running
+        ? `<button type="button" class="btn small file-resume-btn" data-action="resume-file" data-id="${job.id}" data-path="${esc(path)}" ${resuming ? 'disabled' : ''}>${resuming ? '续传中…' : '续传'}</button>`
+        : '';
+    } else if (group === 'running' && job.running) {
+      actionBtn = `<button type="button" class="btn small danger file-stop-btn" data-action="stop-file" data-id="${job.id}" data-path="${esc(path)}" ${stopping ? 'disabled' : ''}>${stopping ? '停止中…' : '停止'}</button>`;
+    }
+    const stopBtn = actionBtn;
+    const badgeClass = group === 'running' ? (paused ? 'paused' : 'running')
       : group === 'success' ? 'success'
         : group === 'failed' ? 'failed'
           : (f.status === 'canceled' ? 'canceled' : 'skipped');
-    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}">
+    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}">
       <div class="file-row-head">
         <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
         <span class="file-row-actions">
-          <span class="badge ${badgeClass}">${esc(statusLabel(f.status))}</span>
+          <span class="badge ${badgeClass}">${esc(paused ? '已停止' : statusLabel(f.status))}</span>
           <span class="file-pct">${pct}%</span>
           ${stopBtn}
         </span>
@@ -618,7 +631,10 @@
         <div class="job-actions">
           ${j.running
             ? `<button class="btn small danger" data-action="stop" data-id="${j.id}">停止</button>`
-            : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`}
+            : (j.resumable
+              ? `<button class="btn small primary" data-action="resume" data-id="${j.id}">续传</button>
+                 <button class="btn small ghost" data-action="fresh" data-id="${j.id}" title="删除断点检查点，从头重新传输全部文件">从头开始</button>`
+              : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`)}
           <button class="btn small ghost" data-action="edit" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可编辑，请先停止"' : ''}>编辑</button>
           <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描" ${j.running ? 'disabled title="运行中不可操作，请先停止"' : ''}>重置记录</button>
           <button class="btn small danger" data-action="delete" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可删除，请先停止"' : ''}>删除</button>
@@ -662,9 +678,26 @@
         renderJobs();
         try {
           await api(`/api/jobs/${id}/files/stop`, { method: 'POST', body: { path: filePath } });
-          toast('已停止该文件并重新排队');
+          toast('已停止，点「续传」继续（已传分片保留）');
         } finally {
           delete state.stoppingFiles[key];
+          loadJobs();
+        }
+        return;
+      }
+      if (btn.dataset.action === 'resume-file') {
+        const filePath = btn.dataset.path;
+        const key = id + '|' + filePath;
+        if (state.resumingFiles[key]) return;
+        state.resumingFiles[key] = true;
+        renderJobs();
+        try {
+          await api(`/api/jobs/${id}/files/resume`, { method: 'POST', body: { path: filePath } });
+          toast('已继续传输（断点续传）');
+        } catch (err) {
+          toast(err.message || '续传失败');
+        } finally {
+          delete state.resumingFiles[key];
           loadJobs();
         }
         return;
@@ -672,6 +705,15 @@
       if (btn.dataset.action === 'run') {
         await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'run' } });
         toast('任务已启动（恢复调度）');
+        loadJobs();
+      } else if (btn.dataset.action === 'resume') {
+        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'resume' } });
+        toast('已续传（已传分片不重传）');
+        loadJobs();
+      } else if (btn.dataset.action === 'fresh') {
+        if (!confirm('从头开始：将删除该任务全部断点检查点，已传分片会作废，所有文件从头重新传输。确定吗？')) return;
+        const res = await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'fresh' } });
+        toast(`已从头开始（清除 ${res && res.cleared ? res.cleared : 0} 个断点）`);
         loadJobs();
       } else if (btn.dataset.action === 'stop') {
         await api(`/api/jobs/${id}/stop`, { method: 'POST' });
