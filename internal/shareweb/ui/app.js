@@ -39,9 +39,10 @@
   });
   on('#logoutBtn', 'click', async () => { try { await api('/api/logout', { method: 'POST' }); } catch (_) {} showLogin(); });
 
-  function switchView(v) {
+  async function switchView(v) {
     if (state.view === 'priority' && v !== 'priority' && state.priorityDirty) {
-      if (!confirm('重复优先级有未保存修改，确定离开？')) return;
+      const leave = await uiConfirm({ title: '未保存修改', message: '重复优先级有未保存修改，确定离开？', confirmText: '离开页面', cancelText: '继续编辑' });
+      if (!leave) return;
       state.priorityDirty = false;
     }
     state.view = v;
@@ -60,12 +61,42 @@
   // ---------- modal plumbing ----------
   function showModal(id) { $('#' + id).classList.remove('hidden'); }
   function hideModal(id) { $('#' + id).classList.add('hidden'); }
+  let confirmResolver = null;
+  function finishConfirm(ok) {
+    const modal = $('#confirmModal'); if (modal) modal.classList.add('hidden');
+    const r = confirmResolver; confirmResolver = null;
+    if (r) r(!!ok);
+  }
+  function uiConfirm(opts = {}) {
+    if (confirmResolver) finishConfirm(false);
+    return new Promise(resolve => {
+      confirmResolver = resolve;
+      $('#confirmTitle').textContent = opts.title || '确认操作';
+      $('#confirmMessage').textContent = opts.message || '确定继续？';
+      const sub = $('#confirmSub');
+      if (sub) { sub.textContent = opts.sub || ''; sub.classList.toggle('hidden', !opts.sub); }
+      const danger = !!opts.danger;
+      const icon = $('#confirmIcon');
+      if (icon) { icon.textContent = danger ? '⚠' : '?'; icon.className = 'confirm-icon' + (danger ? ' danger' : ''); }
+      const ok = $('#confirmOkBtn');
+      ok.textContent = opts.confirmText || (danger ? '确定删除' : '确定');
+      ok.className = 'btn ' + (danger ? 'primary danger' : 'primary');
+      $('#confirmCancelBtn').textContent = opts.cancelText || '取消';
+      showModal('confirmModal');
+      setTimeout(() => { const focusEl = danger ? $('#confirmCancelBtn') : $('#confirmOkBtn'); if (focusEl) focusEl.focus(); }, 0);
+    });
+  }
+  on('#confirmOkBtn', 'click', () => finishConfirm(true));
+  on('#confirmCancelBtn', 'click', () => finishConfirm(false));
+  on('#confirmCloseBtn', 'click', () => finishConfirm(false));
+  on('#confirmModal', 'click', e => { if (e.target && e.target.id === 'confirmModal') finishConfirm(false); });
   document.addEventListener('click', e => {
     const c = e.target.closest('[data-close]'); if (c) hideModal(c.dataset.close);
-    if (e.target.classList.contains('modal')) e.target.classList.add('hidden');
+    if (e.target.classList.contains('modal') && e.target.id !== 'confirmModal') e.target.classList.add('hidden');
   });
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    if ($('#confirmModal') && !$('#confirmModal').classList.contains('hidden')) { finishConfirm(false); return; }
     if ($('#dirNameModal') && !$('#dirNameModal').classList.contains('hidden')) { hideModal('dirNameModal'); return; }
     $$('.modal').forEach(m => m.classList.add('hidden'));
   });
@@ -227,7 +258,7 @@
       else if (act === 'stop') { await api(`/api/shares/${id}/stop`, { method: 'POST' }); toast('已发送停止信号'); loadShares(); }
       else if (act === 'complete' || act === 'reopen') {
         if (act === 'reopen') {
-          if (!confirm('重新追更会检查夸克目标目录；若目录/文件已被删除会自动重建并重新转存缺失文件，已有文件不重复转存。继续？')) return;
+          if (!(await uiConfirm({ title: '重新追更', message: '重新追更会检查夸克目标目录；若目录/文件已被删除会自动重建并重新转存缺失文件，已有文件不重复转存。继续？', confirmText: '重新追更' }))) return;
         }
         const res = await api(`/api/shares/${id}/complete`, { method: 'POST', body: { complete: act === 'complete' } });
         if (act === 'complete') {
@@ -242,10 +273,10 @@
         }
         loadShares();
       } else if (act === 'reset') {
-        if (!confirm('重置转存记录：将清空已转存记录，追更进度归零，下次检查重新判断（保留任务配置、目录编号和归档快照）。确定？')) return;
+        if (!(await uiConfirm({ title: '重置转存记录', message: '重置转存记录后将清空已转存记录，追更进度归零，下次检查重新判断。', sub: '任务配置、目录编号和归档快照会保留。', confirmText: '重置记录' }))) return;
         const res = await api(`/api/shares/${id}/reset`, { method: 'POST' }); toast(`已重置转存记录（清除 ${res.cleared || 0} 条）`); loadShares();
       } else if (act === 'delete') {
-        if (!confirm(`确定删除分享任务「${t ? t.name : id}」？已完成追更的历史快照会保留在归档中。`)) return;
+        if (!(await uiConfirm({ title: '删除分享任务', message: `确定删除分享任务「${t ? t.name : id}」？`, sub: '已完成追更的历史快照会保留在归档中。', confirmText: '删除任务', danger: true }))) return;
         await api(`/api/shares/${id}`, { method: 'DELETE' }); toast('已删除（归档快照保留）'); loadShares();
       }
     } catch (err) { toast(err.message, true); }
@@ -762,7 +793,7 @@
         const tp = state.templates.find(x => x.id === Number(b.dataset.templateEdit)); if (tp) openTemplateModal(tp);
       } else if (b.dataset.templateDelete) {
         const tp = state.templates.find(x => x.id === Number(b.dataset.templateDelete));
-        if (!confirm(`确定删除模板「${tp ? tp.name : ''}」？引用它的任务将回退到临时模板/不重命名。`)) return;
+        if (!(await uiConfirm({ title: '删除模板', message: `确定删除模板「${tp ? tp.name : ''}」？`, sub: '引用它的任务将回退到临时模板 / 不重命名。', confirmText: '删除模板', danger: true }))) return;
         await api(`/api/templates/${b.dataset.templateDelete}`, { method: 'DELETE' });
         toast('模板已删除'); loadTemplates();
       }
@@ -973,14 +1004,15 @@
   on('#tmdbClearBtn', 'click', resetTmdb);
 
   function toggleShareMode() {
-    const mode = $('#shareTriggerMode').value;
+    let mode = $('#shareTriggerMode').value;
+    if (mode !== 'cron') mode = 'interval';
+    $('#shareTriggerMode').value = mode;
     const cron = mode === 'cron';
-    const global = mode === 'global';
     $$('#shareModeSeg [data-share-mode]').forEach(b => b.classList.toggle('active', b.dataset.shareMode === mode));
-    $('#shareIntervalField').classList.toggle('hidden', cron || global);
+    $('#shareIntervalField').classList.toggle('hidden', cron);
     $('#shareCronField').classList.toggle('hidden', !cron);
     const hint = $('#shareGlobalHint');
-    if (hint) hint.textContent = global ? (state.globalCron ? '当前全局 cron：' + state.globalCron : '尚未配置全局 cron（请在设置页填写；未配置时回退间隔）') : (cron ? '当前使用 cron 表达式调度，可手动填写下方输入框。' : '');
+    if (hint) hint.textContent = cron ? '当前使用任务自身的 cron 表达式调度。' : '';
     if (cron) setTimeout(() => { const el = $('#shareCron'); if (el) el.focus(); }, 0);
   }
   on('#shareTriggerMode', 'change', toggleShareMode);
@@ -1018,11 +1050,12 @@
 
   async function fillShareQuarkAccounts(selectedId) {
     const sel = $('#shareQuarkAccount'); if (!sel) return;
-    sel.innerHTML = '<option value="0">默认账号</option>';
-    try {
-      const list = await api('/api/accounts?scope=local');
-      (list || []).forEach(a => { sel.innerHTML += `<option value="${a.id}">${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`; });
-    } catch (_) {}
+    let list = [];
+    try { list = (await api('/api/accounts?scope=local')) || []; } catch (_) {}
+    const def = list.find(a => a.isDefault) || list[0];
+    const defLabel = def ? `默认账号（${def.name}）` : '默认账号（尚未配置本地夸克账号）';
+    sel.innerHTML = `<option value="0">${esc(defLabel)}</option>`;
+    list.forEach(a => { sel.innerHTML += `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`; });
     sel.value = String(selectedId || 0);
     if (sel.value !== String(selectedId || 0)) sel.value = '0';
   }
@@ -1034,8 +1067,16 @@
     $('#shareUrl').value = t ? t.shareUrl : '';
     $('#sharePasscode').value = t ? (t.passcode || '') : '';
     $('#shareInterval').value = t ? t.intervalMinutes : 30;
-    $('#shareTriggerMode').value = t && t.triggerMode ? t.triggerMode : (state.globalCron ? 'global' : 'interval');
-    $('#shareCron').value = t ? (t.cron || '') : '0 */6 * * *';
+    let initMode = t && t.triggerMode ? t.triggerMode : 'interval';
+    let initCron = t ? (t.cron || '') : '0 */6 * * *';
+    if (initMode === 'global') {
+      if (initCron) initMode = 'cron';
+      else if (state.globalCron) { initMode = 'cron'; initCron = state.globalCron; }
+      else initMode = 'interval';
+    }
+    if (initMode !== 'cron') initMode = 'interval';
+    $('#shareTriggerMode').value = initMode;
+    $('#shareCron').value = initCron;
     $('#shareCronPreset').value = '__custom';
     $('#shareCronErr').textContent = '';
     toggleShareMode();
@@ -1237,7 +1278,7 @@
       priorityMarkDirty(); renderPriority();
     }
   });
-  on('#priorityQuality', 'click', e => {
+  on('#priorityQuality', 'click', async e => {
     if (!state.priority) return;
     const cfg = state.priority.config;
     const sub = e.target.closest('[data-prio-subcat-move]');
@@ -1266,13 +1307,13 @@
       const to = idx + (act === 'up' ? -1 : 1);
       if (movePriorityItem(tags, idx, to)) { cfg.quality.groups[key] = tags; priorityMarkDirty(); renderPriority(); }
     } else if (act === 'del') {
-      if (!confirm(`确定删除标签「${tags[idx]}」？`)) return;
+      if (!(await uiConfirm({ title: '删除质量标签', message: `确定删除标签「${tags[idx]}」？`, confirmText: '删除标签', danger: true }))) return;
       tags.splice(idx, 1); cfg.quality.groups[key] = tags; priorityMarkDirty(); renderPriority();
     } else if (act === 'edit') {
       openPriorityTagModal('quality', key, idx, tags[idx] || '');
     }
   });
-  on('#priorityExtensions', 'click', e => {
+  on('#priorityExtensions', 'click', async e => {
     if (!state.priority) return;
     const cfg = state.priority.config;
     const btn = e.target.closest('[data-prio-ext-act]'); if (!btn) return;
@@ -1281,7 +1322,7 @@
       const to = idx + (act === 'up' ? -1 : 1);
       if (movePriorityItem(cfg.extensions, idx, to)) { priorityMarkDirty(); renderPriority(); }
     } else if (act === 'del') {
-      if (!confirm(`确定删除扩展名标签「${cfg.extensions[idx]}」？`)) return;
+      if (!(await uiConfirm({ title: '删除扩展名标签', message: `确定删除扩展名标签「${cfg.extensions[idx]}」？`, confirmText: '删除标签', danger: true }))) return;
       cfg.extensions.splice(idx, 1); priorityMarkDirty(); renderPriority();
     } else if (act === 'edit') {
       openPriorityTagModal('ext', '', idx, cfg.extensions[idx] || '');
@@ -1348,7 +1389,7 @@
     } catch (err) { toast(err.message, true); }
   });
   on('#priorityResetBtn', 'click', async () => {
-    if (!confirm('确定恢复默认重复优先级配置？')) return;
+    if (!(await uiConfirm({ title: '恢复默认重复优先级', message: '确定恢复默认重复优先级配置？', sub: '当前自定义的小类顺序、标签与扩展名顺序将被默认配置覆盖。', confirmText: '恢复默认' }))) return;
     try {
       const res = await api('/api/dedupe-priority/reset', { method: 'POST', body: {} });
       state.priority.config = res.config;
@@ -1439,7 +1480,6 @@
       const p = parseProxy(s.metaProxy || '');
       $('#metaProxyProto').value = p.proto || ''; $('#metaProxyHost').value = p.host || ''; $('#metaProxyPort').value = p.port || '';
       $('#metaProxyUser').value = p.user || ''; $('#metaProxyPass').value = p.pass || '';
-      $('#transferUrl').value = s.transferUrl || ''; $('#transferToken').value = s.transferToken || '';
     } catch (err) { toast(err.message, true); }
   }
   on('#saveGlobalCronBtn', 'click', async () => {
@@ -1470,13 +1510,6 @@
     try {
       await api('/api/settings', { method: 'PUT', body: { tmdbApiKey: $('#tmdbApiKey').value, metaProxy: buildProxy() } });
       const r = await api('/api/tmdb/test', { method: 'POST' }); toast(r.ok ? 'TMDB 连接成功' : '已测试');
-    } catch (err) { toast(err.message, true); }
-  });
-  on('#saveTransferBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { transferUrl: $('#transferUrl').value, transferToken: $('#transferToken').value } }); toast('传输模块配置已保存'); loadNodes(); } catch (err) { toast(err.message, true); } });
-  on('#testTransferBtn', 'click', async () => {
-    try {
-      await api('/api/settings', { method: 'PUT', body: { transferUrl: $('#transferUrl').value, transferToken: $('#transferToken').value } });
-      const r = await api('/api/transfer/test', { method: 'POST' }); toast(r.ok ? '传输模块连接成功' : '已测试');
     } catch (err) { toast(err.message, true); }
   });
   on('#changePwdBtn', 'click', async () => {
@@ -1628,16 +1661,16 @@
       else if (act === 'test') { toast('正在测试节点连接…'); const r = await api(`/api/nodes/${id}/test`, { method: 'POST' }); toast(r.status === 'online' ? '节点连接正常' : '节点已响应'); await loadNodes(); }
       else if (act === 'default') { await api(`/api/nodes/${id}`, { method: 'PUT', body: { isDefault: true } }); toast('已设为默认节点'); await loadNodes(); }
       else if (act === 'delete') {
-        if (!confirm(`确定删除节点「${n ? n.name : id}」？`)) return;
+        if (!(await uiConfirm({ title: '删除传输节点', message: `确定删除节点「${n ? n.name : id}」？`, sub: '关联任务将无法继续路由到该节点。', confirmText: '删除节点', danger: true }))) return;
         await api(`/api/nodes/${id}`, { method: 'DELETE' }); toast('节点已删除'); await loadNodes();
       }
     } catch (err) { toast(err.message, true); }
   });
 
-  // ---------- accounts (unified view) ----------
+  // ---------- accounts (workbench local quark only) ----------
   async function loadAccounts() {
     try {
-      state.accounts = (await api('/api/accounts')) || [];
+      state.accounts = (await api('/api/accounts?scope=local')) || [];
       renderAccounts();
     } catch (err) {
       state.accounts = [];
@@ -1646,210 +1679,71 @@
     }
   }
   function renderAccounts() {
-    const qbox = $('#quarkAccounts'), tbox = $('#tianyiAccounts');
-    if (!qbox || !tbox) return;
+    const qbox = $('#quarkAccounts'); if (!qbox) return;
     const qa = state.accounts.filter(a => a.provider !== 'tianyi');
-    const ta = state.accounts.filter(a => a.provider === 'tianyi');
-    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有夸克账号。点击「添加夸克账号」选择工作台本地或 VPS 节点。</div>';
-    tbox.innerHTML = ta.length ? ta.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有天翼账号。点击「添加天翼账号」并选择 VPS 节点。</div>';
+    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有工作台本地夸克账号。点击「添加本地夸克账号」，用于分享转存。</div>';
   }
   function accountCardHtml(a) {
-    const provider = a.provider === 'tianyi' ? 'tianyi' : 'quark';
-    const icon = provider === 'tianyi' ? '☁' : '🟦';
-    const scope = a.scope === 'node' ? 'node' : 'local';
-    const nodeId = Number(a.nodeId || 0);
-    const sourceLabel = scope === 'node' ? ('节点：' + (a.nodeName || ('#' + nodeId))) : '工作台本地 · 分享转存';
     let statusText = a.status || '';
-    if (provider === 'quark') {
-      if (a.status === 'ok') statusText = '正常';
-      else if (a.status === 'error') statusText = 'Cookie 失效';
-      else statusText = a.hasCookie ? '未验证' : '未配置';
-    } else {
-      if (a.loggedIn) statusText = '已登录';
-      else if (a.status === 'need_captcha') statusText = '需要验证码';
-      else if (a.status === 'error') statusText = '会话失效';
-      else statusText = '未登录';
-    }
-    const badgeCls = provider === 'quark' ? (a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : 'logged_out'))
-      : (a.loggedIn ? 'logged_in' : (a.status === 'need_captcha' ? 'need_captcha' : (a.status === 'error' ? 'error' : 'logged_out')));
-    const act = (action) => `data-acct-act="${action}" data-id="${a.id}" data-scope="${scope}" data-node-id="${nodeId}"`;
-    let actions = `<button class="btn small ghost" ${act('test')}>${provider === 'quark' ? '测试连接' : '刷新会话'}</button>`;
-    if (provider === 'tianyi') {
-      actions += `<button class="btn small primary" ${act('login')}>${a.loggedIn ? '重新登录' : '密码登录'}</button><button class="btn small ghost" ${act('qr')}>扫码登录</button>`;
-    }
+    if (a.status === 'ok') statusText = '正常';
+    else if (a.status === 'error') statusText = 'Cookie 失效';
+    else statusText = a.hasCookie ? '未验证' : '未配置';
+    const badgeCls = a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : 'logged_out');
+    const act = (action) => `data-acct-act="${action}" data-id="${a.id}"`;
+    let actions = `<button class="btn small ghost" ${act('test')}>测试连接</button>`;
+    if (!a.isDefault) actions += `<button class="btn small ghost" ${act('default')}>设为默认</button>`;
     actions += `<button class="btn small ghost" ${act('edit')}>编辑</button><button class="btn small danger" ${act('delete')}>删除</button>`;
     const meta = [];
     if (a.remark) meta.push(`备注：${esc(a.remark)}`);
-    if (provider === 'tianyi') {
-      meta.push(`账号：${esc(a.username || '—')}`);
-      meta.push(`最近登录/保活：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
-    } else {
-      meta.push(`最近验证：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
-    }
+    meta.push(`最近验证：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
     if (a.lastError) meta.push(`<span style="color:var(--danger)">最近错误：${esc(a.lastError)}</span>`);
-    meta.push(`关联任务：${a.usageCount || 0} 个`);
-    return `<div class="acct-card ${provider}" data-acct-scope="${scope}" data-acct-node-id="${nodeId}" data-acct-id="${a.id}">
-      <div class="acct-card-head"><b title="${esc(a.name)}">${icon} ${esc(a.name)}</b><span class="badge ${badgeCls}">${esc(statusText)}</span></div>
-      <div class="acct-source">${scope === 'node' ? '🖥' : '🏠'} ${esc(sourceLabel)}</div>
+    meta.push(`关联分享任务：${a.usageCount || 0} 个`);
+    return `<div class="acct-card quark${a.isDefault ? ' default-account' : ''}" data-acct-id="${a.id}">
+      <div class="acct-card-head"><b title="${esc(a.name)}">🟦 ${esc(a.name)}</b><span class="row-tight">${a.isDefault ? '<span class="badge default-account">默认</span>' : ''}<span class="badge ${badgeCls}">${esc(statusText)}</span></span></div>
       ${a.remark ? `<div class="acct-remark">${esc(a.remark)}</div>` : ''}
       <div class="acct-meta">${meta.join('<br>')}</div>
       <div class="acct-actions">${actions}</div>
     </div>`;
   }
-  function nodeTargetOptions(includeLocal) {
-    let html = includeLocal ? '<option value="local">工作台本地（分享转存）</option>' : '';
-    state.nodes.filter(n => n.enabled).forEach(n => {
-      html += `<option value="node:${n.id}">VPS 节点：${esc(n.name)}${n.isDefault ? '（默认）' : ''}</option>`;
-    });
-    return html;
-  }
-  function openAccountModal(opts) {
-    const { provider, account } = opts;
-    const p = provider === 'tianyi' || (account && account.provider === 'tianyi') ? 'tianyi' : 'quark';
-    const isEdit = !!account;
-    const scope = account && account.scope === 'node' ? 'node' : 'local';
-    const nodeId = account ? Number(account.nodeId || 0) : 0;
-    $('#accountModalTitle').textContent = account ? '编辑账号' : (p === 'tianyi' ? '添加天翼账号' : '添加夸克账号');
+  function openAccountModal(account) {
+    $('#accountModalTitle').textContent = account ? '编辑本地夸克账号' : '添加本地夸克账号';
     $('#accountId').value = account ? account.id : '';
-    $('#accountProvider').value = p;
-    const sel = $('#accountTarget');
-    sel.innerHTML = nodeTargetOptions(p !== 'tianyi');
-    if (isEdit) {
-      sel.value = scope === 'local' ? 'local' : 'node:' + nodeId;
-      sel.disabled = true;
-    } else {
-      sel.disabled = false;
-      if (p !== 'tianyi') {
-        sel.value = 'local';
-      } else {
-        const enabled = state.nodes.filter(n => n.enabled);
-        if (enabled.length) sel.value = 'node:' + (enabled.find(n => n.isDefault) || enabled[0]).id;
-      }
-      if (!sel.value && sel.options.length) sel.selectedIndex = 0;
-    }
     $('#accountName').value = account ? account.name : '';
     $('#accountRemark').value = account ? (account.remark || '') : '';
     $('#accountCookie').value = '';
-    $('#accountUsername').value = '';
-    $('#accountPassword').value = '';
-    $('#accountCookieField').classList.toggle('hidden', p === 'tianyi');
-    $('#accountTianyiCreds').classList.toggle('hidden', p !== 'tianyi');
     $('#accountFormError').textContent = '';
     showModal('accountModal');
   }
-  on('#addQuarkAccountBtn', 'click', () => openAccountModal({ provider: 'quark' }));
-  on('#addTianyiAccountBtn', 'click', () => {
-    if (!state.nodes.some(n => n.enabled)) { toast('请先在「设置 → 传输节点管理」添加 VPS 节点', true); return; }
-    openAccountModal({ provider: 'tianyi' });
-  });
+  on('#addQuarkAccountBtn', 'click', () => openAccountModal(null));
   on('#accountForm', 'submit', async e => {
     e.preventDefault();
     const id = $('#accountId').value;
-    const target = $('#accountTarget').value || 'local';
-    let scope = 'local', nodeId = 0;
-    if (target.startsWith('node:')) { scope = 'node'; nodeId = Number(target.slice(5)) || 0; }
-    if (scope === 'node' && !nodeId) { $('#accountFormError').textContent = '请选择 VPS 节点'; return; }
-    const p = $('#accountProvider').value;
-    const provider = scope === 'local' ? 'local_quark' : p;
-    const payload = { provider, name: $('#accountName').value.trim(), remark: $('#accountRemark').value.trim() };
-    if (p !== 'tianyi') payload.cookie = $('#accountCookie').value.trim();
-    if (p === 'tianyi') { payload.username = $('#accountUsername').value.trim(); payload.password = $('#accountPassword').value; }
-    const query = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
+    const payload = { name: $('#accountName').value.trim(), remark: $('#accountRemark').value.trim(), cookie: $('#accountCookie').value.trim() };
     try {
-      if (id) await api(`/api/accounts/${id}${query}`, { method: 'PUT', body: payload });
-      else await api(`/api/accounts${query}`, { method: 'POST', body: payload });
-      hideModal('accountModal'); toast('账号已保存'); await loadAccounts();
+      if (id) await api(`/api/accounts/${id}?scope=local`, { method: 'PUT', body: payload });
+      else await api('/api/accounts?scope=local', { method: 'POST', body: payload });
+      hideModal('accountModal'); toast('本地夸克账号已保存'); await loadAccounts();
     } catch (err) { $('#accountFormError').textContent = err.message; }
   });
   document.addEventListener('click', async e => {
     const btn = e.target.closest('[data-acct-act]'); if (!btn || e.defaultPrevented) return;
     const id = Number(btn.dataset.id), act = btn.dataset.acctAct;
-    const scope = btn.dataset.scope || 'local', nodeId = Number(btn.dataset.nodeId || 0);
-    const a = state.accounts.find(x => Number(x.id) === id && (x.scope === 'node' ? 'node' : 'local') === scope && Number(x.nodeId || 0) === nodeId);
-    const q = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
+    const a = state.accounts.find(x => Number(x.id) === id);
     try {
-      if (act === 'edit') openAccountModal({ provider: a && a.provider, account: a });
-      else if (act === 'delete') {
-        if (!confirm(`确定删除账号「${a ? a.name : id}」？`)) return;
-        await api(`/api/accounts/${id}${q}`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts();
+      if (act === 'edit') openAccountModal(a);
+      else if (act === 'default') {
+        await api(`/api/accounts/${id}/default?scope=local`, { method: 'POST', body: {} });
+        toast(`已将「${a ? a.name : id}」设为默认本地夸克账号`);
+        await loadAccounts();
+      } else if (act === 'delete') {
+        if (!(await uiConfirm({ title: '删除本地夸克账号', message: `确定删除本地夸克账号「${a ? a.name : id}」？`, sub: '被分享任务引用时无法删除。', confirmText: '删除账号', danger: true }))) return;
+        await api(`/api/accounts/${id}?scope=local`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts();
       } else if (act === 'test') {
         toast('正在测试连接…');
-        await api(`/api/accounts/${id}/test${q}`, { method: 'POST', body: {} }); toast('账号连接正常'); await loadAccounts();
-      } else if (act === 'login') {
-        openTianyiLogin(a, nodeId, false);
-      } else if (act === 'qr') {
-        openTianyiLogin(a, nodeId, true);
+        await api(`/api/accounts/${id}/test?scope=local`, { method: 'POST', body: {} }); toast('账号连接正常'); await loadAccounts();
       }
     } catch (err) { toast(err.message, true); await loadAccounts(); }
   });
-  function openTianyiLogin(a, nodeId, qr) {
-    state.tianyiAccount = { id: a.id, nodeId };
-    $('#tianyiLoginTitle').textContent = '天翼账号登录 · ' + (a.name || '');
-    $('#tianyiLoginAccountId').value = a.id;
-    $('#tianyiLoginNodeId').value = nodeId || '';
-    $('#tianyiLoginUsername').value = '';
-    $('#tianyiLoginPassword').value = '';
-    $('#tianyiCaptcha').value = '';
-    $('#tianyiCaptchaWrap').classList.add('hidden');
-    $('#tianyiQRBox').classList.add('hidden');
-    $('#tianyiLoginError').textContent = '';
-    stopTianyiTimer();
-    showModal('tianyiLoginModal');
-    if (qr) startTianyiQR();
-  }
-  function stopTianyiTimer() { if (state.tianyiTimer) clearInterval(state.tianyiTimer); state.tianyiTimer = null; }
-  async function rawJSON(url, opts = {}) {
-    const options = { headers: {}, ...opts };
-    if (options.body && typeof options.body !== 'string') { options.body = JSON.stringify(options.body); options.headers['Content-Type'] = 'application/json'; }
-    const res = await fetch(url, options);
-    let data = null; try { data = await res.json(); } catch (_) {}
-    return { ok: res.ok, status: res.status, data };
-  }
-  on('#tianyiLoginBtn', 'click', async () => {
-    const a = state.tianyiAccount; if (!a) return;
-    const payload = { username: $('#tianyiLoginUsername').value.trim(), password: $('#tianyiLoginPassword').value, captcha: $('#tianyiCaptcha').value.trim() };
-    try {
-      const r = await rawJSON(`/api/accounts/${a.id}/tianyi/login?nodeId=${a.nodeId}`, { method: 'POST', body: payload });
-      if (!r.ok) {
-        if (r.data && r.data.captcha) {
-          $('#tianyiCaptchaWrap').classList.remove('hidden');
-          const img = $('#tianyiCaptchaImg'); img.src = r.data.captcha; img.classList.remove('hidden');
-          $('#tianyiLoginError').textContent = r.data.error || '请输入验证码';
-          return;
-        }
-        throw new Error((r.data && r.data.error) || `登录失败 (${r.status})`);
-      }
-      toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
-    } catch (err) { $('#tianyiLoginError').textContent = err.message; }
-  });
-  async function startTianyiQR() {
-    const a = state.tianyiAccount; if (!a) return;
-    stopTianyiTimer();
-    $('#tianyiLoginError').textContent = '';
-    $('#tianyiQRBox').classList.remove('hidden');
-    $('#tianyiQRImg').removeAttribute('src');
-    $('#tianyiQRStatus').textContent = '正在获取二维码…';
-    try {
-      const r = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/start?nodeId=${a.nodeId}`, { method: 'POST', body: {} });
-      if (!r.ok) throw new Error((r.data && r.data.error) || `获取二维码失败 (${r.status})`);
-      $('#tianyiQRImg').src = r.data.image;
-      $('#tianyiQRStatus').textContent = '请使用天翼云盘 App 扫码登录';
-      state.tianyiTimer = setInterval(async () => {
-        try {
-          const p = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/poll?nodeId=${a.nodeId}`, { method: 'POST', body: {} });
-          const st = p.data || {};
-          $('#tianyiQRStatus').textContent = st.message || (st.status === 'success' ? '登录成功' : (st.status === 'expired' ? '二维码已过期' : '等待扫码…'));
-          if (st.status === 'success') {
-            stopTianyiTimer(); toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
-          } else if (st.status === 'expired' || !p.ok) {
-            stopTianyiTimer();
-          }
-        } catch (_) {}
-      }, 2000);
-    } catch (err) { $('#tianyiQRStatus').textContent = err.message; $('#tianyiQRStatus').classList.add('error'); }
-  }
-  on('#tianyiQRBtn', 'click', startTianyiQR);
-  document.addEventListener('click', e => { if (e.target.closest('[data-close="tianyiLoginModal"]')) stopTianyiTimer(); });
 
   // ---------- transfer jobs (multi VPS) ----------
   function stopJobTimer() { if (state.jobTimer) clearInterval(state.jobTimer); state.jobTimer = null; }
@@ -1939,8 +1833,10 @@
     if (!qs || !ts) return;
     const qa = (list || []).filter(a => a.provider === 'quark');
     const ta = (list || []).filter(a => a.provider === 'tianyi');
-    qs.innerHTML = '<option value="0">默认/未绑定</option>' + qa.map(a => `<option value="${a.id}">${esc(a.name)}${a.status === 'error' ? '（Cookie失效）' : ''}</option>`).join('');
-    ts.innerHTML = '<option value="0">默认/未绑定</option>' + ta.map(a => `<option value="${a.id}">${esc(a.name)}${a.loggedIn ? '（已登录）' : '（未登录）'}</option>`).join('');
+    const qDef = qa.find(a => a.isDefault) || qa[0];
+    const tDef = ta.find(a => a.isDefault) || ta[0];
+    qs.innerHTML = `<option value="0">默认账号${qDef ? '（' + esc(qDef.name) + '）' : '（该节点暂无夸克账号）'}</option>` + qa.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`).join('');
+    ts.innerHTML = `<option value="0">默认账号${tDef ? '（' + esc(tDef.name) + '）' : '（该节点暂无天翼账号）'}</option>` + ta.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.loggedIn ? '（已登录）' : '（未登录）'}</option>`).join('');
     if (qSel && Array.from(qs.options).some(o => o.value === String(qSel))) qs.value = String(qSel);
     if (tSel && Array.from(ts.options).some(o => o.value === String(tSel))) ts.value = String(tSel);
   }
@@ -2032,7 +1928,7 @@
       else if (act === 'run') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'run' } }); toast('已开始运行'); await loadJobs(); }
       else if (act === 'stop') { await api(`/api/transfer/jobs/${id}/stop?nodeId=${nodeId}`, { method: 'POST' }); toast('已发送停止信号'); await loadJobs(); }
       else if (act === 'delete') {
-        if (!confirm(`确定删除任务「${job ? job.name : id}」？`)) return;
+        if (!(await uiConfirm({ title: '删除传输任务', message: `确定删除任务「${job ? job.name : id}」？`, sub: '任务运行记录与断点会一并清理。', confirmText: '删除任务', danger: true }))) return;
         await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'DELETE' }); toast('任务已删除'); await loadJobs();
       } else if (act === 'runs') { await openJobRuns(job, nodeId); }
     } catch (err) { toast(err.message, true); }

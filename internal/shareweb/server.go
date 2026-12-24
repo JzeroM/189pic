@@ -11,8 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"path"
@@ -94,6 +92,7 @@ func (s *Server) ReloadQuark() {
 			}
 		},
 	})
+	_ = s.st.UpdateConfig(func(c *store.Config) { c.QuarkCookie = cookie })
 	s.qmu.Lock()
 	s.quark = q
 	s.localDefaultID = defaultID
@@ -209,7 +208,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/dedupe-priority/reset", s.auth(s.resetDedupePriority))
 	s.mux.HandleFunc("POST /api/password", s.auth(s.changePassword))
 	s.mux.HandleFunc("POST /api/tmdb/test", s.auth(s.testTMDB))
-	s.mux.HandleFunc("POST /api/transfer/test", s.auth(s.testTransfer))
 	s.mux.HandleFunc("GET /api/transfer/jobs", s.auth(s.transferJobs))
 	s.mux.HandleFunc("POST /api/transfer/jobs", s.auth(s.transferCreateJob))
 	s.mux.HandleFunc("GET /api/transfer/jobs/{id}", s.auth(s.transferGetJob))
@@ -232,9 +230,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/accounts/{id}", s.auth(s.updateAccount))
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.auth(s.deleteAccount))
 	s.mux.HandleFunc("POST /api/accounts/{id}/test", s.auth(s.testAccount))
-	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/login", s.auth(s.accountTianyiLogin))
-	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/start", s.auth(s.accountTianyiQRStart))
-	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/poll", s.auth(s.accountTianyiQRPoll))
+	s.mux.HandleFunc("POST /api/accounts/{id}/default", s.auth(s.setDefaultAccount))
 	s.mux.HandleFunc("GET /api/tmdb/search", s.auth(s.tmdbSearch))
 	s.mux.HandleFunc("GET /api/tmdb/tv/{id}/seasons", s.auth(s.tmdbSeasons))
 	s.mux.HandleFunc("GET /api/tmdb/image", s.auth(s.tmdbImage))
@@ -387,26 +383,20 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"quarkCookie":   cfg.QuarkCookie,
-		"tmdbApiKey":    cfg.TMDBAPIKey,
-		"metaProxy":     cfg.MetaProxy,
-		"transferUrl":   cfg.TransferURL,
-		"transferToken": cfg.TransferToken,
-		"globalCron":    cfg.GlobalCron,
-		"washBytes":     normalizeWashBytes(cfg.WashBytes),
-		"defaultExts":   "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
+		"tmdbApiKey":  cfg.TMDBAPIKey,
+		"metaProxy":   cfg.MetaProxy,
+		"globalCron":  cfg.GlobalCron,
+		"washBytes":   normalizeWashBytes(cfg.WashBytes),
+		"defaultExts": "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
 	})
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		QuarkCookie   *string `json:"quarkCookie"`
-		TMDBAPIKey    *string `json:"tmdbApiKey"`
-		MetaProxy     *string `json:"metaProxy"`
-		TransferURL   *string `json:"transferUrl"`
-		TransferToken *string `json:"transferToken"`
-		GlobalCron    *string `json:"globalCron"`
-		WashBytes     *int64  `json:"washBytes"`
+		TMDBAPIKey *string `json:"tmdbApiKey"`
+		MetaProxy  *string `json:"metaProxy"`
+		GlobalCron *string `json:"globalCron"`
+		WashBytes  *int64  `json:"washBytes"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -427,20 +417,11 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		globalCronChanged = expr != old.GlobalCron
 	}
 	if err := s.st.UpdateConfig(func(c *store.Config) {
-		if req.QuarkCookie != nil {
-			c.QuarkCookie = strings.TrimSpace(*req.QuarkCookie)
-		}
 		if req.TMDBAPIKey != nil {
 			c.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
 		}
 		if req.MetaProxy != nil {
 			c.MetaProxy = strings.TrimSpace(*req.MetaProxy)
-		}
-		if req.TransferURL != nil {
-			c.TransferURL = strings.TrimRight(strings.TrimSpace(*req.TransferURL), "/")
-		}
-		if req.TransferToken != nil {
-			c.TransferToken = strings.TrimSpace(*req.TransferToken)
 		}
 		if req.GlobalCron != nil {
 			c.GlobalCron = *req.GlobalCron
@@ -451,31 +432,6 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	if req.QuarkCookie != nil && strings.TrimSpace(*req.QuarkCookie) != old.QuarkCookie {
-		if id, err := s.st.EnsureDefaultLocalQuarkAccount(); err == nil && id > 0 {
-			_ = s.st.SetCloudAccountQuarkCookie(id, strings.TrimSpace(*req.QuarkCookie))
-		}
-		s.ReloadQuark()
-	}
-	// Legacy TransferURL/Token settings stay in sync with the default node.
-	if req.TransferURL != nil || req.TransferToken != nil {
-		cfg := s.st.Config()
-		url := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
-		token := strings.TrimSpace(cfg.TransferToken)
-		if n, err := s.st.DefaultTransferNode(); err == nil && n != nil {
-			if url != "" {
-				n.URL = url
-			}
-			if token != "" {
-				n.Token = token
-			}
-			n.Enabled = true
-			_, _ = s.st.SaveTransferNode(n)
-		} else if url != "" && token != "" {
-			n := store.TransferNode{Name: "默认 VPS", URL: url, Token: token, Remark: "从旧配置迁移", Enabled: true, IsDefault: true}
-			_, _ = s.st.SaveTransferNode(&n)
-		}
 	}
 	if globalCronChanged || (req.GlobalCron != nil) {
 		s.manager.ReloadScheduler()
@@ -539,36 +495,6 @@ func (s *Server) testTMDB(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if err := client.Test(ctx); err != nil {
 		writeErr(w, http.StatusBadRequest, "TMDB 连接失败: "+err.Error())
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true})
-}
-
-func (s *Server) testTransfer(w http.ResponseWriter, r *http.Request) {
-	cfg := s.st.Config()
-	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
-	token := strings.TrimSpace(cfg.TransferToken)
-	if n, err := s.st.DefaultTransferNode(); err == nil && n != nil {
-		base = strings.TrimRight(strings.TrimSpace(n.URL), "/")
-		token = strings.TrimSpace(n.Token)
-	}
-	if base == "" || token == "" {
-		writeErr(w, http.StatusBadRequest, "未配置传输模块地址或 Token")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/integration/v1/health", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "连接传输模块失败: "+err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	if resp.StatusCode != http.StatusOK {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("传输模块返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})

@@ -23,18 +23,19 @@ type CloudAccount struct {
 	Status      string          `json:"status"`
 	LastError   string          `json:"lastError,omitempty"`
 	LastCheckAt int64           `json:"lastCheckAt"`
+	IsDefault   bool            `json:"isDefault"`
 	CreatedAt   time.Time       `json:"createdAt"`
 	UpdatedAt   time.Time       `json:"updatedAt"`
 }
 
 func (s *Store) CloudAccounts(provider string) ([]CloudAccount, error) {
-	q := `SELECT id, provider, name, remark, cookie, username, password, token_json, status, last_error, last_check_at, created_at, updated_at FROM cloud_accounts`
+	q := `SELECT id, provider, name, remark, cookie, username, password, token_json, status, last_error, last_check_at, is_default, created_at, updated_at FROM cloud_accounts`
 	var rows *sql.Rows
 	var err error
 	if provider != "" {
-		rows, err = s.db.Query(q+` WHERE provider=? ORDER BY id`, provider)
+		rows, err = s.db.Query(q+` WHERE provider=? ORDER BY is_default DESC, id`, provider)
 	} else {
-		rows, err = s.db.Query(q + ` ORDER BY provider, id`)
+		rows, err = s.db.Query(q + ` ORDER BY provider, is_default DESC, id`)
 	}
 	if err != nil {
 		return nil, err
@@ -45,7 +46,8 @@ func (s *Store) CloudAccounts(provider string) ([]CloudAccount, error) {
 		var a CloudAccount
 		var tok string
 		var created, updated int64
-		if err := rows.Scan(&a.ID, &a.Provider, &a.Name, &a.Remark, &a.Cookie, &a.Username, &a.Password, &tok, &a.Status, &a.LastError, &a.LastCheckAt, &created, &updated); err != nil {
+		var def int
+		if err := rows.Scan(&a.ID, &a.Provider, &a.Name, &a.Remark, &a.Cookie, &a.Username, &a.Password, &tok, &a.Status, &a.LastError, &a.LastCheckAt, &def, &created, &updated); err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(tok) != "" {
@@ -54,6 +56,7 @@ func (s *Store) CloudAccounts(provider string) ([]CloudAccount, error) {
 				a.Token = &t
 			}
 		}
+		a.IsDefault = def == 1
 		a.CreatedAt = time.Unix(created, 0)
 		a.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, a)
@@ -86,11 +89,26 @@ func (s *Store) SaveCloudAccount(a *CloudAccount) (int64, error) {
 		a.Provider = "quark"
 	}
 	if a.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, username, password, token_json, status, last_error, last_check_at, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, a.Provider, a.Name, a.Remark, a.Cookie, a.Username, a.Password, tok, a.Status, a.LastError, a.LastCheckAt, now, now)
+		// The first account of a provider becomes its default automatically.
+		isDefault := a.IsDefault
+		if !isDefault {
+			var n int
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE provider=? AND is_default=1`, a.Provider).Scan(&n)
+			isDefault = n == 0
+		}
+		if isDefault {
+			_, _ = s.db.Exec(`UPDATE cloud_accounts SET is_default=0 WHERE provider=?`, a.Provider)
+		}
+		def := 0
+		if isDefault {
+			def = 1
+		}
+		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, username, password, token_json, status, last_error, last_check_at, is_default, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, a.Provider, a.Name, a.Remark, a.Cookie, a.Username, a.Password, tok, a.Status, a.LastError, a.LastCheckAt, def, now, now)
 		if err != nil {
 			return 0, err
 		}
+		a.IsDefault = isDefault
 		return res.LastInsertId()
 	}
 	// Empty secret fields keep existing values.
@@ -161,15 +179,65 @@ func (s *Store) CloudAccountUsageCount(id int64) (int, error) {
 }
 
 func (s *Store) DeleteCloudAccount(id int64) error {
-	_, err := s.CloudAccount(id)
+	a, err := s.CloudAccount(id)
 	if err != nil {
 		return errors.New("账号不存在")
 	}
 	if n, _ := s.CloudAccountUsageCount(id); n > 0 {
 		return errors.New("账号仍被任务引用，请先修改关联任务")
 	}
-	_, err = s.db.Exec(`DELETE FROM cloud_accounts WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM cloud_accounts WHERE id=?`, id); err != nil {
+		return err
+	}
+	if a.IsDefault {
+		var next int64
+		if err := tx.QueryRow(`SELECT COALESCE(MIN(id),0) FROM cloud_accounts WHERE provider=?`, a.Provider).Scan(&next); err != nil {
+			return err
+		}
+		if next > 0 {
+			if _, err := tx.Exec(`UPDATE cloud_accounts SET is_default=1 WHERE id=?`, next); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// SetDefaultCloudAccount atomically makes id the only default of its provider.
+func (s *Store) SetDefaultCloudAccount(id int64) error {
+	a, err := s.CloudAccount(id)
+	if err != nil {
+		return errors.New("账号不存在")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE cloud_accounts SET is_default=CASE WHEN id=? THEN 1 ELSE 0 END WHERE provider=?`, id, a.Provider); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DefaultCloudAccount returns the provider's default account, falling back to
+// the earliest account when none is flagged.
+func (s *Store) DefaultCloudAccount(provider string) (*CloudAccount, error) {
+	list, err := s.CloudAccounts(provider)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].IsDefault {
+			return &list[i], nil
+		}
+	}
+	return &list[0], nil
 }
 
 // TransferNode is one VPS transfer module node configured in the workbench.
@@ -311,7 +379,7 @@ func (s *Store) EnsureDefaultAccounts() error {
 	cfg := s.Config()
 	now := time.Now().Unix()
 	if list, _ := s.CloudAccounts("quark"); len(list) == 0 && strings.TrimSpace(cfg.QuarkCookie) != "" {
-		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, status, created_at, updated_at) VALUES('quark','默认夸克账号','从旧配置迁移',?,'',?,?)`, cfg.QuarkCookie, now, now)
+		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, status, is_default, created_at, updated_at) VALUES('quark','默认夸克账号','从旧配置迁移',?,'',1,?,?)`, cfg.QuarkCookie, now, now)
 		if err != nil {
 			return err
 		}
@@ -326,7 +394,7 @@ func (s *Store) EnsureDefaultAccounts() error {
 				tok = string(raw)
 			}
 		}
-		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, username, password, token_json, status, created_at, updated_at) VALUES('tianyi','默认天翼账号','从旧配置迁移',?,?,?,'',?,?)`,
+		res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, username, password, token_json, status, is_default, created_at, updated_at) VALUES('tianyi','默认天翼账号','从旧配置迁移',?,?,?,'',1,?,?)`,
 			cfg.TianyiUsername, cfg.TianyiPassword, tok, now, now)
 		if err != nil {
 			return err
@@ -342,12 +410,21 @@ func (s *Store) EnsureDefaultAccounts() error {
 func (s *Store) EnsureDefaultLocalQuarkAccount() (int64, error) {
 	if list, _ := s.CloudAccounts("local_quark"); len(list) > 0 {
 		id := list[0].ID
+		for _, a := range list {
+			if a.IsDefault {
+				id = a.ID
+				break
+			}
+		}
+		if !list[0].IsDefault && allAccountsNotDefault(list) {
+			_ = s.SetDefaultCloudAccount(id)
+		}
 		_, _ = s.db.Exec(`UPDATE share_tasks SET quark_account_id=? WHERE quark_account_id=0`, id)
 		return id, nil
 	}
 	cfg := s.Config()
 	now := time.Now().Unix()
-	res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, status, created_at, updated_at) VALUES('local_quark','本地默认夸克账号','',?,'',?,?)`, cfg.QuarkCookie, now, now)
+	res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, status, is_default, created_at, updated_at) VALUES('local_quark','本地默认夸克账号','',?,'',1,?,?)`, cfg.QuarkCookie, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -378,4 +455,13 @@ func (s *Store) EnsureDefaultTransferNode() (*TransferNode, error) {
 	id, _ := res.LastInsertId()
 	_, _ = s.db.Exec(`UPDATE share_tasks SET transfer_node_id=? WHERE transfer_node_id=0 AND transfer_job_id>0`, id)
 	return s.TransferNode(id)
+}
+
+func allAccountsNotDefault(list []CloudAccount) bool {
+	for _, a := range list {
+		if a.IsDefault {
+			return false
+		}
+	}
+	return true
 }

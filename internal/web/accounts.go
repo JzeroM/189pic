@@ -30,6 +30,7 @@ type accountView struct {
 	HasPassword bool   `json:"hasPassword"`
 	HasToken    bool   `json:"hasToken"`
 	LoggedIn    bool   `json:"loggedIn"`
+	IsDefault   bool   `json:"isDefault"`
 }
 
 func maskUsername(s string) string {
@@ -51,6 +52,7 @@ func accountViewOf(st *store.Store, a store.CloudAccount) accountView {
 		LastCheckAt: a.LastCheckAt, CreatedAt: a.CreatedAt.Unix(), UpdatedAt: a.UpdatedAt.Unix(),
 		UsageCount: usage, HasCookie: strings.TrimSpace(a.Cookie) != "",
 		HasPassword: strings.TrimSpace(a.Password) != "", HasToken: a.Token != nil,
+		IsDefault: a.IsDefault,
 	}
 	if a.Provider == "tianyi" {
 		v.LoggedIn = a.Token != nil && strings.TrimSpace(a.Token.SessionKey) != "" && a.Status != "error"
@@ -215,6 +217,24 @@ func (s *Server) integrationDeleteAccount(w http.ResponseWriter, r *http.Request
 	}
 	s.engine.InvalidateAccountClients(id)
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) integrationSetDefaultAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	a, err := s.st.CloudAccount(id)
+	if err != nil || (a.Provider != "quark" && a.Provider != "tianyi") {
+		writeErr(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	if err := s.st.SetDefaultCloudAccount(id); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	got, _ := s.st.CloudAccount(id)
+	writeJSON(w, map[string]any{"ok": true, "account": accountViewOf(s.st, *got)})
 }
 
 func (s *Server) integrationTestAccount(w http.ResponseWriter, r *http.Request) {

@@ -132,21 +132,16 @@
       <div class="section-head">
         <div>
           <h2>账号管理</h2>
-          <p class="muted">统一展示所有夸克与天翼账号；工作台本地夸克账号用于分享转存，VPS 节点账号用于该节点的传输任务。凭证不会回显。</p>
+          <p class="muted">工作台本地夸克账号仅用于分享转存；传输节点上的夸克/天翼账号请在对应传输模块的「账号管理」中维护。</p>
         </div>
         <div class="share-toolbar">
-          <button id="addQuarkAccountBtn" class="btn primary small" type="button">+ 添加夸克账号</button>
-          <button id="addTianyiAccountBtn" class="btn primary small" type="button">+ 添加天翼账号</button>
+          <button id="addQuarkAccountBtn" class="btn primary small" type="button">+ 添加本地夸克账号</button>
         </div>
       </div>
       <div class="account-section-head quark-section">
-        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号</h3><p class="muted small">包含工作台本地账号（分享转存）与各 VPS 节点夸克账号（传输任务）。</p></div>
+        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号（工作台本地）</h3><p class="muted small">用于分享转存读取分享、保存文件；在工作台本地执行，不依赖 VPS 节点在线。</p></div>
       </div>
       <div id="quarkAccounts" class="account-cards"></div>
-      <div class="account-section-head tianyi-section">
-        <div><h3><span class="cloud-dot tianyi"></span> 天翼云盘账号</h3><p class="muted small">仅用于 VPS 传输节点上传、CAS 生成与目标目录浏览。</p></div>
-      </div>
-      <div id="tianyiAccounts" class="account-cards"></div>
     </section>
 
     <section id="view-nodes" class="view">
@@ -160,12 +155,6 @@
         </div>
       </div>
       <div id="nodesList" class="nodes-grid"></div>
-      <details class="legacy-node-box">
-        <summary>旧版单节点连接（默认节点快捷设置）</summary>
-        <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
-        <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
-        <div class="row"><button id="saveTransferBtn" class="btn primary" type="button">保存到默认节点</button><button id="testTransferBtn" class="btn ghost" type="button">测试连接</button></div>
-      </details>
     </section>
 
     <section id="view-settings" class="view">
@@ -184,7 +173,7 @@
         </div>
         <div class="card">
           <div class="card-head">全局定时（cron）</div>
-          <p class="muted small">供分享任务「跟随全局 cron 定时」模式使用；留空保存表示清空。支持 5 段（分 时 日 月 周）/ 6 段（秒 分 时 日 月 周），<code>?</code> 视为 <code>*</code>，支持 @daily 等描述符。</p>
+          <p class="muted small">作为低优先级兜底：任务自身 cron / 间隔模式优先；仅旧版 global 任务或未配置自身 cron 时使用，留空则回退间隔模式。支持 5 段（分 时 日 月 周）/ 6 段（秒 分 时 日 月 周），<code>?</code> 视为 <code>*</code>，支持 @daily 等描述符。</p>
           <label class="field"><span>全局 cron 表达式</span><input id="globalCron" placeholder="例如：0 */6 * * *"></label>
           <div class="row"><button id="saveGlobalCronBtn" class="btn primary" type="button">保存全局定时</button></div>
         </div>
@@ -215,7 +204,7 @@
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
-        <label class="field"><span>工作台本地夸克账号</span><select id="shareQuarkAccount"><option value="0">默认账号</option></select></label>
+        <label class="field"><span>工作台本地夸克账号（分享转存）</span><select id="shareQuarkAccount"><option value="0">默认账号</option></select></label>
       </div>
       <div class="card tmdb-card" style="margin-top:12px">
         <div class="card-head">TMDB 匹配（可选，建议先选）</div>
@@ -232,9 +221,8 @@
           <div class="segmented" id="shareModeSeg">
             <button type="button" data-share-mode="interval">间隔调用</button>
             <button type="button" data-share-mode="cron">定时（cron 表达式）</button>
-            <button type="button" data-share-mode="global">跟随全局 cron 定时</button>
           </div>
-          <select id="shareTriggerMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option><option value="global">跟随全局 cron 定时</option></select>
+          <select id="shareTriggerMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select>
           <span class="muted small" id="shareGlobalHint"></span>
         </div>
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
@@ -392,8 +380,8 @@
       <div class="form-grid">
         <label class="field"><span>执行 VPS 节点</span><select id="jobNode" required></select></label>
         <label class="field"><span>任务名称</span><input id="jobName" required placeholder="例如：电影 → 天翼归档"></label>
-        <label class="field"><span>夸克账号（源目录下载/清理）</span><select id="jobQuarkAccount"></select></label>
-        <label class="field"><span>天翼账号（上传/CAS 目标）</span><select id="jobTianyiAccount"></select></label>
+        <label class="field"><span>夸克账号（此传输节点）</span><select id="jobQuarkAccount"></select><span class="muted small">账号在该传输模块的「账号管理」中维护</span></label>
+        <label class="field"><span>天翼账号（此传输节点）</span><select id="jobTianyiAccount"></select><span class="muted small">切换节点会重新读取该节点账号</span></label>
         <label class="field span2"><span>夸克源目录（必须是已存在的目录）</span>
           <div class="input-row"><input id="jobSource" required placeholder="/影视/电影"><button type="button" class="btn ghost small" data-remote-browse="jobSource" data-cloud="quark">浏览节点目录</button></div>
           <p class="muted small">目录浏览使用上面所选节点的对应账号；也可以在节点上提前创建空目录。</p>
@@ -413,7 +401,7 @@
           <select id="jobMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select>
         </div>
         <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=不间断监控）</span><input id="jobInterval" type="number" min="0" value="60"></label>
-        <div class="field hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 */6 * * *"><span class="muted small">支持 5/6 段，例如 0 */6 * * *；任务自身 cron 优先于全局 cron。</span></div>
+        <div class="field span2 hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 */6 * * *"><span class="muted small">支持 5/6 段，例如 0 */6 * * *；任务自身 cron 优先于全局 cron。</span></div>
         <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步</span></label>
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
         <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（源根目录不删）</span></label>
@@ -474,18 +462,9 @@
     <div class="modal-head"><h3 id="accountModalTitle">添加账号</h3><button type="button" class="icon-btn" data-close="accountModal">×</button></div>
     <div class="modal-body">
       <input type="hidden" id="accountId">
-      <input type="hidden" id="accountScopeKind">
-      <input type="hidden" id="accountNodeId">
-      <input type="hidden" id="accountProvider">
-      <label class="field" id="accountTargetField"><span>归属</span><select id="accountTarget"></select></label>
       <label class="field"><span>账号名称</span><input id="accountName" required placeholder="例如：主号 / 备用"></label>
       <label class="field"><span>备注（可选）</span><input id="accountRemark" placeholder="用途说明"></label>
-      <label class="field" id="accountCookieField"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea></label>
-      <div id="accountTianyiCreds" class="hidden">
-        <label class="field"><span>天翼账号（手机号 / 邮箱；编辑时留空保持不变）</span><input id="accountUsername" autocomplete="off"></label>
-        <label class="field"><span>密码（编辑时留空保持不变）</span><input id="accountPassword" type="password" autocomplete="new-password"></label>
-        <p class="muted small">保存后可在账号卡片上点击「密码登录」或「扫码登录」完成登录。</p>
-      </div>
+      <label class="field" id="accountCookieField"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea><span class="muted small">Cookie 仅保存在工作台本地，不会回显；失效后重新粘贴保存即可。</span></label>
       <p id="accountFormError" class="error-text"></p>
     </div>
     <div class="modal-foot"><button type="button" class="btn ghost" data-close="accountModal">取消</button><button type="submit" class="btn primary">保存账号</button></div>
@@ -493,26 +472,6 @@
 </div>
 
 <!-- 天翼登录 -->
-<div id="tianyiLoginModal" class="modal hidden">
-  <div class="modal-card">
-    <div class="modal-head"><h3 id="tianyiLoginTitle">天翼账号登录</h3><button type="button" class="icon-btn" data-close="tianyiLoginModal">×</button></div>
-    <div class="modal-body">
-      <input type="hidden" id="tianyiLoginAccountId">
-      <input type="hidden" id="tianyiLoginNodeId">
-      <label class="field"><span>天翼账号</span><input id="tianyiLoginUsername" placeholder="手机号 / 邮箱（留空使用已保存账号）"></label>
-      <label class="field"><span>密码</span><input id="tianyiLoginPassword" type="password" placeholder="留空使用已保存密码"></label>
-      <div id="tianyiCaptchaWrap" class="captcha-wrap hidden">
-        <img id="tianyiCaptchaImg" alt="验证码" class="hidden">
-        <div class="captcha-side"><div class="captcha-hint">请输入图片验证码</div><input id="tianyiCaptcha" placeholder="图片验证码" autocomplete="off"></div>
-      </div>
-      <div class="row"><button id="tianyiLoginBtn" class="btn primary" type="button">密码登录</button><button id="tianyiQRBtn" class="btn ghost" type="button">扫码登录</button></div>
-      <div id="tianyiQRBox" class="qr-body hidden"><img id="tianyiQRImg" alt="登录二维码"><p id="tianyiQRStatus" class="qr-status"></p></div>
-      <p id="tianyiLoginError" class="error-text"></p>
-    </div>
-    <div class="modal-foot"><button type="button" class="btn ghost" data-close="tianyiLoginModal">关闭</button></div>
-  </div>
-</div>
-
 <!-- 节点远程目录选择 -->
 <div id="remoteDirModal" class="modal hidden">
   <div class="modal-card">
@@ -550,7 +509,21 @@
   </form>
 </div>
 
+<!-- 通用确认弹窗 -->
+<div id="confirmModal" class="modal confirm-modal hidden">
+  <div class="modal-card small">
+    <div class="modal-head"><h3 id="confirmTitle">确认操作</h3><button type="button" class="icon-btn" id="confirmCloseBtn">×</button></div>
+    <div class="modal-body">
+      <div class="confirm-body">
+        <div id="confirmIcon" class="confirm-icon">!</div>
+        <div><p id="confirmMessage" class="confirm-message"></p><p id="confirmSub" class="muted small"></p></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" id="confirmCancelBtn">取消</button><button type="button" class="btn primary" id="confirmOkBtn">确定</button></div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261226"></script>
+<script src="/app.js?v=20261227"></script>
 </body>
 </html>

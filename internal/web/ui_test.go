@@ -179,18 +179,34 @@ func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 			t.Fatalf("transfer index.html must not contain legacy setting %q", unwanted)
 		}
 	}
-	for _, moved := range []string{"网盘账号", "maxConn", "minFreeMemMB", "memBudgetMB", "readConcurrency", "streamWindow", "downLimitKbps", "upLimitKbps", "failCooldownMinutes", "saveGeneralBtn"} {
+	for _, moved := range []string{"跨设备转存接口", "独立部署的转存模块", "本页不再配置网盘凭证", "maxConn", "minFreeMemMB", "memBudgetMB", "readConcurrency", "streamWindow", "downLimitKbps", "upLimitKbps", "failCooldownMinutes", "saveGeneralBtn"} {
 		if strings.Contains(string(html), moved) {
-			t.Fatalf("transfer index.html must not contain moved setting %q", moved)
+			t.Fatalf("transfer index.html must not contain moved setting/copy %q", moved)
+		}
+	}
+	for _, want := range []string{
+		"控制台接口", "工作台（控制台）通过该 Token 连接本传输模块", "管理本传输模块使用的夸克和天翼账号",
+		"用于本节点传输任务的源目录浏览、下载和源文件清理；支持添加多个账号。",
+		"用于本节点传输任务的上传、CAS 生成和目标目录浏览；每个账号独立登录，支持添加多个账号。",
+		"Cookie 不会回显", "登录态仅保存在本传输模块",
+		"账号管理", `id="addQuarkAccountBtn"`, `id="addTianyiAccountBtn"`, `id="quarkAccounts"`, `id="tianyiAccounts"`, `id="accountModal"`, `id="tianyiLoginModal"`, `id="confirmModal"`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("transfer index.html missing %q", want)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn", "saveGeneralBtn"} {
+	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn", "saveGeneralBtn", "confirm(", "prompt(", "alert("} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("transfer app.js must not contain legacy call %q", unwanted)
+		}
+	}
+	for _, want := range []string{"loadAccounts", "renderAccounts", "openAccountModal", "openTianyiLogin", "uiConfirm", "/api/accounts/${id}/default", "设为默认", "添加夸克账号", "添加天翼账号", "还没有夸克账号", "还没有天翼账号"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("transfer app.js missing %q", want)
 		}
 	}
 }
@@ -252,7 +268,7 @@ func TestTransferSettingsPageOnlyKeepsNodeLocalItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"跨设备转存接口", "integrationToken", "修改管理密码", "changePwdBtn"} {
+	for _, want := range []string{"控制台接口", "integrationToken", "修改管理密码", "changePwdBtn"} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("transfer settings page missing %q", want)
 		}

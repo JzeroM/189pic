@@ -307,6 +307,8 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN tianyi_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN wash_enabled INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE cloud_accounts ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`UPDATE cloud_accounts SET is_default=1 WHERE id IN (SELECT MIN(id) FROM cloud_accounts GROUP BY provider) AND provider NOT IN (SELECT provider FROM cloud_accounts WHERE is_default=1)`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -427,6 +429,7 @@ CREATE TABLE IF NOT EXISTS cloud_accounts (
   status TEXT NOT NULL DEFAULT '',
   last_error TEXT NOT NULL DEFAULT '',
   last_check_at INTEGER NOT NULL DEFAULT 0,
+  is_default INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

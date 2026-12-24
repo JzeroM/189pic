@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261223">
+<link rel="stylesheet" href="/style.css?v=20261227">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -44,6 +44,7 @@
       <button class="tab active" data-view="overview">概览</button>
       <button class="tab" data-view="jobs">任务监控</button>
       <button class="tab" data-view="runs">运行记录</button>
+      <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
     <div class="top-actions">
@@ -129,11 +130,32 @@
       <div id="runsList" class="table-wrap card"></div>
     </section>
 
+    <section id="view-accounts" class="view">
+      <div class="section-head">
+        <div>
+          <h2>账号管理</h2>
+          <p class="muted">管理本传输模块使用的夸克和天翼账号；创建传输任务时在工作台选择对应节点的账号，凭证不会回显。</p>
+        </div>
+        <div class="row" style="margin-top:0">
+          <button id="addQuarkAccountBtn" class="btn primary small" type="button">+ 添加夸克账号</button>
+          <button id="addTianyiAccountBtn" class="btn primary small" type="button">+ 添加天翼账号</button>
+        </div>
+      </div>
+      <div class="account-section-head quark-section">
+        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号</h3><p class="muted small">用于本节点传输任务的源目录浏览、下载和源文件清理；支持添加多个账号。</p></div>
+      </div>
+      <div id="quarkAccounts" class="account-cards"></div>
+      <div class="account-section-head tianyi-section">
+        <div><h3><span class="cloud-dot tianyi"></span> 天翼云盘账号</h3><p class="muted small">用于本节点传输任务的上传、CAS 生成和目标目录浏览；每个账号独立登录，支持添加多个账号。</p></div>
+      </div>
+      <div id="tianyiAccounts" class="account-cards"></div>
+    </section>
+
     <section id="view-settings" class="view">
       <div class="settings-grid">
         <div class="card">
-          <div class="card-head">跨设备转存接口</div>
-          <p class="muted small">独立部署的转存模块通过该 Token 连接本传输模块：上报追更进度，追更完成后控制源清理。请妥善保管 Token，跨设备建议使用 HTTPS。</p>
+          <div class="card-head">控制台接口</div>
+          <p class="muted small">工作台（控制台）通过该 Token 连接本传输模块：管理节点上的传输任务、账号与目录浏览，上报追更进度，并在追更完成后控制源清理。请妥善保管 Token，跨设备或公网访问建议使用 HTTPS。</p>
           <label class="field">
             <span>集成 Token（HTTP Authorization: Bearer）</span>
             <input id="integrationToken" type="text" readonly placeholder="尚未生成">
@@ -141,7 +163,7 @@
           <div class="row">
             <button id="generateIntegrationTokenBtn" class="btn primary" type="button">生成 / 重置 Token</button>
           </div>
-          <p class="muted small">在工作台的节点管理中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
+          <p class="muted small">在工作台「传输节点」中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
         </div>
 
         <div class="card">
@@ -197,7 +219,66 @@
   </div>
 </div>
 
+<!-- 账号编辑 -->
+<div id="accountModal" class="modal hidden">
+  <form id="accountForm" class="modal-card">
+    <div class="modal-head"><h3 id="accountModalTitle">添加账号</h3><button type="button" class="icon-btn" data-close="accountModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="accountId">
+      <input type="hidden" id="accountProvider">
+      <label class="field"><span>账号名称</span><input id="accountName" required placeholder="例如：主号 / 备用"></label>
+      <label class="field"><span>备注（可选）</span><input id="accountRemark" placeholder="用途说明"></label>
+      <div id="accountCookieField">
+        <label class="field"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea></label>
+        <p class="muted small">Cookie 不会回显；过期后重新粘贴保存并测试连接。</p>
+      </div>
+      <div id="accountTianyiCreds" class="hidden">
+        <label class="field"><span>天翼账号（手机号 / 邮箱；编辑时留空保持不变）</span><input id="accountUsername" autocomplete="off"></label>
+        <label class="field"><span>密码（编辑时留空保持不变）</span><input id="accountPassword" type="password" autocomplete="new-password"></label>
+        <p class="muted small">保存后可在账号卡片上点击「密码登录」或「扫码登录」，登录态仅保存在本传输模块。</p>
+      </div>
+      <p id="accountFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="accountModal">取消</button><button type="submit" class="btn primary">保存账号</button></div>
+  </form>
+</div>
+
+<!-- 天翼账号登录 -->
+<div id="tianyiLoginModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="tianyiLoginTitle">天翼账号登录</h3><button type="button" class="icon-btn" data-close="tianyiLoginModal" id="tianyiLoginCloseBtn">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="tianyiLoginAccountId">
+      <p class="muted small">账号和密码留空时使用卡片保存的凭证；登录态仅保存在本传输模块。</p>
+      <label class="field"><span>天翼账号</span><input id="tianyiLoginUsername" placeholder="手机号 / 邮箱（留空使用已保存账号）"></label>
+      <label class="field"><span>密码</span><input id="tianyiLoginPassword" type="password" placeholder="留空使用已保存密码"></label>
+      <div id="tianyiCaptchaWrap" class="captcha-wrap hidden">
+        <img id="tianyiCaptchaImg" alt="验证码" class="hidden">
+        <div class="captcha-side"><div class="captcha-hint">请输入图片验证码</div><input id="tianyiCaptcha" placeholder="图片验证码" autocomplete="off"></div>
+      </div>
+      <div class="row"><button id="tianyiLoginBtn" class="btn primary" type="button">密码登录</button><button id="tianyiQRBtn" class="btn ghost" type="button">扫码登录</button></div>
+      <div id="tianyiQRBox" class="qr-body hidden"><img id="tianyiQRImg" alt="登录二维码"><p id="tianyiQRStatus" class="qr-status"></p></div>
+      <p id="tianyiLoginError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="tianyiLoginModal">关闭</button></div>
+  </div>
+</div>
+
+<!-- 通用确认弹窗 -->
+<div id="confirmModal" class="modal confirm-modal hidden">
+  <div class="modal-card small">
+    <div class="modal-head"><h3 id="confirmTitle">确认操作</h3><button type="button" class="icon-btn" id="confirmCloseBtn">×</button></div>
+    <div class="modal-body">
+      <div class="confirm-body">
+        <div id="confirmIcon" class="confirm-icon">!</div>
+        <div><p id="confirmMessage" class="confirm-message"></p><p id="confirmSub" class="muted small"></p></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" id="confirmCancelBtn">取消</button><button type="button" class="btn primary" id="confirmOkBtn">确定</button></div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261226"></script>
+<script src="/app.js?v=20261227"></script>
 </body>
 </html>

@@ -127,15 +127,16 @@ func (m *Manager) ReloadScheduler() {
 			mode = "interval"
 		}
 		if mode == "cron" || mode == "global" {
+			// Task cron has priority over the global cron fallback.
 			expr := strings.TrimSpace(t.Cron)
-			if mode == "global" {
+			if expr == "" {
 				expr = globalCron
-				if expr == "" {
-					m.logs.Warn(0, "分享任务「%s」使用全局 cron 但尚未配置，回退间隔模式", name)
-					mode = "interval"
-				} else if norm, err := NormalizeCron(expr); err == nil {
-					expr = norm
-				}
+			}
+			if expr == "" {
+				m.logs.Warn(0, "分享任务「%s」未配置自身 cron 且全局 cron 为空，回退间隔模式", name)
+				mode = "interval"
+			} else if norm, err := NormalizeCron(expr); err == nil {
+				expr = norm
 			}
 			if mode != "interval" {
 				if expr == "" {

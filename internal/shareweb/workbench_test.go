@@ -236,15 +236,10 @@ func TestWorkbenchNodesAccountsAndMultiNodeJobs(t *testing.T) {
 	if rec.Code != http.StatusOK || len(accts) != 2 || accts[0]["scope"] != "node" || accts[1]["provider"] != "tianyi" {
 		t.Fatalf("node accounts = %d %s", rec.Code, rec.Body.String())
 	}
-	// Node account create proxy.
+	// Node account writes are rejected; accounts are managed in the transfer module.
 	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/accounts?scope=node&nodeId=%d", n1), `{"provider":"quark","name":"新账号","cookie":"a=b"}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("node account create = %d %s", rec.Code, rec.Body.String())
-	}
-	// Captcha payload from node login proxy is preserved.
-	rec, body = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/accounts/12/tianyi/login?nodeId=%d", n1), `{"username":"needcap","password":"x"}`, ck)
-	if rec.Code != http.StatusBadRequest || body["captcha"] == nil {
-		t.Fatalf("tianyi login proxy = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "传输模块") {
+		t.Fatalf("node account create should be rejected = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Local account CRUD, independent of nodes.
@@ -309,26 +304,20 @@ func TestWorkbenchNodesAccountsAndMultiNodeJobs(t *testing.T) {
 	_ = n2
 }
 
-func TestWorkbenchLegacyTransferSettingsCreateDefaultNode(t *testing.T) {
+func TestWorkbenchLegacyTransferSettingsRemoved(t *testing.T) {
 	_, st, handler, ck := newTestShareServer(t)
-	// Saving legacy transfer settings creates/updates the default node.
 	rec, _ := doJSONTest(t, handler, "PUT", "/api/settings", `{"transferUrl":"http://127.0.0.1:9","transferToken":"legacy-token"}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
 	}
-	n, err := st.DefaultTransferNode()
-	if err != nil || n == nil || n.URL != "http://127.0.0.1:9" || n.Token != "legacy-token" || !n.IsDefault {
-		t.Fatalf("default node = %+v err=%v", n, err)
+	if n, err := st.DefaultTransferNode(); err == nil || n != nil {
+		t.Fatalf("legacy settings must not create a node: %+v err=%v", n, err)
 	}
-	req, _ := http.NewRequest("GET", "/api/nodes", nil)
-	req.AddCookie(ck)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "默认 VPS") {
-		t.Fatalf("nodes list = %d %s", rec.Code, rec.Body.String())
+	rec, body := doJSONTest(t, handler, "GET", "/api/settings", "", ck)
+	if rec.Code != http.StatusOK || body["transferUrl"] != nil || body["transferToken"] != nil {
+		t.Fatalf("legacy settings still exposed: %v", body)
 	}
 }
-
 func TestLocalQuarkAccountTestUsesAccountClient(t *testing.T) {
 	srv, _, handler, ck := newTestShareServer(t)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

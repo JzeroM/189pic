@@ -351,12 +351,11 @@ func (e *Engine) initTianyiAccounts() {
 }
 
 func (e *Engine) defaultCloudAccount(provider string) *store.CloudAccount {
-	list, err := e.st.CloudAccounts(provider)
-	if err != nil || len(list) == 0 {
+	a, err := e.st.DefaultCloudAccount(provider)
+	if err != nil {
 		return nil
 	}
-	a := list[0]
-	return &a
+	return a
 }
 
 // DefaultQuark returns the first managed Quark account client, or the legacy

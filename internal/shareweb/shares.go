@@ -188,10 +188,8 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 			return store.ShareTask{}, fmt.Errorf("定时表达式无效: %w", err)
 		}
 		cronExpr = norm
-	case "global":
-		cronExpr = ""
 	default:
-		return store.ShareTask{}, errors.New("运行方式仅支持 interval / cron / global")
+		return store.ShareTask{}, errors.New("运行方式仅支持 interval / cron")
 	}
 	ignoreExt := true
 	if in.IgnoreExtension != nil {

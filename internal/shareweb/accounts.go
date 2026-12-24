@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/quark"
@@ -30,6 +29,7 @@ type accountView struct {
 	HasPassword bool   `json:"hasPassword"`
 	HasToken    bool   `json:"hasToken"`
 	LoggedIn    bool   `json:"loggedIn"`
+	IsDefault   bool   `json:"isDefault"`
 	Scope       string `json:"scope"`
 	NodeID      int64  `json:"nodeId,omitempty"`
 	NodeName    string `json:"nodeName,omitempty"`
@@ -53,7 +53,7 @@ func (s *Server) localAccountView(a store.CloudAccount) accountView {
 		Username: maskAccountUsername(a.Username), Status: a.Status, LastError: a.LastError,
 		LastCheckAt: a.LastCheckAt, CreatedAt: a.CreatedAt.Unix(), UpdatedAt: a.UpdatedAt.Unix(),
 		UsageCount: usage, HasCookie: strings.TrimSpace(a.Cookie) != "",
-		LoggedIn: strings.TrimSpace(a.Cookie) != "", Scope: "local",
+		LoggedIn: strings.TrimSpace(a.Cookie) != "", IsDefault: a.IsDefault, Scope: "local",
 	}
 }
 
@@ -83,14 +83,12 @@ func (s *Server) accountScopeRequest(r *http.Request) (string, int64, error) {
 func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
 	nodeID := parseInt64(r.URL.Query().Get("nodeId"))
-	if scope == "" && nodeID == 0 {
-		s.listAllAccounts(w, r)
-		return
-	}
 	if scope == "" && nodeID > 0 {
 		scope = "node"
 	}
 	if scope == "node" {
+		// Read-only proxy used by the workbench transfer-job form to choose
+		// accounts configured in the node's own account management page.
 		s.proxyAccounts(w, r, nodeID, http.MethodGet, "/api/integration/v1/accounts"+accountProviderQuery(r), nil)
 		return
 	}
@@ -106,56 +104,6 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-func (s *Server) listAllAccounts(w http.ResponseWriter, r *http.Request) {
-	list, err := s.st.CloudAccounts("local_quark")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	out := make([]accountView, 0, len(list)+8)
-	for _, a := range list {
-		out = append(out, s.localAccountView(a))
-	}
-	nodes, _ := s.st.TransferNodes()
-	type nodeResult struct {
-		idx   int
-		accts []accountView
-		node  store.TransferNode
-	}
-	results := make([]nodeResult, len(nodes))
-	var wg sync.WaitGroup
-	for i := range nodes {
-		if !nodes[i].Enabled {
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, n store.TransferNode) {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			status, raw, err := callNodeRaw(ctx, &n, http.MethodGet, "/api/integration/v1/accounts", nil)
-			if err != nil || status != http.StatusOK {
-				return
-			}
-			var accts []accountView
-			if json.Unmarshal(raw, &accts) != nil {
-				return
-			}
-			for j := range accts {
-				accts[j].Scope = "node"
-				accts[j].NodeID = n.ID
-				accts[j].NodeName = n.Name
-			}
-			results[idx] = nodeResult{idx: idx, accts: accts, node: n}
-		}(i, nodes[i])
-	}
-	wg.Wait()
-	for _, res := range results {
-		out = append(out, res.accts...)
-	}
-	writeJSON(w, out)
-}
-
 func accountProviderQuery(r *http.Request) string {
 	p := strings.TrimSpace(r.URL.Query().Get("provider"))
 	if p == "" {
@@ -167,35 +115,8 @@ func accountProviderQuery(r *http.Request) string {
 func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	raw := readBody(r)
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
-	nodeID := queryInt64(r, "nodeId")
-	if nodeID <= 0 {
-		nodeID = extractNodeID(raw)
-	}
-	if scope == "" {
-		if nodeID > 0 {
-			scope = "node"
-		} else {
-			// Peek JSON to support {"scope":"node","nodeId":...}
-			var probe struct {
-				Scope  string `json:"scope"`
-				NodeID int64  `json:"nodeId"`
-			}
-			_ = json.Unmarshal(raw, &probe)
-			if probe.Scope != "" {
-				scope = strings.ToLower(probe.Scope)
-			}
-			if nodeID <= 0 {
-				nodeID = probe.NodeID
-			}
-		}
-	}
 	if scope == "node" {
-		n, err := s.nodeForRequest(r, nodeID)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		s.proxyToNode(w, r, n.ID, http.MethodPost, "/api/integration/v1/accounts", raw)
+		writeErr(w, http.StatusBadRequest, "节点账号请在对应传输模块的「账号管理」中维护")
 		return
 	}
 	var in struct {
@@ -230,20 +151,8 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	raw := readBody(r)
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
-	nodeID := queryInt64(r, "nodeId")
-	if nodeID <= 0 {
-		nodeID = extractNodeID(raw)
-	}
-	if scope == "" && nodeID > 0 {
-		scope = "node"
-	}
 	if scope == "node" {
-		n, err := s.nodeForRequest(r, nodeID)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		s.proxyToNode(w, r, n.ID, http.MethodPut, fmt.Sprintf("/api/integration/v1/accounts/%d", id), raw)
+		writeErr(w, http.StatusBadRequest, "节点账号请在对应传输模块的「账号管理」中维护")
 		return
 	}
 	old, err := s.st.CloudAccount(id)
@@ -290,17 +199,8 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
-	nodeID := queryInt64(r, "nodeId")
-	if scope == "" && nodeID > 0 {
-		scope = "node"
-	}
 	if scope == "node" {
-		n, err := s.nodeForRequest(r, nodeID)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		s.proxyToNode(w, r, n.ID, http.MethodDelete, fmt.Sprintf("/api/integration/v1/accounts/%d", id), nil)
+		writeErr(w, http.StatusBadRequest, "节点账号请在对应传输模块的「账号管理」中维护")
 		return
 	}
 	a, err := s.st.CloudAccount(id)
@@ -329,17 +229,8 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
-	nodeID := queryInt64(r, "nodeId")
-	if scope == "" && nodeID > 0 {
-		scope = "node"
-	}
 	if scope == "node" {
-		n, err := s.nodeForRequest(r, nodeID)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		s.proxyToNode(w, r, n.ID, http.MethodPost, fmt.Sprintf("/api/integration/v1/accounts/%d/test", id), []byte(`{}`))
+		writeErr(w, http.StatusBadRequest, "节点账号请在对应传输模块的「账号管理」中维护")
 		return
 	}
 	a, err := s.st.CloudAccount(id)
@@ -362,6 +253,25 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.st.UpdateCloudAccountState(id, "ok", "", 0)
 	writeJSON(w, map[string]any{"ok": true, "entries": len(entries)})
+}
+
+func (s *Server) setDefaultAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	a, err := s.st.CloudAccount(id)
+	if err != nil || a.Provider != "local_quark" {
+		writeErr(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	if err := s.st.SetDefaultCloudAccount(id); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.ReloadQuark()
+	got, _ := s.st.CloudAccount(id)
+	writeJSON(w, map[string]any{"ok": true, "account": s.localAccountView(*got)})
 }
 
 func (s *Server) proxyAccounts(w http.ResponseWriter, r *http.Request, nodeID int64, method, path string, body []byte) {
@@ -409,45 +319,6 @@ func (s *Server) proxyAccounts(w http.ResponseWriter, r *http.Request, nodeID in
 		}
 	}
 	writeRawPass(w, status, raw)
-}
-
-func (s *Server) accountTianyiLogin(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	raw := readBody(r)
-	nodeID := queryInt64(r, "nodeId")
-	if nodeID <= 0 {
-		nodeID = extractNodeID(raw)
-	}
-	s.proxyAccounts(w, r, nodeID, http.MethodPost, fmt.Sprintf("/api/integration/v1/accounts/%d/tianyi/login", id), raw)
-}
-
-func (s *Server) accountTianyiQRStart(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	raw := readBody(r)
-	nodeID := queryInt64(r, "nodeId")
-	if nodeID <= 0 {
-		nodeID = extractNodeID(raw)
-	}
-	s.proxyAccounts(w, r, nodeID, http.MethodPost, fmt.Sprintf("/api/integration/v1/accounts/%d/tianyi/qr/start", id), raw)
-}
-
-func (s *Server) accountTianyiQRPoll(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	raw := readBody(r)
-	nodeID := queryInt64(r, "nodeId")
-	if nodeID <= 0 {
-		nodeID = extractNodeID(raw)
-	}
-	s.proxyAccounts(w, r, nodeID, http.MethodPost, fmt.Sprintf("/api/integration/v1/accounts/%d/tianyi/qr/poll", id), raw)
 }
 
 func writeRespJSON(w http.ResponseWriter, status int, v any) {

@@ -735,3 +735,17 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
   .qg-head .qg-desc { flex-basis:100%; order:5; }
   .modal-card.small { width:100%; }
 }
+
+/* ---------- confirm dialog + default account ---------- */
+.modal.confirm-modal { z-index: 80; }
+.confirm-body { display:flex; gap:14px; align-items:flex-start; padding:4px 0; }
+.confirm-icon { flex:0 0 38px; width:38px; height:38px; border-radius:999px; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:800; background:#eef4ff; color:#2f5fb3; }
+.confirm-icon.danger { background:#fdecec; color:#c93434; }
+.confirm-message { margin:0; font-size:14px; line-height:1.65; color:var(--text); word-break:break-word; }
+#confirmSub { margin:6px 0 0; }
+.acct-card.default-account { border-color:var(--primary); box-shadow:0 0 0 2px rgba(15,157,138,.1); }
+.badge.default-account { background:#e3f6f2; color:#0b7d6e; font-weight:700; }
+.row-tight { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+[data-theme="dark"] .confirm-icon { background:#182f50; color:#8cb9ff; }
+[data-theme="dark"] .confirm-icon.danger { background:#4a2020; color:#ff9b9b; }
+[data-theme="dark"] .badge.default-account { background:#12352f; color:#62d8c4; }

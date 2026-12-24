@@ -96,15 +96,19 @@ func TestSettingsAndTMDBEndpoints(t *testing.T) {
 	}
 
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{
-		"quarkCookie":"a=b","tmdbApiKey":"key","metaProxy":"","transferUrl":"http://127.0.0.1:9","transferToken":"tok"
+		"tmdbApiKey":"key","metaProxy":"","transferUrl":"http://127.0.0.1:9","transferToken":"tok"
 	}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save settings = %d", rec.Code)
 	}
-	// Reset quark test base after ReloadQuark created a fresh client later if needed.
 	rec, body = doJSONTest(t, handler, "GET", "/api/settings", "", ck)
-	if rec.Code != http.StatusOK || body["tmdbApiKey"] != "key" || body["transferToken"] != "tok" {
+	if rec.Code != http.StatusOK || body["tmdbApiKey"] != "key" {
 		t.Fatalf("settings = %d %v", rec.Code, body)
+	}
+	for _, legacy := range []string{"transferUrl", "transferToken", "quarkCookie"} {
+		if _, ok := body[legacy]; ok {
+			t.Fatalf("settings must not expose legacy field %q: %v", legacy, body)
+		}
 	}
 
 	req, _ := http.NewRequest("GET", "/api/tmdb/search?q=%E6%80%AA%E5%A5%87%E7%89%A9%E8%AF%AD", nil)
@@ -266,9 +270,25 @@ func TestBrowseShareAndDirEndpoints(t *testing.T) {
 		}
 	}))
 	t.Cleanup(fake.Close)
-	recSettings, _ := doJSONTest(t, handler, "PUT", "/api/settings", `{"quarkCookie":"a=b"}`, ck)
+	// Configure the workbench default local Quark account (no legacy settings).
+	accReq, _ := http.NewRequest("GET", "/api/accounts?scope=local", nil)
+	accReq.AddCookie(ck)
+	accRec := httptest.NewRecorder()
+	handler.ServeHTTP(accRec, accReq)
+	var localAccounts []map[string]any
+	_ = json.Unmarshal(accRec.Body.Bytes(), &localAccounts)
+	var defID int64
+	for _, a := range localAccounts {
+		if b, _ := a["isDefault"].(bool); b {
+			defID = int64(a["id"].(float64))
+		}
+	}
+	if defID == 0 {
+		t.Fatalf("missing default local account: %s", accRec.Body.String())
+	}
+	recSettings, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/accounts/%d?scope=local", defID), `{"cookie":"a=b"}`, ck)
 	if recSettings.Code != http.StatusOK {
-		t.Fatalf("save quark cookie = %d", recSettings.Code)
+		t.Fatalf("save quark cookie = %d %s", recSettings.Code, recSettings.Body.String())
 	}
 	srv.Quark().SetTestBase(fake.URL)
 
@@ -309,12 +329,12 @@ func TestShareModuleUI(t *testing.T) {
 		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="nodes"`, `data-view="settings"`,
 		`id="newQuarkJobBtn"`, `id="newBtJobBtn"`, `id="jobsList"`, `id="jobNodeFilter"`,
 		`id="jobModal"`, `id="jobNode"`, `id="jobQuarkAccount"`, `id="jobTianyiAccount"`, `id="jobSource"`, `id="jobTarget"`, `id="jobExternalGate"`, `id="jobFileParallel"`, `id="jobIncludeRules"`,
-		`id="quarkAccounts"`, `id="tianyiAccounts"`, `id="addQuarkAccountBtn"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="accountModal"`, `id="tianyiLoginModal"`,
+		`id="quarkAccounts"`, `id="addQuarkAccountBtn"`, `id="accountModal"`, `id="confirmModal"`, `id="confirmOkBtn"`, `id="confirmCancelBtn"`,
 		`id="nodesList"`, `id="addNodeBtn"`, `id="nodeModal"`, `id="remoteDirModal"`, `id="jobRunsModal"`,
 		`id="sharePickerModal"`, `id="pickerList"`, `id="pickerSelectedList"`, `id="openSharePickerBtn"`, `id="pickerOnlyDirsBtn"`, `id="pickerConfirmBtn"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
-		`id="transferUrl"`, `id="tmdbApiKey"`,
+		`id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
 		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
@@ -322,12 +342,15 @@ func TestShareModuleUI(t *testing.T) {
 		`id="view-nodes"`, `id="nodeTransferModal"`, `id="nodeTransferForm"`, `id="ntReadConcurrency"`, `id="ntStreamWindow"`, `id="ntMemBudgetMB"`, `id="ntMinFreeMemMB"`, `id="ntMaxConn"`, `id="ntFailCooldownMinutes"`, `id="ntDownLimitKbps"`, `id="ntUpLimitKbps"`,
 		`id="jobModeSeg"`, `data-job-mode="cron"`, `id="jobCron" type="text" autocomplete="off"`, `id="jobCronField"`,
 		`id="dirNameModal"`, `id="dirNameInput"`, `id="dirNameSubmitBtn"`, `id="washBytes"`, `id="saveWashBtn"`, `id="jobWashEnabled"`, `id="shareTitleSourceHint"`,
+		"工作台本地夸克账号仅用于分享转存", "夸克网盘账号（工作台本地）", "+ 添加本地夸克账号", "用于分享转存读取分享、保存文件",
+		"账号在该传输模块的「账号管理」中维护", "切换节点会重新读取该节点账号",
+		`<div class="field span2 hidden" id="jobCronField">`, `id="confirmModal"`, `id="confirmOkBtn"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`} {
+	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="tianyiAccounts"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="tianyiLoginModal"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="legacy-node-box"`, `id="transferUrl"`, `id="transferToken"`, `id="saveTransferBtn"`, `id="testTransferBtn"`, "跟随全局 cron 定时", "旧版单节点连接"} {
 		if strings.Contains(string(html), unwanted) {
 			t.Fatalf("workbench index.html must not contain removed batch rename %q", unwanted)
 		}
@@ -347,7 +370,7 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/shares/browse", "/api/shares", "/api/tmdb/search", "/api/tmdb/image",
 		"/api/quark/mkdir", "/api/quark/rename-dir", "/api/transfer/jobs", "/api/transfer/browse",
 		"/api/nodes", "/api/accounts", "/api/accounts?scope=local", "/api/accounts?scope=node",
-		"loadNodes", "loadAccounts", "loadJobs", "renderJobs", "renderAccounts", "accountCardHtml", "openRemoteDir", "openJobModal", "openTianyiLogin",
+		"loadNodes", "loadAccounts", "loadJobs", "renderJobs", "renderAccounts", "accountCardHtml", "openRemoteDir", "openJobModal", "uiConfirm",
 		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster", "openSharePickerModal", "loadPickerChildren", "handleSelNumberChange",
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
@@ -355,12 +378,13 @@ func TestShareModuleUI(t *testing.T) {
 		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
+		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "默认账号（尚未配置本地夸克账号）",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt("} {
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}
@@ -690,31 +714,30 @@ func TestGlobalCronSettingAndTaskModes(t *testing.T) {
 	if rec.Code != http.StatusOK || body["globalCron"] != "0 0 3 * * *" {
 		t.Fatalf("settings globalCron = %v", body["globalCron"])
 	}
-	// Task with global mode accepted and persisted
-	rec, body = doJSONTest(t, handler, "POST", "/api/shares", `{
+	// New/updated tasks no longer accept global mode (global cron is fallback only).
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares", `{
 		"name":"全局任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
 		"triggerMode":"global","enabled":false
 	}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create global task = %d %v", rec.Code, body)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "interval / cron") {
+		t.Fatalf("create global task = %d %s", rec.Code, rec.Body.String())
 	}
-	id := int64(body["id"].(float64))
-	req, _ := http.NewRequest("GET", "/api/shares", nil)
-	req.AddCookie(ck)
-	r := httptest.NewRecorder()
-	handler.ServeHTTP(r, req)
-	var list []map[string]any
-	_ = json.Unmarshal(r.Body.Bytes(), &list)
-	if list[0]["triggerMode"] != "global" {
-		t.Fatalf("task triggerMode = %v", list[0]["triggerMode"])
-	}
-	// cron with ? accepted on task too
-	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
+	// Task own cron with '?' accepted and normalized.
+	rec, body = doJSONTest(t, handler, "POST", "/api/shares", `{
 		"name":"问号cron","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
 		"triggerMode":"cron","cron":"0 0 3 * * ?","enabled":false
 	}`, ck)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("update quartz cron = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("create cron task = %d %s", rec.Code, rec.Body.String())
+	}
+	reqList, _ := http.NewRequest("GET", "/api/shares", nil)
+	reqList.AddCookie(ck)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	var shareList []map[string]any
+	_ = json.Unmarshal(recList.Body.Bytes(), &shareList)
+	if len(shareList) != 1 || shareList[0]["triggerMode"] != "cron" || shareList[0]["cron"] != "0 0 3 * * *" {
+		t.Fatalf("cron task = %v", shareList)
 	}
 	// Clearing global cron allowed
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"globalCron":""}`, ck)

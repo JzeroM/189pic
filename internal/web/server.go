@@ -113,6 +113,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/settings", s.auth(s.saveSettings))
 	s.mux.HandleFunc("POST /api/password", s.auth(s.changePassword))
 
+	s.mux.HandleFunc("GET /api/accounts", s.auth(s.integrationAccounts))
+	s.mux.HandleFunc("POST /api/accounts", s.auth(s.integrationCreateAccount))
+	s.mux.HandleFunc("PUT /api/accounts/{id}", s.auth(s.integrationUpdateAccount))
+	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.auth(s.integrationDeleteAccount))
+	s.mux.HandleFunc("POST /api/accounts/{id}/test", s.auth(s.integrationTestAccount))
+	s.mux.HandleFunc("POST /api/accounts/{id}/default", s.auth(s.integrationSetDefaultAccount))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/login", s.auth(s.integrationTianyiLogin))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/start", s.auth(s.integrationTianyiQRStart))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/poll", s.auth(s.integrationTianyiQRPoll))
+
 	s.mux.HandleFunc("GET /api/browse", s.auth(s.browse))
 	s.mux.HandleFunc("POST /api/speedtest", s.auth(s.speedTest))
 
@@ -136,6 +146,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/integration/v1/accounts/{id}", s.integrationAuth(s.integrationUpdateAccount))
 	s.mux.HandleFunc("DELETE /api/integration/v1/accounts/{id}", s.integrationAuth(s.integrationDeleteAccount))
 	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/test", s.integrationAuth(s.integrationTestAccount))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/default", s.integrationAuth(s.integrationSetDefaultAccount))
 	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/login", s.integrationAuth(s.integrationTianyiLogin))
 	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/qr/start", s.integrationAuth(s.integrationTianyiQRStart))
 	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/qr/poll", s.integrationAuth(s.integrationTianyiQRPoll))
