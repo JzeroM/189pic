@@ -802,3 +802,51 @@ func TestNormalCheckRecreatesDeletedSaveRoot(t *testing.T) {
 		t.Fatal("save root not recreated")
 	}
 }
+
+func TestShareTaskUsesBoundAccountAndNode(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.addShareFile("SF", "F1", "E01.mp4", 10)
+	// Bound account that the resolver cannot resolve must error instead of
+	// silently falling back to the default local account.
+	m.SetAccountResolver(func(id int64) *quark.Client { return nil })
+	fq.addShareDir("0", "SF", "剧集")
+	badID, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "账号隔离", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false, QuarkAccountID: 99,
+	})
+	if _, err := m.CheckNow(context.Background(), badID); err == nil || !strings.Contains(err.Error(), "所选夸克账号") {
+		t.Fatalf("missing bound account error = %v", err)
+	}
+
+	// Progress reporting routes to the bound transfer node URL/token.
+	var mu sync.Mutex
+	var gotAuth, gotPath string
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		mu.Unlock()
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	t.Cleanup(nodeSrv.Close)
+	nodeID, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: nodeSrv.URL, Token: "node-token", Enabled: true, IsDefault: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make config point elsewhere to prove node settings win.
+	_ = st.UpdateConfig(func(c *store.Config) { c.TransferURL = "http://127.0.0.1:1"; c.TransferToken = "bad" })
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "节点上报", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: true, TransferJobID: 12, TransferNodeID: nodeID,
+	})
+	if err := m.reportProgress(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotAuth != "Bearer node-token" || gotPath != "/api/integration/v1/progress/share-"+fmt.Sprint(id) {
+		t.Fatalf("node report auth=%q path=%q", gotAuth, gotPath)
+	}
+}

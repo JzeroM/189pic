@@ -96,12 +96,15 @@ type Config struct {
 
 // Job is a sync task.
 type Job struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Enabled    bool   `json:"enabled"`
-	SourcePath string `json:"sourcePath"`
-	TargetPath string `json:"targetPath"`
-	Exts       string `json:"exts"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"`
+	QuarkAccountID  int64  `json:"quarkAccountId"`
+	TianyiAccountID int64  `json:"tianyiAccountId"`
+	Enabled         bool   `json:"enabled"`
+	SourcePath      string `json:"sourcePath"`
+	TargetPath      string `json:"targetPath"`
+	Exts            string `json:"exts"`
 	// IncludeRules filters videos by file name: semicolon-separated keywords,
 	// case-sensitive substring match, OR semantics. Empty = no filtering.
 	IncludeRules string `json:"includeRules"`
@@ -230,6 +233,9 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'quark',
+  quark_account_id INTEGER NOT NULL DEFAULT 0,
+  tianyi_account_id INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   source_path TEXT NOT NULL,
   target_path TEXT NOT NULL,
@@ -289,6 +295,9 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN include_rules TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN file_parallel INTEGER NOT NULL DEFAULT 4`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN external_gate INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'quark'`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN tianyi_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -314,6 +323,8 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN cron TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN ignore_extension INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN reopen_pending INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN transfer_node_id INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -360,7 +371,9 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   tmdb_seasons TEXT NOT NULL DEFAULT '',
   tmdb_refreshed_at INTEGER NOT NULL DEFAULT 0,
   template_id INTEGER NOT NULL DEFAULT 0,
+  quark_account_id INTEGER NOT NULL DEFAULT 0,
   transfer_job_id INTEGER NOT NULL DEFAULT 0,
+  transfer_node_id INTEGER NOT NULL DEFAULT 0,
   manual_complete INTEGER NOT NULL DEFAULT 0,
   reopen_pending INTEGER NOT NULL DEFAULT 0,
   last_check_at INTEGER NOT NULL DEFAULT 0,
@@ -390,6 +403,34 @@ CREATE TABLE IF NOT EXISTS rename_templates (
   pattern TEXT NOT NULL DEFAULT '',
   template TEXT NOT NULL DEFAULT '',
   builtin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cloud_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  name TEXT NOT NULL,
+  remark TEXT NOT NULL DEFAULT '',
+  cookie TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  password TEXT NOT NULL DEFAULT '',
+  token_json TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  last_check_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transfer_nodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT '',
+  remark TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  last_check_at INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -477,7 +518,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 
 // Jobs returns all jobs.
 func (s *Store) Jobs() ([]Job, error) {
-	rows, err := s.db.Query(`SELECT id, name, enabled, source_path, target_path, exts, include_rules, file_parallel,
+	rows, err := s.db.Query(`SELECT id, name, kind, quark_account_id, tianyi_account_id, enabled, source_path, target_path, exts, include_rules, file_parallel,
 		trigger_mode, cron, interval_minutes,
 		delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
@@ -489,10 +530,13 @@ func (s *Store) Jobs() ([]Job, error) {
 		var j Job
 		var enabled, del, skip, cleanup, paused, extGate int
 		var created, updated int64
-		if err := rows.Scan(&j.ID, &j.Name, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules, &j.FileParallel,
+		if err := rows.Scan(&j.ID, &j.Name, &j.Kind, &j.QuarkAccountID, &j.TianyiAccountID, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules, &j.FileParallel,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
 			&del, &skip, &cleanup, &paused, &extGate, &j.Threads, &created, &updated); err != nil {
 			return nil, err
+		}
+		if j.Kind == "" {
+			j.Kind = "quark"
 		}
 		j.Enabled = enabled == 1
 		j.DeleteSource = del == 1
@@ -550,6 +594,9 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.ExternalGate {
 		extGate = 1
 	}
+	if j.Kind == "" {
+		j.Kind = "quark"
+	}
 	if j.Threads < 1 {
 		j.Threads = 8
 	}
@@ -563,11 +610,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		j.IntervalMinutes = 0
 	}
 	if j.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO jobs(name, enabled, source_path, target_path, exts, include_rules, file_parallel,
+		res, err := s.db.Exec(`INSERT INTO jobs(name, kind, quark_account_id, tianyi_account_id, enabled, source_path, target_path, exts, include_rules, file_parallel,
 			trigger_mode, cron, interval_minutes,
 			delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			j.Name, j.Kind, j.QuarkAccountID, j.TianyiAccountID, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
 			del, skip, cleanup, paused, extGate, j.Threads, now, now)
 		if err != nil {
@@ -575,10 +622,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 		}
 		return res.LastInsertId()
 	}
-	_, err := s.db.Exec(`UPDATE jobs SET name=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?, file_parallel=?,
+	_, err := s.db.Exec(`UPDATE jobs SET name=?, kind=?, quark_account_id=?, tianyi_account_id=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?, file_parallel=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
 		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, external_gate=?, threads=?, updated_at=? WHERE id=?`,
-		j.Name, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
+		j.Name, j.Kind, j.QuarkAccountID, j.TianyiAccountID, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
 		del, skip, cleanup, paused, extGate, j.Threads, now, j.ID)
 	return j.ID, err

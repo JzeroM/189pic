@@ -53,6 +53,7 @@ type Client struct {
 	trans  *http.Transport
 
 	onCookie func(string)
+	testBase string
 }
 
 // New creates a client.
@@ -82,7 +83,17 @@ func (c *Client) CloseIdleConnections() {
 // SetTestBase rewrites all quark API calls to a local test server.
 // Not used outside tests.
 func (c *Client) SetTestBase(base string) {
+	c.mu.Lock()
+	c.testBase = base
+	c.mu.Unlock()
 	c.http.Transport = &testRewriteTransport{base: base, original: c.http.Transport}
+}
+
+// TestBase returns the test rewrite base, if SetTestBase was used.
+func (c *Client) TestBase() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.testBase
 }
 
 type testRewriteTransport struct {

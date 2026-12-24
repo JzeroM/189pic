@@ -56,12 +56,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer logs.Close()
-	logs.Info(0, "189pic-share %s 启动（独立转存模块），数据目录 %s", version, dataDir)
+	logs.Info(0, "189pic 工作台 %s 启动，数据目录 %s", version, dataDir)
 
 	server := shareweb.New(st, logs)
 	httpServer := &http.Server{Addr: ":" + port, Handler: server.Handler(), ReadHeaderTimeout: 20 * time.Second}
 	go func() {
-		logs.Info(0, "转存模块 Web 控制台已启动: http://0.0.0.0:%s", port)
+		logs.Info(0, "工作台 Web 控制台已启动: http://0.0.0.0:%s", port)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logs.Error(0, "HTTP 服务异常退出: %v", err)
 			os.Exit(1)

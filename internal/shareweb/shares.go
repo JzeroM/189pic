@@ -14,16 +14,19 @@ import (
 	"github.com/JzeroM/189pic/internal/store"
 )
 
-func (s *Server) shareToken(ctx context.Context, pwdID, passcode string) (string, error) {
-	key := pwdID + "|" + passcode
+func (s *Server) shareToken(ctx context.Context, accountID int64, pwdID, passcode string) (string, error) {
+	key := fmt.Sprintf("%d|%s|%s", accountID, pwdID, passcode)
 	s.tokMu.Lock()
 	if t, ok := s.tokens[key]; ok && time.Now().Before(t.exp) {
 		s.tokMu.Unlock()
 		return t.stoken, nil
 	}
 	s.tokMu.Unlock()
-	q := s.Quark()
+	q := s.QuarkFor(accountID)
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		if accountID > 0 {
+			return "", errors.New("所选工作台夸克账号不存在或未配置 Cookie")
+		}
 		return "", errors.New("未配置夸克 Cookie")
 	}
 	st, err := q.ShareToken(ctx, pwdID, passcode)
@@ -38,9 +41,10 @@ func (s *Server) shareToken(ctx context.Context, pwdID, passcode string) (string
 
 func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ShareURL string `json:"shareUrl"`
-		Passcode string `json:"passcode"`
-		PdirFID  string `json:"pdirFid"`
+		ShareURL       string `json:"shareUrl"`
+		Passcode       string `json:"passcode"`
+		PdirFID        string `json:"pdirFid"`
+		QuarkAccountID int64  `json:"quarkAccountId"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -52,12 +56,17 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	stoken, err := s.shareToken(ctx, link.PwdID, link.Passcode)
+	stoken, err := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "读取分享失败: "+err.Error())
 		return
 	}
-	entries, err := s.Quark().ListShare(ctx, link.PwdID, stoken, req.PdirFID)
+	q := s.QuarkFor(req.QuarkAccountID)
+	if q == nil {
+		writeErr(w, http.StatusBadRequest, "所选工作台夸克账号不存在")
+		return
+	}
+	entries, err := q.ListShare(ctx, link.PwdID, stoken, req.PdirFID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "读取分享目录失败: "+err.Error())
 		return
@@ -77,9 +86,11 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 
 type shareTaskView struct {
 	store.ShareTask
-	Running    bool           `json:"running"`
-	SavedCount int            `json:"savedCount"`
-	Progress   share.Progress `json:"progress"`
+	Running          bool           `json:"running"`
+	SavedCount       int            `json:"savedCount"`
+	Progress         share.Progress `json:"progress"`
+	QuarkAccountName string         `json:"quarkAccountName,omitempty"`
+	TransferNodeName string         `json:"transferNodeName,omitempty"`
 }
 
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +102,16 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 	out := make([]shareTaskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := shareTaskView{ShareTask: t, Running: s.manager.IsRunning(t.ID)}
+		if t.QuarkAccountID > 0 {
+			if a, err := s.st.CloudAccount(t.QuarkAccountID); err == nil {
+				v.QuarkAccountName = a.Name
+			}
+		}
+		if t.TransferNodeID > 0 {
+			if n, err := s.st.TransferNode(t.TransferNodeID); err == nil && n != nil {
+				v.TransferNodeName = n.Name
+			}
+		}
 		saved, _ := s.st.ShareSavedList(t.ID)
 		v.SavedCount = len(saved)
 		v.Progress = share.ComputeProgress(&t, saved)
@@ -123,7 +144,9 @@ type shareTaskInput struct {
 	TmdbTotal       int                  `json:"tmdbTotalEpisodes"`
 	TmdbSeasons     []store.TmdbSeason   `json:"tmdbSeasons"`
 	TemplateID      int64                `json:"templateId"`
+	QuarkAccountID  int64                `json:"quarkAccountId"`
 	TransferJobID   int64                `json:"transferJobId"`
+	TransferNodeID  int64                `json:"transferNodeId"`
 }
 
 func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error) {
@@ -230,12 +253,28 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 			return store.ShareTask{}, errors.New("所选模板不存在")
 		}
 	}
+	if in.QuarkAccountID > 0 {
+		a, err := s.st.CloudAccount(in.QuarkAccountID)
+		if err != nil || a.Provider != "local_quark" {
+			return store.ShareTask{}, errors.New("所选工作台夸克账号不存在")
+		}
+	} else {
+		if id, err := s.st.EnsureDefaultLocalQuarkAccount(); err == nil {
+			in.QuarkAccountID = id
+		}
+	}
+	if in.TransferNodeID > 0 {
+		if n, err := s.st.TransferNode(in.TransferNodeID); err != nil || n == nil {
+			return store.ShareTask{}, errors.New("所选传输节点不存在")
+		}
+	}
 	t := store.ShareTask{
 		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
 		Extensions: exts, IntervalMinutes: in.IntervalMinutes,
 		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, Enabled: in.Enabled,
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
-		TemplateID: in.TemplateID, TransferJobID: in.TransferJobID,
+		TemplateID: in.TemplateID, QuarkAccountID: in.QuarkAccountID,
+		TransferJobID: in.TransferJobID, TransferNodeID: in.TransferNodeID,
 	}
 	if in.TmdbID > 0 {
 		mt := strings.TrimSpace(in.TmdbMediaType)
@@ -340,7 +379,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 	}
 	// Best-effort remove from transfer module so it no longer holds the gate.
 	if t, err := s.st.ShareTask(id); err == nil && t.TransferJobID > 0 {
-		s.unreport(id)
+		s.unreport(t)
 	}
 	if err := s.st.DeleteShareTask(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -442,17 +481,27 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-func (s *Server) unreport(taskID int64) {
+func (s *Server) unreport(task *store.ShareTask) {
+	if task == nil {
+		return
+	}
 	cfg := s.st.Config()
 	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
-	if base == "" || strings.TrimSpace(cfg.TransferToken) == "" {
+	token := strings.TrimSpace(cfg.TransferToken)
+	if task.TransferNodeID > 0 {
+		if node, err := s.st.TransferNode(task.TransferNodeID); err == nil && node != nil {
+			base = strings.TrimRight(strings.TrimSpace(node.URL), "/")
+			token = strings.TrimSpace(node.Token)
+		}
+	}
+	if base == "" || token == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	u := base + "/api/integration/v1/progress/share-" + itoa64(taskID)
+	u := base + "/api/integration/v1/progress/share-" + itoa64(task.ID)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.TransferToken))
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err == nil {
 		resp.Body.Close()
@@ -471,36 +520,4 @@ func itoa64(n int64) string {
 		n /= 10
 	}
 	return string(b[i:])
-}
-
-func (s *Server) renamePreview(w http.ResponseWriter, r *http.Request) { s.runRename(w, r, false) }
-func (s *Server) renameApply(w http.ResponseWriter, r *http.Request)   { s.runRename(w, r, true) }
-
-func (s *Server) runRename(w http.ResponseWriter, r *http.Request, apply bool) {
-	var req rename.Request
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	q := s.Quark()
-	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
-		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-	defer cancel()
-	if apply {
-		res, err := rename.Apply(ctx, q, req)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, res)
-		return
-	}
-	res, err := rename.Preview(ctx, q, req)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, res)
 }

@@ -104,37 +104,35 @@ func TestThemeUI(t *testing.T) {
 	}
 }
 
-// TestPerJobFileParallelUI pins the per-job parallel-file field (removed from
-// the global settings form) and its payload normalisation.
+// TestPerJobFileParallelUI pins that the transfer module web UI is read-only:
+// task creation/editing moved to the workbench, so job form fields are gone.
 func TestPerJobFileParallelUI(t *testing.T) {
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"jobFileParallel", "并行文件数", "min=\"1\"", "默认 4"} {
+	for _, unwanted := range []string{"jobFileParallel", `id="addJobBtn"`, `id="jobModal"`, "新建任务"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("transfer index.html must not contain job creation UI %q", unwanted)
+		}
+	}
+	for _, want := range []string{"任务监控", "只读", "工作台"} {
 		if !strings.Contains(string(html), want) {
-			t.Fatalf("index.html missing %q", want)
+			t.Fatalf("transfer index.html missing %q", want)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(js), "$('#fileParallel')") {
-		t.Fatal("app.js must not reference the removed global #fileParallel input")
-	}
-	for _, want := range []string{
-		"$('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4",
-		"fileParallel: Math.max(1, Math.floor(Number($('#jobFileParallel').value)) || 4)",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
-		}
+	if strings.Contains(string(js), "$('#jobFileParallel')") || strings.Contains(string(js), "openJobModal") {
+		t.Fatal("transfer app.js must not reference the removed job editor")
 	}
 }
 
-// TestFileQueueUI pins the expandable per-job file queue: status tabs with
-// counts, the single-file stop button and the empty-state message.
+// TestFileQueueUI pins the read-only expandable per-job file queue: status
+// tabs with counts remain, while stop/resume/run/edit/delete actions moved to
+// the workbench and must not be present here.
 func TestFileQueueUI(t *testing.T) {
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
@@ -148,19 +146,16 @@ func TestFileQueueUI(t *testing.T) {
 		"进行中",
 		"等待中",
 		"暂无该状态文件",
-		"data-action=\"stop-file\"",
-		"停止中…",
-		"`/api/jobs/${id}/files/stop`",
-		"data-action=\"resume-file\"",
-		"`/api/jobs/${id}/files/resume`",
-		"data-action=\"resume\"",
-		"data-action=\"fresh\"",
-		"从头开始",
 		"ensureLastItems",
 		"defaultQueueTab",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"data-action=\"stop-file\"", "data-action=\"resume-file\"", "data-action=\"run\"", "data-action=\"stop\"", "data-action=\"edit\"", "data-action=\"delete\"", "/api/jobs/${id}/run"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js must not contain job control action %q", unwanted)
 		}
 	}
 	css, err := uiFS.ReadFile("ui/style.css")
@@ -196,28 +191,20 @@ func TestWashSettingsUI(t *testing.T) {
 }
 
 func TestIncludeRulesUI(t *testing.T) {
+	// Job editing fields moved to the workbench; the transfer monitor still
+	// displays the include rules of existing jobs.
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"jobIncludeRules",
-		"文件名包含规则",
-		"英文分号 ; 分隔",
-		"区分大小写",
-		"不匹配的视频不传输、不生成 CAS、不删除夸克源",
-	} {
-		if !strings.Contains(string(html), want) {
-			t.Fatalf("index.html missing %q", want)
-		}
+	if strings.Contains(string(html), "jobIncludeRules") {
+		t.Fatal("transfer index.html must not contain job editing fields")
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"$('#jobIncludeRules').value = job ? (job.includeRules || '') : ''",
-		"includeRules: $('#jobIncludeRules').value",
 		"j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''",
 	} {
 		if !strings.Contains(string(js), want) {
@@ -327,7 +314,7 @@ func TestTransferIntegrationUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`id="integrationToken"`, `id="generateIntegrationTokenBtn"`, `id="jobExternalGate"`, "外部追更"} {
+	for _, want := range []string{`id="integrationToken"`, `id="generateIntegrationTokenBtn"`, "外部追更"} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("index.html missing %q", want)
 		}
@@ -339,7 +326,7 @@ func TestTransferIntegrationUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"/api/integration/token", "externalGate: $('#jobExternalGate').checked", "externalProgress"} {
+	for _, want := range []string{"/api/integration/token", "externalProgress"} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
 		}

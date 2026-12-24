@@ -53,7 +53,9 @@ type ShareTask struct {
 	TmdbSeasons       []TmdbSeason   `json:"tmdbSeasons,omitempty"`
 	TmdbRefreshedAt   int64          `json:"tmdbRefreshedAt"`
 	TemplateID        int64          `json:"templateId"`
+	QuarkAccountID    int64          `json:"quarkAccountId"`
 	TransferJobID     int64          `json:"transferJobId"`
+	TransferNodeID    int64          `json:"transferNodeId"`
 	ManualComplete    bool           `json:"manualComplete"`
 	ReopenPending     bool           `json:"reopenPending"`
 	LastCheckAt       int64          `json:"lastCheckAt"`
@@ -82,7 +84,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	rows, err := s.db.Query(`SELECT id, name, share_url, passcode, save_path, extensions, interval_minutes,
 		trigger_mode, cron, ignore_extension, enabled, rename_pattern, rename_template, selected_items,
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete, reopen_pending,
+		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
 		last_check_at, last_status, last_message, created_at, updated_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
@@ -98,7 +100,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
 			&t.TriggerMode, &t.Cron, &ignoreExt, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
-			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.TransferJobID, &manual, &reopen,
+			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.QuarkAccountID, &t.TransferJobID, &t.TransferNodeID, &manual, &reopen,
 			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -178,13 +180,13 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 			(name, share_url, passcode, save_path, extensions, interval_minutes, trigger_mode, cron, ignore_extension, enabled,
 			 rename_pattern, rename_template, selected_items,
 			 tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete, reopen_pending,
+			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
 			 created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 			t.RenamePattern, t.RenameTemplate, sel,
 			t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, reopen,
+			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen,
 			now, now)
 		if err != nil {
 			return 0, err
@@ -194,11 +196,11 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	_, err := s.db.Exec(`UPDATE share_tasks SET name=?, share_url=?, passcode=?, save_path=?, extensions=?,
 		interval_minutes=?, trigger_mode=?, cron=?, ignore_extension=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
 		tmdb_id=?, tmdb_media_type=?, tmdb_title=?, tmdb_original_title=?, tmdb_year=?, tmdb_poster_path=?,
-		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, transfer_job_id=?, manual_complete=?, reopen_pending=?, updated_at=? WHERE id=?`,
+		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, quark_account_id=?, transfer_job_id=?, transfer_node_id=?, manual_complete=?, reopen_pending=?, updated_at=? WHERE id=?`,
 		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 		t.RenamePattern, t.RenameTemplate, sel,
 		t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, reopen, now, t.ID)
+		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen, now, t.ID)
 	return t.ID, err
 }
 

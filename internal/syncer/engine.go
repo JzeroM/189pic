@@ -109,10 +109,12 @@ type Engine struct {
 	logs    *logx.Hub
 	dataDir string
 
-	mu       sync.Mutex
-	quarkCli *quark.Client
-	c189     *cloud189.Client
-	active   map[int64]*ActiveRun
+	mu             sync.Mutex
+	quarkCli       *quark.Client
+	c189           *cloud189.Client
+	quarkAccounts  map[int64]*quark.Client
+	tianyiAccounts map[int64]*cloud189.Client
+	active         map[int64]*ActiveRun
 
 	schedMu  sync.Mutex
 	cron     *cron.Cron
@@ -129,18 +131,21 @@ type Engine struct {
 func New(st *store.Store, logs *logx.Hub) *Engine {
 	dataDir := st.Dir()
 	e := &Engine{
-		st:            st,
-		logs:          logs,
-		dataDir:       dataDir,
-		active:        map[int64]*ActiveRun{},
-		watchers:      map[int64]context.CancelFunc{},
-		cooldownUntil: map[string]time.Time{},
-		started:       time.Now(),
+		st:             st,
+		logs:           logs,
+		dataDir:        dataDir,
+		active:         map[int64]*ActiveRun{},
+		quarkAccounts:  map[int64]*quark.Client{},
+		tianyiAccounts: map[int64]*cloud189.Client{},
+		watchers:       map[int64]context.CancelFunc{},
+		cooldownUntil:  map[string]time.Time{},
+		started:        time.Now(),
 	}
 	cleanupSpill(spillDir(dataDir))               // 上次进程被硬杀（OOM/断电）可能留下孤儿 spill 文件
 	cleanupSpill(os.TempDir())                    // 旧版本溢出到系统临时目录，一并清理
 	cleanupCheckpoints(dataDir, checkpointMaxAge) // 断点检查点过期清理
 	logMemHint(logs)                              // 小内存主机提示
+	_ = st.EnsureDefaultAccounts()
 	e.ReloadClients()
 	_ = st.FailRunningRuns()
 	e.ReloadScheduler()
@@ -168,8 +173,11 @@ func (e *Engine) ReloadClients() {
 	e.mu.Lock()
 	e.quarkCli = q
 	e.c189 = c
+	e.quarkAccounts = map[int64]*quark.Client{}
+	e.tianyiAccounts = map[int64]*cloud189.Client{}
 	e.mu.Unlock()
 	go e.initTianyiSession(c)
+	go e.initTianyiAccounts()
 }
 
 func (e *Engine) initTianyiSession(c *cloud189.Client) {
@@ -199,16 +207,26 @@ func (e *Engine) keepAlive() {
 	defer ticker.Stop()
 	for range ticker.C {
 		e.mu.Lock()
-		c := e.c189
-		e.mu.Unlock()
-		if c == nil || !c.LoggedIn() {
-			continue
+		clients := make([]*cloud189.Client, 0, len(e.tianyiAccounts)+1)
+		if e.c189 != nil {
+			clients = append(clients, e.c189)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := c.KeepAlive(ctx)
-		cancel()
-		if err != nil {
-			e.logs.Warn(0, "天翼会话保活失败: %v", err)
+		for _, c := range e.tianyiAccounts {
+			if c != nil && c != e.c189 {
+				clients = append(clients, c)
+			}
+		}
+		e.mu.Unlock()
+		for _, c := range clients {
+			if c == nil || !c.LoggedIn() {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := c.KeepAlive(ctx)
+			cancel()
+			if err != nil {
+				e.logs.Warn(0, "天翼会话保活失败: %v", err)
+			}
 		}
 	}
 }
@@ -225,6 +243,154 @@ func (e *Engine) Tianyi() *cloud189.Client {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.c189
+}
+
+// QuarkForAccount returns (and caches) the Quark client for one stored
+// account. A missing account yields nil; callers report a clear error.
+func (e *Engine) QuarkForAccount(id int64) *quark.Client {
+	if id <= 0 {
+		return nil
+	}
+	e.mu.Lock()
+	if c := e.quarkAccounts[id]; c != nil {
+		e.mu.Unlock()
+		return c
+	}
+	e.mu.Unlock()
+	a, err := e.st.CloudAccount(id)
+	if err != nil || a.Provider != "quark" {
+		return nil
+	}
+	q := quark.New(quark.Options{
+		Cookie: a.Cookie,
+		OnCookie: func(c string) {
+			_ = e.st.SetCloudAccountQuarkCookie(id, c)
+		},
+	})
+	e.mu.Lock()
+	e.quarkAccounts[id] = q
+	e.mu.Unlock()
+	return q
+}
+
+// TianyiForAccount returns (and caches) the 189 client for one stored account.
+func (e *Engine) TianyiForAccount(id int64) *cloud189.Client {
+	if id <= 0 {
+		return nil
+	}
+	e.mu.Lock()
+	if c := e.tianyiAccounts[id]; c != nil {
+		e.mu.Unlock()
+		return c
+	}
+	e.mu.Unlock()
+	a, err := e.st.CloudAccount(id)
+	if err != nil || a.Provider != "tianyi" {
+		return nil
+	}
+	c := cloud189.New(cloud189.Options{
+		Username: a.Username,
+		Password: a.Password,
+		Token:    a.Token,
+		OnToken: func(t cloud189.Token) {
+			_ = e.st.SetCloudAccountTianyiToken(id, t)
+			_ = e.st.UpdateCloudAccountState(id, "logged_in", "", 0)
+		},
+	})
+	e.mu.Lock()
+	e.tianyiAccounts[id] = c
+	e.mu.Unlock()
+	return c
+}
+
+// SetTianyiAccountClient installs a client created by an interactive login
+// flow so the engine reuses its live session.
+func (e *Engine) SetTianyiAccountClient(id int64, c *cloud189.Client) {
+	if id <= 0 || c == nil {
+		return
+	}
+	e.mu.Lock()
+	if e.tianyiAccounts == nil {
+		e.tianyiAccounts = map[int64]*cloud189.Client{}
+	}
+	e.tianyiAccounts[id] = c
+	e.mu.Unlock()
+}
+
+// InvalidateAccountClients drops cached clients after account edits/deletes.
+func (e *Engine) InvalidateAccountClients(id int64) {
+	e.mu.Lock()
+	delete(e.quarkAccounts, id)
+	delete(e.tianyiAccounts, id)
+	e.mu.Unlock()
+}
+
+func (e *Engine) initTianyiAccounts() {
+	list, err := e.st.CloudAccounts("tianyi")
+	if err != nil {
+		return
+	}
+	for _, a := range list {
+		if a.Token == nil {
+			continue
+		}
+		c := e.TianyiForAccount(a.ID)
+		if c == nil || !c.LoggedIn() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		err := c.Init(ctx)
+		cancel()
+		if err != nil {
+			e.logs.Warn(0, "天翼账号「%s」会话恢复失败: %v", a.Name, err)
+			_ = e.st.UpdateCloudAccountState(a.ID, "error", err.Error(), 0)
+		} else {
+			_ = e.st.UpdateCloudAccountState(a.ID, "logged_in", "", 0)
+		}
+	}
+}
+
+// QuarkForJob picks the job's bound Quark account, falling back to the legacy
+// default for old rows whose account id is zero.
+func (e *Engine) QuarkForJob(job *store.Job) (*quark.Client, error) {
+	if job != nil && job.QuarkAccountID > 0 {
+		q := e.QuarkForAccount(job.QuarkAccountID)
+		if q == nil {
+			return nil, fmt.Errorf("任务绑定的夸克账号不存在或已删除")
+		}
+		return q, nil
+	}
+	return e.Quark(), nil
+}
+
+// TianyiForJob picks the job's bound Tianyi account.
+func (e *Engine) TianyiForJob(job *store.Job) (*cloud189.Client, error) {
+	if job != nil && job.TianyiAccountID > 0 {
+		c := e.TianyiForAccount(job.TianyiAccountID)
+		if c == nil {
+			return nil, fmt.Errorf("任务绑定的天翼账号不存在或已删除")
+		}
+		return c, nil
+	}
+	return e.Tianyi(), nil
+}
+
+// CheckDirsForJob validates source/target directories using the job's bound
+// accounts (0 falls back to the default clients).
+func (e *Engine) CheckDirsForJob(ctx context.Context, srcPath, dstPath string, quarkAccountID, tianyiAccountID int64) error {
+	q, _ := e.QuarkForJob(&store.Job{QuarkAccountID: quarkAccountID})
+	if q != nil && strings.TrimSpace(q.Cookie()) != "" {
+		if _, err := q.ResolvePath(ctx, srcPath); err != nil {
+			return fmt.Errorf("夸克源目录不存在（需先创建）: %w", err)
+		}
+	}
+	c, _ := e.TianyiForJob(&store.Job{TianyiAccountID: tianyiAccountID})
+	if c != nil && c.LoggedIn() {
+		if _, err := c.ResolveDir(ctx, dstPath); err != nil {
+			return fmt.Errorf("天翼目标目录不可用（需先创建）: %w", err)
+		}
+	}
+	return nil
 }
 
 // Started reports the process start time.
@@ -354,17 +520,7 @@ func (e *Engine) Stop(jobID int64) error {
 // a quark cookie or a tianyi session the check is skipped so jobs can be
 // prepared before accounts are set up.
 func (e *Engine) CheckDirs(ctx context.Context, srcPath, dstPath string) error {
-	if q := e.Quark(); q != nil && strings.TrimSpace(q.Cookie()) != "" {
-		if _, err := q.ResolvePath(ctx, srcPath); err != nil {
-			return fmt.Errorf("夸克源目录不存在（需先创建）: %w", err)
-		}
-	}
-	if c := e.Tianyi(); c != nil && c.LoggedIn() {
-		if _, err := c.ResolveDir(ctx, dstPath); err != nil {
-			return fmt.Errorf("天翼目标目录不可用（需先创建）: %w", err)
-		}
-	}
-	return nil
+	return e.CheckDirsForJob(ctx, srcPath, dstPath, 0, 0)
 }
 
 // SimulateRunning marks a job as running without doing any work and returns a

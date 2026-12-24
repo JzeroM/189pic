@@ -85,10 +85,16 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		}
 	}()
 
-	e.mu.Lock()
-	q := e.quarkCli
-	c := e.c189
-	e.mu.Unlock()
+	q, qerr := e.QuarkForJob(job)
+	c, cerr := e.TianyiForJob(job)
+	if qerr != nil {
+		fatal = qerr
+		return
+	}
+	if cerr != nil {
+		fatal = cerr
+		return
+	}
 	if q == nil || c == nil {
 		fatal = errors.New("云盘客户端未初始化")
 		return
@@ -97,7 +103,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		fatal = errors.New("未配置夸克 Cookie")
 		return
 	}
-	if err := e.ensureTianyi(ctx, c); err != nil {
+	if err := e.ensureTianyiForJob(ctx, c, job); err != nil {
 		fatal = err
 		return
 	}
@@ -190,19 +196,31 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 }
 
 func (e *Engine) ensureTianyi(ctx context.Context, c *cloud189.Client) error {
+	return e.ensureTianyiForJob(ctx, c, nil)
+}
+
+func (e *Engine) ensureTianyiForJob(ctx context.Context, c *cloud189.Client, job *store.Job) error {
 	if c.LoggedIn() {
 		return nil
 	}
-	cfg := e.st.Config()
-	if cfg.TianyiUsername == "" || cfg.TianyiPassword == "" {
-		return errors.New("未配置天翼账号，请先在设置中登录")
+	username, password := "", ""
+	if job != nil && job.TianyiAccountID > 0 {
+		if a, err := e.st.CloudAccount(job.TianyiAccountID); err == nil {
+			username, password = a.Username, a.Password
+		}
+	} else {
+		cfg := e.st.Config()
+		username, password = cfg.TianyiUsername, cfg.TianyiPassword
+	}
+	if username == "" || password == "" {
+		return errors.New("未配置天翼账号，请在账号管理中登录")
 	}
 	loginCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if err := c.Login(loginCtx, ""); err != nil {
 		var capErr *cloud189.CaptchaRequired
 		if errors.As(err, &capErr) {
-			return errors.New("天翼登录需要验证码，请到设置中手动登录一次")
+			return errors.New("天翼登录需要验证码，请在账号管理中手动登录一次")
 		}
 		return fmt.Errorf("天翼登录失败: %w", err)
 	}

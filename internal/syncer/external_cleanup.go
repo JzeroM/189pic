@@ -47,7 +47,10 @@ func (e *Engine) CleanupExternalSource(ctx context.Context, jobID int64, sourceP
 }
 
 func (e *Engine) cleanupExternalSource(ctx context.Context, job *store.Job, sourcePath string) (int, int, error) {
-	q := e.Quark()
+	q, qerr := e.QuarkForJob(job)
+	if qerr != nil {
+		return 0, 0, qerr
+	}
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
 		return 0, 0, errors.New("未配置夸克 Cookie")
 	}

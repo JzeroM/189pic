@@ -5,12 +5,17 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
+	"github.com/JzeroM/189pic/internal/syncer"
 )
 
 // integrationAuth guards the cross-device integration API with the
@@ -49,24 +54,401 @@ func (s *Server) integrationHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "service": "189pic-transfer"})
 }
 
+func (s *Server) jobViewFor(j *store.Job) jobView {
+	v := jobView{Job: *j}
+	runs, _ := s.st.Runs(j.ID, 1)
+	if len(runs) > 0 {
+		v.LastRun = &runs[0]
+	}
+	for _, a := range s.engine.Active() {
+		if a.JobID == j.ID {
+			live := a
+			v.Running = true
+			v.Live = &live
+			break
+		}
+	}
+	if !v.Running && v.LastRun != nil && v.LastRun.Status == "canceled" {
+		v.Resumable = s.engine.HasCheckpoints(j.ID)
+	}
+	v.External, _ = s.st.ExternalProgressForJob(j.ID)
+	return v
+}
+
 func (s *Server) integrationJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, err := s.st.Jobs()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]map[string]any, 0, len(jobs))
-	for _, j := range jobs {
-		progress, _ := s.st.ExternalProgressForJob(j.ID)
-		out = append(out, map[string]any{
-			"id": j.ID, "name": j.Name, "enabled": j.Enabled,
-			"sourcePath": j.SourcePath, "targetPath": j.TargetPath,
-			"externalGate": j.ExternalGate, "deleteSource": j.DeleteSource,
-			"cleanupDirs": j.CleanupDirs, "running": s.engine.IsRunning(j.ID),
-			"externalProgress": progress,
-		})
+	out := make([]jobView, 0, len(jobs))
+	for i := range jobs {
+		out = append(out, s.jobViewFor(&jobs[i]))
 	}
 	writeJSON(w, out)
+}
+
+func (s *Server) integrationGetJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	job, err := s.st.Job(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	writeJSON(w, s.jobViewFor(job))
+}
+
+func (s *Server) integrationCreateJob(w http.ResponseWriter, r *http.Request) {
+	var in jobInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	job, err := in.validate()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.checkJobAccounts(&job); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id, err := s.st.SaveJob(&job)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.engine.ReloadScheduler()
+	writeJSON(w, map[string]any{"id": id, "job": s.jobViewFor(&job)})
+}
+
+func (s *Server) integrationUpdateJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.engine.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "任务运行中，不可编辑，请先停止")
+		return
+	}
+	existing, err := s.st.Job(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	var in jobInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	job, err := in.validate()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	job.ID = id
+	job.Paused = existing.Paused
+	if err := s.checkJobAccounts(&job); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.st.SaveJob(&job); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.engine.ReloadScheduler()
+	writeJSON(w, map[string]any{"ok": true, "job": s.jobViewFor(&job)})
+}
+
+func (s *Server) integrationDeleteJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.engine.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "任务正在运行，请先停止")
+		return
+	}
+	if _, err := s.st.Job(id); err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if _, err := s.engine.ClearCheckpoints(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.st.DeleteJob(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.engine.ReloadScheduler()
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) integrationRunJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if r.ContentLength > 0 {
+		_ = decodeJSONOptional(r, &req)
+	}
+	if req.Mode == "" {
+		req.Mode = "run"
+	}
+	job, err := s.st.Job(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if job.Kind == "bt" {
+		writeErr(w, http.StatusBadRequest, "BT 任务接口已预留，当前版本尚未开放")
+		return
+	}
+	switch req.Mode {
+	case "run":
+		runID, err := s.engine.StartRun(id, "run")
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
+	case "resume":
+		runID, err := s.engine.StartResume(id)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode})
+	case "fresh":
+		cleared, err := s.engine.ClearCheckpoints(id)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		runID, err := s.engine.Start(id, "fresh", false)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"runId": runID, "mode": req.Mode, "cleared": cleared})
+	default:
+		writeErr(w, http.StatusBadRequest, "mode 仅支持 run / resume / fresh")
+	}
+}
+
+func (s *Server) integrationStopJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.engine.Stop(id); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+type integrationRunView struct {
+	store.Run
+	Live  *syncer.Snapshot `json:"live,omitempty"`
+	Items []store.RunItem  `json:"items,omitempty"`
+}
+
+func (s *Server) integrationJobRuns(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.st.Job(id); err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	runs, err := s.st.Runs(id, 20)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	active := map[int64]syncer.Snapshot{}
+	for _, a := range s.engine.Active() {
+		active[a.RunID] = a
+	}
+	out := make([]integrationRunView, 0, len(runs))
+	for _, run := range runs {
+		v := integrationRunView{Run: run}
+		if live, ok := active[run.ID]; ok {
+			cp := live
+			v.Live = &cp
+		}
+		v.Items, _ = s.st.RunItems(run.ID)
+		out = append(out, v)
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) integrationBrowse(w http.ResponseWriter, r *http.Request) {
+	accountID := int64(0)
+	if raw := strings.TrimSpace(r.URL.Query().Get("accountId")); raw != "" {
+		_, _ = fmt.Sscan(raw, &accountID)
+	}
+	cloud := r.URL.Query().Get("cloud")
+	fid := r.URL.Query().Get("fid")
+	rawPath := r.URL.Query().Get("path")
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if rawPath != "" {
+		switch cloud {
+		case "quark":
+			q, err := s.quarkByAccount(accountID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			resolved, err := q.ResolvePath(ctx, rawPath)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "目录不存在: "+rawPath)
+				return
+			}
+			fid = resolved
+		case "tianyi":
+			c, err := s.tianyiByAccount(accountID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			resolved, err := c.ResolveDir(ctx, rawPath)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "目录不存在: "+rawPath)
+				return
+			}
+			fid = resolved
+		default:
+			writeErr(w, http.StatusBadRequest, "未知云盘")
+			return
+		}
+	}
+	type entry struct {
+		Name  string `json:"name"`
+		ID    string `json:"id"`
+		IsDir bool   `json:"isDir"`
+		Size  int64  `json:"size"`
+	}
+	out := make([]entry, 0, 32)
+	switch cloud {
+	case "quark":
+		if fid == "" {
+			fid = quark.DriveRoot
+		}
+		q, err := s.quarkByAccount(accountID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		entries, err := q.List(ctx, fid)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		for _, e := range entries {
+			out = append(out, entry{Name: e.Name, ID: e.FID, IsDir: e.IsDir, Size: e.Size})
+		}
+	case "tianyi":
+		if fid == "" {
+			fid = cloud189.RootID
+		}
+		c, err := s.tianyiByAccount(accountID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		entries, err := c.List(ctx, fid)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		for _, e := range entries {
+			out = append(out, entry{Name: e.Name, ID: e.ID, IsDir: e.IsDir, Size: e.Size})
+		}
+	default:
+		writeErr(w, http.StatusBadRequest, "未知云盘")
+		return
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) quarkByAccount(accountID int64) (*quark.Client, error) {
+	if accountID > 0 {
+		a, err := s.st.CloudAccount(accountID)
+		if err != nil || a.Provider != "quark" {
+			return nil, errors.New("夸克账号不存在")
+		}
+		q := s.engine.QuarkForAccount(accountID)
+		if q == nil {
+			return nil, errors.New("夸克账号不存在")
+		}
+		if strings.TrimSpace(q.Cookie()) == "" {
+			return nil, errors.New("夸克账号未配置 Cookie")
+		}
+		return q, nil
+	}
+	q := s.engine.Quark()
+	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		return nil, errors.New("未配置夸克 Cookie")
+	}
+	return q, nil
+}
+
+func (s *Server) tianyiByAccount(accountID int64) (*cloud189.Client, error) {
+	if accountID > 0 {
+		a, err := s.st.CloudAccount(accountID)
+		if err != nil || a.Provider != "tianyi" {
+			return nil, errors.New("天翼账号不存在")
+		}
+		c := s.engine.TianyiForAccount(accountID)
+		if c == nil {
+			return nil, errors.New("天翼账号不存在")
+		}
+		if !c.LoggedIn() {
+			return nil, errors.New("天翼账号未登录")
+		}
+		return c, nil
+	}
+	c := s.engine.Tianyi()
+	if c == nil || !c.LoggedIn() {
+		return nil, errors.New("天翼账号未登录")
+	}
+	return c, nil
+}
+
+func (s *Server) checkJobAccounts(job *store.Job) error {
+	if job == nil {
+		return nil
+	}
+	if job.Kind == "bt" {
+		return errors.New("BT 任务接口已预留，当前版本尚未开放")
+	}
+	if job.QuarkAccountID > 0 {
+		a, err := s.st.CloudAccount(job.QuarkAccountID)
+		if err != nil || a.Provider != "quark" {
+			return errors.New("所选夸克账号不存在或类型不匹配")
+		}
+	}
+	if job.TianyiAccountID > 0 {
+		a, err := s.st.CloudAccount(job.TianyiAccountID)
+		if err != nil || a.Provider != "tianyi" {
+			return errors.New("所选天翼账号不存在或类型不匹配")
+		}
+	}
+	return nil
+}
+
+func decodeJSONOptional(r *http.Request, out any) error {
+	dec := json.NewDecoder(r.Body)
+	return dec.Decode(out)
 }
 
 func (s *Server) integrationListProgress(w http.ResponseWriter, r *http.Request) {

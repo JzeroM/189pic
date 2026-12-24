@@ -630,3 +630,53 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .progress.season.big { height:12px; }
 [data-theme="dark"] .progress-pct.following { color:#f0c451; }
 [data-theme="dark"] .progress-pct.complete { color:#6fe39c; }
+
+/* ---------- workbench: transfer tasks, nodes, accounts ---------- */
+.inline-field { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); white-space:nowrap; }
+.inline-field select { width:auto; min-width:120px; }
+.nodes-grid, .account-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin-top:12px; }
+.node-card, .acct-card { background:var(--bg-elev); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+.node-card.default { border-color:var(--primary); box-shadow:0 0 0 2px rgba(15,157,138,.08); }
+.node-card-head, .acct-card-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.node-card-head b, .acct-card-head b { font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.node-url { font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.node-meta, .acct-meta { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:2px; }
+.node-actions, .acct-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:2px; }
+.account-section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:18px 0 2px; }
+.account-section-head h3 { margin:0; font-size:16px; display:flex; align-items:center; gap:8px; }
+.account-section-head p { margin:2px 0 0; }
+.account-section-head.quark-section { padding-top:6px; }
+.account-section-head.tianyi-section { margin-top:26px; padding-top:14px; border-top:1px dashed var(--line); }
+.acct-card .acct-remark { font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.acct-card.quark { border-top:3px solid #4f7cff; }
+.acct-card.tianyi { border-top:3px solid #e0533d; }
+.badge.ok, .badge.logged_in, .badge.online { background:#e3f7ec; color:#1a7f47; }
+.badge.error, .badge.offline, .badge.need_captcha { background:#fdecec; color:#b93030; }
+.badge.unauthorized { background:var(--warn-soft); color:#96620f; }
+.badge.logged_out, .badge.unverified { background:#eef2f7; color:#526173; }
+.job-node-tag { display:inline-flex; align-items:center; gap:4px; font-size:11.5px; font-weight:650; padding:2px 8px; border-radius:999px; background:#eef4ff; color:#2f5fb3; }
+.job-kind-tag { display:inline-flex; align-items:center; font-size:11.5px; font-weight:650; padding:2px 8px; border-radius:999px; background:#eef2f7; color:#526173; }
+.job-node-tag.offline { background:#fdecec; color:#b93030; }
+.job-runs-table { margin-top:8px; }
+.job-run-item { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:10px; }
+.job-run-item .job-run-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.job-run-item .job-run-meta { font-size:12px; color:var(--muted); margin-top:4px; }
+.legacy-node-box { margin-top:14px; border-top:1px dashed var(--line); padding-top:10px; }
+.legacy-node-box summary { cursor:pointer; font-size:12.5px; color:var(--muted); font-weight:600; }
+.empty-card { padding:24px; text-align:center; color:var(--muted); border:1px dashed var(--line); border-radius:12px; }
+.settings-grid .card.span2 { grid-column: span 2; }
+@media (max-width: 900px) {
+  .settings-grid .card.span2 { grid-column: span 1; }
+  .nodes-grid, .account-cards { grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); }
+  .account-section-head { flex-direction:column; align-items:flex-start; }
+}
+@media (max-width: 560px) {
+  .nodes-grid, .account-cards { grid-template-columns:1fr; }
+  .acct-actions .btn, .node-actions .btn { flex:1 1 40%; }
+  .job-actions .btn { flex:1 1 40%; }
+  .inline-field { width:100%; } .inline-field select { flex:1; }
+}
+[data-theme="dark"] .job-node-tag { background:#182f50; color:#8cb9ff; }
+[data-theme="dark"] .acct-card.quark { border-top-color:#6f97ff; }
+[data-theme="dark"] .acct-card.tianyi { border-top-color:#ff7a62; }
+[data-theme="dark"] .node-card, [data-theme="dark"] .acct-card { background:#111923; }

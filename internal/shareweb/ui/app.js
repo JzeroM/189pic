@@ -1,12 +1,15 @@
-/* 189pic-share admin UI */
+/* 189pic 工作台 admin UI */
 (() => {
   'use strict';
   const state = {
-    view: 'shares', shares: [], templates: [], snapshots: [], archive: false,
+    view: 'jobs', shares: [], templates: [], snapshots: [], archive: false,
     shareView: localStorage.getItem('q2s-share-view') || 'card',
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
-    picker: null, tmdb: null, dir: null, renamePlan: null,
+    picker: null, tmdb: null, dir: null,
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
+    nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null,
+    accounts: [], accountScope: 'local', accountNodeId: 0,
+    transferJobs: [], remoteDir: null, tianyiTimer: null, tianyiAccount: null,
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -14,7 +17,7 @@
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtBytes(n) { n = Number(n) || 0; if (n < 1024) return n + ' B'; const u = ['KiB', 'MiB', 'GiB', 'TiB']; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1); return n.toFixed(n >= 10 ? 1 : 2) + ' ' + u[i]; }
   function fmtTime(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); if (isNaN(d.getTime())) return '—'; const p = x => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
-  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', complete: '追更完成', following: '追更中', paused: '暂停' }[s] || s || '—'); }
+  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', complete: '追更完成', following: '追更中', paused: '暂停', online: '在线', offline: '离线', unauthorized: 'Token 无效', error: '异常', ok: '正常', logged_in: '已登录', logged_out: '未登录', need_captcha: '需要验证码' }[s] || s || '—'); }
   function badge(s) { return `<span class="badge ${esc(s)}">${esc(statusLabel(s))}</span>`; }
   function toast(msg, isError = false) { const el = $('#toast'); el.textContent = msg; el.className = 'toast' + (isError ? ' error' : ''); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add('hidden'), 3500); }
   async function api(path, opts = {}) {
@@ -27,7 +30,7 @@
     return data;
   }
   function showLogin() { $('#loginPage').classList.remove('hidden'); $('#app').classList.add('hidden'); }
-  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadShares(); loadSettings(); }
+  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadNodes().then(() => { loadJobs(); loadAccounts(); }); loadShares(); loadSettings(); startJobTimer(); }
   on('#loginForm', 'submit', async e => {
     e.preventDefault(); $('#loginError').textContent = '';
     try { await api('/api/login', { method: 'POST', body: { password: $('#loginPassword').value } }); showApp(); } catch (err) { $('#loginError').textContent = err.message; }
@@ -40,7 +43,9 @@
     $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
     if (v === 'shares') loadShares();
     if (v === 'templates') loadTemplates();
-    if (v === 'settings') loadSettings();
+    if (v === 'settings') { loadSettings(); loadNodes(); }
+    if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
+    if (v === 'accounts') loadAccounts();
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
 
@@ -142,7 +147,7 @@
       box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
         <tr>
           <td>${t.tmdbPosterPath ? `<img src="${posterUrl(t.tmdbPosterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : (t.tmdbMediaType === 'movie' ? '🎬' : '📺')}</td>
-          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small">${esc(scheduleLabel(t))}</span></td>
+          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small">${esc(scheduleLabel(t))}${t.quarkAccountName ? ' · ☁ ' + esc(t.quarkAccountName) : ''}${t.transferNodeName ? ' · 🖥 ' + esc(t.transferNodeName) : ''}</span></td>
           <td style="min-width:150px">${progressHtml(t, false)}</td>
           <td>${badge(t.running ? 'running' : (t.lastStatus || ''))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</td>
           <td><span class="muted small">${t.lastCheckAt ? fmtTime(t.lastCheckAt) + '<br>' + esc(t.lastMessage || '') : '尚未检查'}</span></td>
@@ -158,6 +163,7 @@
           <div class="muted small">${esc(tmdbSummary(t))}</div>
           ${progressHtml(t, true)}
           <div class="muted small">⏱ ${esc(scheduleLabel(t))} · 🎞 ${esc(t.extensions)} · 📦 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 🔁 忽略扩展名' : ''}</div>
+          <div class="muted small">${t.quarkAccountName ? '☁ 本地账号：' + esc(t.quarkAccountName) : ''}${t.transferNodeName ? (t.quarkAccountName ? ' · ' : '') + '🖥 节点：' + esc(t.transferNodeName) : ''}</div>
           <div class="muted small">${t.lastCheckAt ? '上次：' + fmtTime(t.lastCheckAt) + ' · ' + esc(t.lastMessage || '') : '尚未检查'}</div>
         </div>
         <div class="share-card-actions">${shareActions(t)}</div>
@@ -243,8 +249,9 @@
     return false;
   }
   function isChecked(it) { return state.picker.selected.has(selKey(it)) || isAncestorSel(it); }
-  function initPicker(url, passcode, selected) {
-    state.picker = { url: url || '', passcode: passcode || '', root: [], children: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
+  function currentShareAccountId() { return Number(($('#shareQuarkAccount') && $('#shareQuarkAccount').value) || 0); }
+  function initPicker(url, passcode, selected, accountId) {
+    state.picker = { url: url || '', passcode: passcode || '', quarkAccountId: Number(accountId || 0), root: [], children: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
     (selected || []).forEach(it => state.picker.selected.set(selKey(it), {
       fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir,
       number: (it.number === undefined || it.number === null) ? null : Number(it.number),
@@ -293,7 +300,7 @@
     const p = state.picker; if (!p) return;
     const list = $('#pickerList'); if (list) list.innerHTML = '<span class="muted small">读取中…</span>';
     try {
-      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode } });
+      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, quarkAccountId: p.quarkAccountId || 0 } });
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
       p.children = {}; p.expanded = {}; p.loading = {};
       renderTree();
@@ -316,7 +323,7 @@
     p.loading[fid] = true;
     renderTree();
     try {
-      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid } });
+      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid, quarkAccountId: p.quarkAccountId || 0 } });
       const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
       const parent = all.find(x => x.fid === fid);
       const base = parent ? parent.path : '';
@@ -421,7 +428,8 @@
   function openSharePickerModal() {
     const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
     if (!url) { toast('请先填写分享链接', true); return; }
-    if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass) initPicker(url, pass, []);
+    const aid = currentShareAccountId();
+    if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass || Number(state.picker.quarkAccountId || 0) !== aid) initPicker(url, pass, [], aid);
     state.picker.backup = new Map(state.picker.selected);
     $('#pickerUrlLine').textContent = url;
     $('#openSharePickerBtn').classList.remove('hidden');
@@ -475,18 +483,23 @@
     }
     renderTree();
   });
+  on('#shareQuarkAccount', 'change', () => {
+    const p = state.picker;
+    if (p) { p.quarkAccountId = currentShareAccountId(); p.root = []; p.children = {}; p.expanded = {}; p.selected.clear(); p.loading = {}; renderTree(); renderPickSummary(); }
+  });
   on('#loadShareBtn', 'click', () => {
     const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
     if (!url) { toast('请填写分享链接', true); return; }
-    if (state.picker && (state.picker.url !== url || state.picker.passcode !== pass)) state.picker.selected.clear();
-    if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass) initPicker(url, pass, []);
+    const aid = currentShareAccountId();
+    if (state.picker && (state.picker.url !== url || state.picker.passcode !== pass || Number(state.picker.quarkAccountId || 0) !== aid)) state.picker.selected.clear();
+    if (!state.picker || state.picker.url !== url || state.picker.passcode !== pass || Number(state.picker.quarkAccountId || 0) !== aid) initPicker(url, pass, [], aid);
     openSharePickerModal();
   });
 
   // ---------- directory picker ----------
   function dirPath() { return '/' + state.dir.stack.map(x => x.name).join('/'); }
   async function openDirPicker(fieldId) {
-    state.dir = { stack: [], fieldId };
+    state.dir = { stack: [], fieldId, quarkAccountId: (fieldId === 'shareSavePath') ? currentShareAccountId() : 0 };
     $('#dirModalTitle').textContent = '选择夸克目录';
     showModal('dirModal');
     loadDirCurrent();
@@ -495,7 +508,7 @@
     const d = state.dir; if (!d) return;
     const fid = d.stack.length ? d.stack[d.stack.length - 1].fid : '';
     try {
-      const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : ''));
+      const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''));
       d.entries = (entries || []).filter(x => x.isDir);
       $('#dirError').textContent = '';
       renderDir();
@@ -533,7 +546,7 @@
     const nn = prompt(`重命名目录「${oldName}」为：`, oldName); if (!nn || nn.trim() === oldName) return;
     try {
       const parentPath = dirPath();
-      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid, parentPath, oldName, newName: nn.trim() } });
+      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid, parentPath, oldName, newName: nn.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
       updateFormPath(parentPath === '/' ? '/' + oldName : parentPath + '/' + oldName, res.path);
       toast('目录已重命名'); loadDirCurrent();
     } catch (err) { $('#dirError').textContent = err.message; toast(err.message, true); }
@@ -541,7 +554,7 @@
   on('#dirNewBtn', 'click', async () => {
     const name = prompt('新建文件夹名称：'); if (!name || !name.trim()) return;
     try {
-      await api('/api/quark/mkdir', { method: 'POST', body: { parentPath: dirPath(), name: name.trim() } });
+      await api('/api/quark/mkdir', { method: 'POST', body: { parentPath: dirPath(), name: name.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
       toast('文件夹已创建'); loadDirCurrent();
     } catch (err) { $('#dirError').textContent = err.message; toast(err.message, true); }
   });
@@ -552,7 +565,7 @@
     const oldPath = dirPath();
     const nn = prompt(`重命名当前目录「${last.name}」为：`, last.name); if (!nn || nn.trim() === last.name) return;
     try {
-      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid: last.fid, parentPath, oldName: last.name, newName: nn.trim() } });
+      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid: last.fid, parentPath, oldName: last.name, newName: nn.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
       last.name = nn.trim();
       updateFormPath(oldPath, res.path);
       toast('目录已重命名'); loadDirCurrent();
@@ -718,7 +731,7 @@
     try {
       const data = await api('/api/templates/export');
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '189pic-share-templates.json'; a.click();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '189pic-workbench-templates.json'; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       toast('模板已导出');
     } catch (err) { toast(err.message, true); }
@@ -874,6 +887,16 @@
     $('#shareCronErr').textContent = '';
   });
 
+  async function fillShareQuarkAccounts(selectedId) {
+    const sel = $('#shareQuarkAccount'); if (!sel) return;
+    sel.innerHTML = '<option value="0">默认账号</option>';
+    try {
+      const list = await api('/api/accounts?scope=local');
+      (list || []).forEach(a => { sel.innerHTML += `<option value="${a.id}">${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`; });
+    } catch (_) {}
+    sel.value = String(selectedId || 0);
+    if (sel.value !== String(selectedId || 0)) sel.value = '0';
+  }
   async function openShareModal(t) {
     $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
     $('#shareId').value = t ? t.id : '';
@@ -900,9 +923,10 @@
     fillTemplateSelect(t ? t.templateId : 0);
     updateTempHint();
     initTmdbFromTask(t);
-    initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : []);
+    initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : [], currentShareAccountId());
     renderPickSummary();
-    loadTransferJobs(t ? t.transferJobId : 0);
+    await fillShareQuarkAccounts(t ? t.quarkAccountId : 0);
+    await loadTransferJobs(t ? t.transferJobId : 0, t ? t.transferNodeId : 0);
     showModal('shareModal');
     if (t && t.shareUrl) loadPickerRoot();
   }
@@ -938,8 +962,15 @@
       ignoreExtension: $('#shareIgnoreExtension').checked,
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
-      transferJobId: Number($('#shareTransferJob').value) || 0,
+      quarkAccountId: Number($('#shareQuarkAccount').value) || 0,
+      transferJobId: 0, transferNodeId: 0,
     };
+    const tj = $('#shareTransferJob');
+    if (tj && tj.selectedOptions && tj.selectedOptions[0]) {
+      const opt = tj.selectedOptions[0];
+      payload.transferJobId = Number(opt.dataset.jobId || 0) || 0;
+      payload.transferNodeId = Number(opt.value.includes(':') ? opt.dataset.nodeId : 0) || 0;
+    }
     if (s) {
       Object.assign(payload, {
         tmdbId: s.id, tmdbMediaType: s.mediaType, tmdbTitle: s.title, tmdbOriginalTitle: s.originalTitle,
@@ -986,29 +1017,6 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
-  // ---------- batch rename ----------
-  function renamePayload() { return { path: $('#renamePath').value.trim(), pattern: $('#renamePattern').value, template: $('#renameTemplate').value, recursive: $('#renameRecursive').checked, taskName: $('#renameTaskName').value.trim() }; }
-  function renderRename(res, applied) {
-    const box = $('#renameResult'), btn = $('#renameApplyBtn');
-    if (!res) { box.innerHTML = ''; btn.disabled = true; return; }
-    btn.disabled = applied || !res.rename;
-    const st = { rename: '待重命名', renamed: '已重命名', skip: '跳过', conflict: '冲突', error: '错误' };
-    const summary = applied
-      ? `已执行：成功 ${res.renamed || 0}，失败 ${res.failed || 0}，跳过 ${res.skip || 0}，冲突 ${res.conflict || 0}`
-      : `共 ${res.total || 0} 个文件，匹配 ${res.matched || 0}：待重命名 ${res.rename || 0}，跳过 ${res.skip || 0}，冲突 ${res.conflict || 0}，错误 ${res.error || 0}`;
-    box.innerHTML = `<p class="muted small">${esc(summary)}</p>` + ((res.items || []).length ? `<table><thead><tr><th>文件</th><th>新名称</th><th>状态</th><th>说明</th></tr></thead><tbody>${res.items.map(it => `<tr><td>${esc(it.relPath)}</td><td>${esc(it.newName)}</td><td>${esc(st[it.status] || it.status)}</td><td>${esc(it.reason || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty-state">没有匹配的文件</div>');
-  }
-  on('#renamePreviewBtn', 'click', async () => {
-    try { const res = await api('/api/rename/preview', { method: 'POST', body: renamePayload() }); state.renamePlan = res; renderRename(res, false); }
-    catch (err) { state.renamePlan = null; renderRename(null, false); toast(err.message, true); }
-  });
-  on('#renameApplyBtn', 'click', async () => {
-    if (!state.renamePlan || !state.renamePlan.rename) return;
-    if (!confirm(`确定执行 ${state.renamePlan.rename} 个文件的重命名？`)) return;
-    try { const res = await api('/api/rename/apply', { method: 'POST', body: renamePayload() }); state.renamePlan = null; renderRename(res, true); toast(`重命名完成：成功 ${res.renamed || 0}，失败 ${res.failed || 0}`); }
-    catch (err) { toast(err.message, true); }
-  });
-
   // ---------- settings ----------
   function parseProxy(raw) {
     try { const u = new URL(raw); let user = '', pass = ''; if (u.username) { user = decodeURIComponent(u.username); pass = u.password ? decodeURIComponent(u.password) : ''; } return { proto: u.protocol.replace(':', '').toUpperCase(), host: u.hostname, port: u.port, user, pass }; }
@@ -1026,7 +1034,7 @@
       const s = await api('/api/settings'); state.defaultExts = s.defaultExts || state.defaultExts;
       state.globalCron = s.globalCron || '';
       const gc = $('#globalCron'); if (gc) gc.value = state.globalCron;
-      $('#quarkCookie').value = s.quarkCookie || '';
+      if ($('#quarkCookie')) $('#quarkCookie').value = s.quarkCookie || '';
       $('#tmdbApiKey').value = s.tmdbApiKey || '';
       const p = parseProxy(s.metaProxy || '');
       $('#metaProxyProto').value = p.proto || ''; $('#metaProxyHost').value = p.host || ''; $('#metaProxyPort').value = p.port || '';
@@ -1050,7 +1058,7 @@
       const r = await api('/api/tmdb/test', { method: 'POST' }); toast(r.ok ? 'TMDB 连接成功' : '已测试');
     } catch (err) { toast(err.message, true); }
   });
-  on('#saveTransferBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { transferUrl: $('#transferUrl').value, transferToken: $('#transferToken').value } }); toast('传输模块配置已保存'); } catch (err) { toast(err.message, true); } });
+  on('#saveTransferBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { transferUrl: $('#transferUrl').value, transferToken: $('#transferToken').value } }); toast('传输模块配置已保存'); loadNodes(); } catch (err) { toast(err.message, true); } });
   on('#testTransferBtn', 'click', async () => {
     try {
       await api('/api/settings', { method: 'PUT', body: { transferUrl: $('#transferUrl').value, transferToken: $('#transferToken').value } });
@@ -1060,6 +1068,557 @@
   on('#changePwdBtn', 'click', async () => {
     try { await api('/api/password', { method: 'POST', body: { current: $('#pwdCurrent').value, new: $('#pwdNew').value } }); $('#pwdCurrent').value = ''; $('#pwdNew').value = ''; toast('密码已修改'); }
     catch (err) { toast(err.message, true); }
+  });
+
+  // ---------- nodes (multi VPS) ----------
+  async function loadNodes() {
+    try {
+      const nodes = await api('/api/nodes');
+      state.nodes = nodes || [];
+      renderNodes();
+      populateNodeSelects();
+    } catch (err) { /* settings may not be open */ }
+  }
+  function renderNodes() {
+    const box = $('#nodesList'); if (!box) return;
+    if (!state.nodes.length) {
+      box.innerHTML = '<div class="empty-card">还没有 VPS 节点。点击右上角「添加 VPS 节点」，填写传输模块地址与集成 Token。</div>';
+      return;
+    }
+    box.innerHTML = state.nodes.map(n => {
+      const st = n.lastStatus || '';
+      const badgeCls = st === 'online' ? 'online' : (['offline', 'error', 'unauthorized'].includes(st) ? st : 'logged_out');
+      return `<div class="node-card${n.isDefault ? ' default' : ''}" data-node-id="${n.id}">
+        <div class="node-card-head"><b title="${esc(n.name)}">${esc(n.name)}</b><span class="badge ${badgeCls}">${n.lastStatus ? esc(statusLabel(st)) : '未检测'}</span></div>
+        <div class="node-url mono" title="${esc(n.url)}">${esc(n.url)}</div>
+        <div class="node-meta">
+          ${n.isDefault ? '<span>⭐ 默认节点</span>' : ''}
+          <span>${n.enabled ? '已启用' : '已禁用'} · 关联分享任务 ${n.usageCount || 0} 个</span>
+          <span>${n.remark ? '备注：' + esc(n.remark) : '无备注'}</span>
+          <span>最近检测：${n.lastCheckAt ? fmtTime(n.lastCheckAt) : '尚未检测'}</span>
+        </div>
+        <div class="node-actions">
+          <button class="btn small ghost" data-node-act="test" data-id="${n.id}">测试连接</button>
+          <button class="btn small ghost" data-node-act="default" data-id="${n.id}" ${n.isDefault ? 'disabled' : ''}>设为默认</button>
+          <button class="btn small ghost" data-node-act="edit" data-id="${n.id}">编辑</button>
+          <button class="btn small danger" data-node-act="delete" data-id="${n.id}">删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  function populateNodeSelects() {
+    const enabled = state.nodes.filter(n => n.enabled);
+    const fill = (sel, keep, allLabel) => {
+      if (!sel) return;
+      const cur = keep !== undefined ? String(keep) : sel.value;
+      sel.innerHTML = (allLabel !== undefined ? `<option value="0">${esc(allLabel)}</option>` : '') +
+        enabled.map(n => `<option value="${n.id}">${esc(n.name)}${n.isDefault ? '（默认）' : ''}</option>`).join('');
+      if (cur && Array.from(sel.options).some(o => o.value === String(cur))) sel.value = String(cur);
+      else if (sel.options.length) sel.selectedIndex = 0;
+    };
+    fill($('#jobNodeFilter'), state.jobNodeFilter, '全部节点');
+    fill($('#accountNodeSelect'), state.accountNodeId || (enabled[0] && enabled[0].id));
+    if (!$('#accountNodeSelect').value && enabled.length) $('#accountNodeSelect').value = String(enabled[0].id);
+    state.accountNodeId = Number($('#accountNodeSelect').value) || state.accountNodeId;
+    if ($('#jobNode')) {
+      const prev = $('#jobNode').value;
+      const jobId = $('#jobId') && $('#jobId').value;
+      if (jobId && prev) fill($('#jobNode'), prev); else fill($('#jobNode'), (enabled.find(n => n.isDefault) || enabled[0] || {}).id);
+    }
+  }
+  on('#addNodeBtn', 'click', () => openNodeModal(null));
+  function openNodeModal(n) {
+    $('#nodeModalTitle').textContent = n ? '编辑 VPS 节点' : '添加 VPS 节点';
+    $('#nodeId').value = n ? n.id : '';
+    $('#nodeName').value = n ? n.name : '';
+    $('#nodeUrl').value = n ? n.url : '';
+    $('#nodeToken').value = '';
+    $('#nodeToken').placeholder = n ? '编辑时留空保持不变' : '在传输模块设置页生成的集成 Token';
+    $('#nodeRemark').value = n ? (n.remark || '') : '';
+    $('#nodeEnabled').checked = n ? n.enabled !== false : true;
+    $('#nodeDefault').checked = n ? !!n.isDefault : !state.nodes.length;
+    $('#nodeFormError').textContent = '';
+    showModal('nodeModal');
+  }
+  on('#nodeForm', 'submit', async e => {
+    e.preventDefault();
+    const id = $('#nodeId').value;
+    const payload = {
+      name: $('#nodeName').value.trim(), url: $('#nodeUrl').value.trim(), token: $('#nodeToken').value.trim(),
+      remark: $('#nodeRemark').value.trim(), enabled: $('#nodeEnabled').checked, isDefault: $('#nodeDefault').checked,
+    };
+    try {
+      if (id) await api(`/api/nodes/${id}`, { method: 'PUT', body: payload });
+      else await api('/api/nodes', { method: 'POST', body: payload });
+      hideModal('nodeModal'); toast('节点已保存'); await loadNodes(); loadJobs();
+    } catch (err) { $('#nodeFormError').textContent = err.message; }
+  });
+  on('#nodesList', 'click', async e => {
+    const btn = e.target.closest('[data-node-act]'); if (!btn) return;
+    const id = Number(btn.dataset.id), act = btn.dataset.nodeAct, n = state.nodes.find(x => x.id === id);
+    try {
+      if (act === 'edit') openNodeModal(n);
+      else if (act === 'test') { toast('正在测试节点连接…'); const r = await api(`/api/nodes/${id}/test`, { method: 'POST' }); toast(r.status === 'online' ? '节点连接正常' : '节点已响应'); await loadNodes(); }
+      else if (act === 'default') { await api(`/api/nodes/${id}`, { method: 'PUT', body: { isDefault: true } }); toast('已设为默认节点'); await loadNodes(); }
+      else if (act === 'delete') {
+        if (!confirm(`确定删除节点「${n ? n.name : id}」？`)) return;
+        await api(`/api/nodes/${id}`, { method: 'DELETE' }); toast('节点已删除'); await loadNodes();
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ---------- accounts ----------
+  async function loadAccounts() {
+    const scope = state.accountScope;
+    let url = '/api/accounts?scope=' + scope;
+    if (scope === 'node') {
+      const sel = $('#accountNodeSelect');
+      if (state.nodes.length && sel && sel.value) state.accountNodeId = Number(sel.value);
+      if (!state.accountNodeId && state.nodes.length) state.accountNodeId = state.nodes[0].id;
+      if (!state.accountNodeId) { state.accounts = []; renderAccounts(); return; }
+      url += '&nodeId=' + state.accountNodeId;
+    }
+    try {
+      state.accounts = (await api(url)) || [];
+      renderAccounts();
+    } catch (err) { state.accounts = []; renderAccounts(); toast(err.message, true); }
+  }
+  function renderAccounts() {
+    const localWrap = $('#localAccountsWrap'), nodeWrap = $('#nodeAccountsWrap');
+    if (!localWrap || !nodeWrap) return;
+    const local = state.accountScope === 'local';
+    localWrap.classList.toggle('hidden', !local);
+    nodeWrap.classList.toggle('hidden', local);
+    $('#accountNodeSelect').classList.toggle('hidden', local);
+    if (local) {
+      const box = $('#localQuarkAccounts');
+      box.innerHTML = state.accounts.length ? state.accounts.map(a => accountCardHtml(a, 'local')).join('') : '<div class="empty-card">还没有本地夸克账号。点击「添加夸克账号」用于分享转存。</div>';
+      return;
+    }
+    const qbox = $('#nodeQuarkAccounts'), tbox = $('#nodeTianyiAccounts');
+    const qa = state.accounts.filter(a => a.provider === 'quark');
+    const ta = state.accounts.filter(a => a.provider === 'tianyi');
+    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a, 'node')).join('') : '<div class="empty-card">该节点还没有夸克账号。点击「添加夸克账号」。</div>';
+    tbox.innerHTML = ta.length ? ta.map(a => accountCardHtml(a, 'node')).join('') : '<div class="empty-card">该节点还没有天翼账号。点击「添加天翼账号」。</div>';
+  }
+  function accountCardHtml(a, scope) {
+    const provider = a.provider === 'tianyi' ? 'tianyi' : 'quark';
+    const icon = provider === 'tianyi' ? '☁' : '🟦';
+    let statusText = a.status || '';
+    if (provider === 'quark') {
+      if (a.status === 'ok') statusText = '正常';
+      else if (a.status === 'error') statusText = 'Cookie 失效';
+      else statusText = a.hasCookie ? '未验证' : '未配置';
+    } else {
+      if (a.loggedIn) statusText = '已登录';
+      else if (a.status === 'need_captcha') statusText = '需要验证码';
+      else if (a.status === 'error') statusText = '会话失效';
+      else statusText = '未登录';
+    }
+    const badgeCls = provider === 'quark' ? (a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : 'logged_out'))
+      : (a.loggedIn ? 'logged_in' : (a.status === 'need_captcha' ? 'need_captcha' : (a.status === 'error' ? 'error' : 'logged_out')));
+    const scopeAttr = scope === 'node' ? ` data-scope="node" data-node-id="${state.accountNodeId}"` : ' data-scope="local"';
+    const act = (action) => `data-acct-act="${action}" data-id="${a.id}"${scopeAttr}`;
+    let actions = `<button class="btn small ghost" ${act('test')}>${provider === 'quark' ? '测试连接' : '刷新会话'}</button>`;
+    if (provider === 'tianyi') {
+      actions += `<button class="btn small primary" ${act('login')}>${a.loggedIn ? '重新登录' : '密码登录'}</button><button class="btn small ghost" ${act('qr')}>扫码登录</button>`;
+    }
+    actions += `<button class="btn small ghost" ${act('edit')}>编辑</button><button class="btn small danger" ${act('delete')}>删除</button>`;
+    const meta = [];
+    if (a.remark) meta.push(`备注：${esc(a.remark)}`);
+    if (provider === 'tianyi') {
+      meta.push(`账号：${esc(a.username || '—')}`);
+      meta.push(`最近登录/保活：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
+    } else {
+      meta.push(`最近验证：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
+    }
+    if (a.lastError) meta.push(`<span style="color:var(--danger)">最近错误：${esc(a.lastError)}</span>`);
+    meta.push(`关联任务：${a.usageCount || 0} 个`);
+    return `<div class="acct-card ${provider}">
+      <div class="acct-card-head"><b title="${esc(a.name)}">${icon} ${esc(a.name)}</b><span class="badge ${badgeCls}">${esc(statusText)}</span></div>
+      ${a.remark ? `<div class="acct-remark">${esc(a.remark)}</div>` : ''}
+      <div class="acct-meta">${meta.join('<br>')}</div>
+      <div class="acct-actions">${actions}</div>
+    </div>`;
+  }
+  on('#accountScope', 'change', () => {
+    state.accountScope = $('#accountScope').value;
+    if (state.accountScope === 'node') {
+      const sel = $('#accountNodeSelect');
+      if (sel && sel.options.length) { sel.classList.remove('hidden'); state.accountNodeId = Number(sel.value); }
+      else { renderAccounts(); return; }
+    }
+    renderAccounts(); loadAccounts();
+  });
+  on('#accountNodeSelect', 'change', () => { state.accountNodeId = Number($('#accountNodeSelect').value) || 0; loadAccounts(); });
+  function openAccountModal(opts) {
+    const { scope, nodeId, provider, account } = opts;
+    const p = provider || (account ? (account.provider === 'tianyi' ? 'tianyi' : 'quark') : 'quark');
+    $('#accountModalTitle').textContent = account ? '编辑账号' : (p === 'tianyi' ? '添加天翼账号' : '添加夸克账号');
+    $('#accountId').value = account ? account.id : '';
+    $('#accountScopeKind').value = scope;
+    $('#accountNodeId').value = nodeId || '';
+    $('#accountProvider').value = scope === 'local' ? 'local_quark' : p;
+    $('#accountName').value = account ? account.name : '';
+    $('#accountRemark').value = account ? (account.remark || '') : '';
+    $('#accountCookie').value = '';
+    $('#accountUsername').value = '';
+    $('#accountPassword').value = '';
+    $('#accountCookieField').classList.toggle('hidden', p === 'tianyi');
+    $('#accountTianyiCreds').classList.toggle('hidden', p !== 'tianyi');
+    $('#accountFormError').textContent = '';
+    showModal('accountModal');
+  }
+  on('#addLocalQuarkBtn', 'click', () => openAccountModal({ scope: 'local', provider: 'local_quark' }));
+  on('#addNodeQuarkBtn', 'click', () => openAccountModal({ scope: 'node', nodeId: state.accountNodeId, provider: 'quark' }));
+  on('#addNodeTianyiBtn', 'click', () => openAccountModal({ scope: 'node', nodeId: state.accountNodeId, provider: 'tianyi' }));
+  on('#accountForm', 'submit', async e => {
+    e.preventDefault();
+    const id = $('#accountId').value, scope = $('#accountScopeKind').value, nodeId = Number($('#accountNodeId').value) || 0;
+    const provider = $('#accountProvider').value;
+    const payload = { provider, name: $('#accountName').value.trim(), remark: $('#accountRemark').value.trim() };
+    if (scope === 'local' || provider === 'quark') payload.cookie = $('#accountCookie').value.trim();
+    if (provider === 'tianyi') { payload.username = $('#accountUsername').value.trim(); payload.password = $('#accountPassword').value; }
+    const query = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
+    try {
+      if (id) await api(`/api/accounts/${id}${query}`, { method: 'PUT', body: payload });
+      else await api(`/api/accounts${query}`, { method: 'POST', body: payload });
+      hideModal('accountModal'); toast('账号已保存'); await loadAccounts();
+    } catch (err) { $('#accountFormError').textContent = err.message; }
+  });
+  document.addEventListener('click', async e => {
+    const btn = e.target.closest('[data-acct-act]'); if (!btn || e.defaultPrevented) return;
+    const id = Number(btn.dataset.id), act = btn.dataset.acctAct;
+    const scope = btn.dataset.scope || 'local', nodeId = Number(btn.dataset.nodeId || 0);
+    const a = state.accounts.find(x => x.id === id);
+    const q = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
+    try {
+      if (act === 'edit') openAccountModal({ scope, nodeId, provider: a && a.provider, account: a });
+      else if (act === 'delete') {
+        if (!confirm(`确定删除账号「${a ? a.name : id}」？`)) return;
+        await api(`/api/accounts/${id}${q}`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts();
+      } else if (act === 'test') {
+        toast('正在测试连接…');
+        await api(`/api/accounts/${id}/test${q}`, { method: 'POST', body: {} }); toast('账号连接正常'); await loadAccounts();
+      } else if (act === 'login') {
+        openTianyiLogin(a, nodeId, false);
+      } else if (act === 'qr') {
+        openTianyiLogin(a, nodeId, true);
+      }
+    } catch (err) { toast(err.message, true); await loadAccounts(); }
+  });
+  function openTianyiLogin(a, nodeId, qr) {
+    state.tianyiAccount = { id: a.id, nodeId };
+    $('#tianyiLoginTitle').textContent = '天翼账号登录 · ' + (a.name || '');
+    $('#tianyiLoginAccountId').value = a.id;
+    $('#tianyiLoginNodeId').value = nodeId || '';
+    $('#tianyiLoginUsername').value = '';
+    $('#tianyiLoginPassword').value = '';
+    $('#tianyiCaptcha').value = '';
+    $('#tianyiCaptchaWrap').classList.add('hidden');
+    $('#tianyiQRBox').classList.add('hidden');
+    $('#tianyiLoginError').textContent = '';
+    stopTianyiTimer();
+    showModal('tianyiLoginModal');
+    if (qr) startTianyiQR();
+  }
+  function stopTianyiTimer() { if (state.tianyiTimer) clearInterval(state.tianyiTimer); state.tianyiTimer = null; }
+  async function rawJSON(url, opts = {}) {
+    const options = { headers: {}, ...opts };
+    if (options.body && typeof options.body !== 'string') { options.body = JSON.stringify(options.body); options.headers['Content-Type'] = 'application/json'; }
+    const res = await fetch(url, options);
+    let data = null; try { data = await res.json(); } catch (_) {}
+    return { ok: res.ok, status: res.status, data };
+  }
+  on('#tianyiLoginBtn', 'click', async () => {
+    const a = state.tianyiAccount; if (!a) return;
+    const payload = { username: $('#tianyiLoginUsername').value.trim(), password: $('#tianyiLoginPassword').value, captcha: $('#tianyiCaptcha').value.trim() };
+    try {
+      const r = await rawJSON(`/api/accounts/${a.id}/tianyi/login?nodeId=${a.nodeId}`, { method: 'POST', body: payload });
+      if (!r.ok) {
+        if (r.data && r.data.captcha) {
+          $('#tianyiCaptchaWrap').classList.remove('hidden');
+          const img = $('#tianyiCaptchaImg'); img.src = r.data.captcha; img.classList.remove('hidden');
+          $('#tianyiLoginError').textContent = r.data.error || '请输入验证码';
+          return;
+        }
+        throw new Error((r.data && r.data.error) || `登录失败 (${r.status})`);
+      }
+      toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
+    } catch (err) { $('#tianyiLoginError').textContent = err.message; }
+  });
+  async function startTianyiQR() {
+    const a = state.tianyiAccount; if (!a) return;
+    stopTianyiTimer();
+    $('#tianyiLoginError').textContent = '';
+    $('#tianyiQRBox').classList.remove('hidden');
+    $('#tianyiQRImg').removeAttribute('src');
+    $('#tianyiQRStatus').textContent = '正在获取二维码…';
+    try {
+      const r = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/start?nodeId=${a.nodeId}`, { method: 'POST', body: {} });
+      if (!r.ok) throw new Error((r.data && r.data.error) || `获取二维码失败 (${r.status})`);
+      $('#tianyiQRImg').src = r.data.image;
+      $('#tianyiQRStatus').textContent = '请使用天翼云盘 App 扫码登录';
+      state.tianyiTimer = setInterval(async () => {
+        try {
+          const p = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/poll?nodeId=${a.nodeId}`, { method: 'POST', body: {} });
+          const st = p.data || {};
+          $('#tianyiQRStatus').textContent = st.message || (st.status === 'success' ? '登录成功' : (st.status === 'expired' ? '二维码已过期' : '等待扫码…'));
+          if (st.status === 'success') {
+            stopTianyiTimer(); toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
+          } else if (st.status === 'expired' || !p.ok) {
+            stopTianyiTimer();
+          }
+        } catch (_) {}
+      }, 2000);
+    } catch (err) { $('#tianyiQRStatus').textContent = err.message; $('#tianyiQRStatus').classList.add('error'); }
+  }
+  on('#tianyiQRBtn', 'click', startTianyiQR);
+  document.addEventListener('click', e => { if (e.target.closest('[data-close="tianyiLoginModal"]')) stopTianyiTimer(); });
+
+  // ---------- transfer jobs (multi VPS) ----------
+  function stopJobTimer() { if (state.jobTimer) clearInterval(state.jobTimer); state.jobTimer = null; }
+  function startJobTimer() { if (state.jobTimer) return; state.jobTimer = setInterval(() => { if (state.view === 'jobs') loadJobs(); }, 4000); }
+  async function loadJobs() {
+    try {
+      const filter = Number(state.jobNodeFilter || 0);
+      const jobs = await api('/api/transfer/jobs' + (filter ? `?nodeId=${filter}` : ''));
+      state.jobs = jobs || [];
+      renderJobs();
+    } catch (err) {
+      state.jobs = [];
+      const box = $('#jobsList'); if (box) box.innerHTML = `<div class="empty-card">${esc(err.message)}</div>`;
+    }
+  }
+  function jobScheduleLabel(j) {
+    if (j.triggerMode === 'interval') return j.intervalMinutes === 0 ? '不间断监控' : `每 ${j.intervalMinutes} 分钟`;
+    return 'cron: ' + (j.cron || '—');
+  }
+  function renderJobs() {
+    const box = $('#jobsList'); if (!box) return;
+    if (!state.jobs.length) {
+      box.innerHTML = '<div class="empty-card">还没有传输任务。先在「设置 → 传输节点管理」添加 VPS 节点，再点击「新建夸克任务」。</div>';
+      return;
+    }
+    box.innerHTML = state.jobs.map(j => {
+      const last = j.lastRun;
+      const live = j.live;
+      const pct = live ? Math.max(0, Math.min(100, live.progress || 0)) : (last && (last.status === 'success' || last.status === 'partial') ? 100 : 0);
+      const status = j.running ? 'running' : (last ? last.status : (j.paused ? 'paused' : ''));
+      const nodeLabel = j.nodeName || ('节点 #' + j.nodeId);
+      return `<div class="job-card" data-job-node="${j.nodeId}" data-job-id="${j.id}">
+        <div>
+          <div class="job-title">${esc(j.name)}
+            <span class="job-node-tag">🖥 ${esc(nodeLabel)}</span>
+            <span class="job-kind-tag">${j.kind === 'bt' ? 'BT（预留）' : '夸克'}</span>
+            ${badge(status)}
+            ${j.paused && !j.running ? '<span class="badge partial">⏸ 已暂停</span>' : ''}
+            ${j.enabled && !j.paused ? `<span class="badge">${esc(jobScheduleLabel(j))}</span>` : '<span class="badge">手动</span>'}
+          </div>
+          <div class="job-paths">
+            <div><b>夸克源</b> ${esc(j.sourcePath || '—')}</div>
+            <div><b>天翼目标</b> ${esc(j.targetPath || '—')}</div>
+          </div>
+          <div class="job-meta">
+            <span>⏱ ${esc(jobScheduleLabel(j))}</span>
+            <span>🧵 ${j.threads || 8} 线程</span>
+            <span>🧩 ${j.fileParallel || 4} 并行文件</span>
+            <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
+            ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
+            ${j.externalGate ? '<span>🔒 外部追更门控</span>' : ''}
+            ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
+          </div>
+          ${j.running && live ? `<div class="card-progress" style="margin-top:10px">
+            <div class="progress-row"><span class="muted small">${esc(live.current || live.phase || '准备中…')}</span><b class="progress-pct">${Math.round(pct)}%</b></div>
+            <div class="progress"><i style="width:${pct}%"></i></div>
+          </div>` : ''}
+        </div>
+        <div class="job-actions">
+          ${j.running
+            ? `<button class="btn small danger" data-job-act="stop" data-id="${j.id}" data-node-id="${j.nodeId}">停止</button>`
+            : `<button class="btn small primary" data-job-act="run" data-id="${j.id}" data-node-id="${j.nodeId}">立即运行</button>`}
+          <button class="btn small ghost" data-job-act="runs" data-id="${j.id}" data-node-id="${j.nodeId}">运行记录</button>
+          <button class="btn small ghost" data-job-act="edit" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>编辑</button>
+          <button class="btn small danger" data-job-act="delete" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  on('#jobNodeFilter', 'change', () => { state.jobNodeFilter = Number($('#jobNodeFilter').value) || 0; loadJobs(); });
+  on('#newQuarkJobBtn', 'click', () => openJobModal(null));
+  function jobNodeAccounts(nodeId) {
+    return state.nodeAccounts && state.nodeAccounts[nodeId] ? state.nodeAccounts[nodeId] : [];
+  }
+  async function fetchNodeAccounts(nodeId) {
+    if (!nodeId) return [];
+    try {
+      const list = await api(`/api/accounts?scope=node&nodeId=${nodeId}`);
+      state.nodeAccounts = state.nodeAccounts || {};
+      state.nodeAccounts[nodeId] = list || [];
+      return state.nodeAccounts[nodeId];
+    } catch (_) { return jobNodeAccounts(nodeId); }
+  }
+  function fillJobAccountSelects(list, qSel, tSel) {
+    const qs = $('#jobQuarkAccount'), ts = $('#jobTianyiAccount');
+    if (!qs || !ts) return;
+    const qa = (list || []).filter(a => a.provider === 'quark');
+    const ta = (list || []).filter(a => a.provider === 'tianyi');
+    qs.innerHTML = '<option value="0">默认/未绑定</option>' + qa.map(a => `<option value="${a.id}">${esc(a.name)}${a.status === 'error' ? '（Cookie失效）' : ''}</option>`).join('');
+    ts.innerHTML = '<option value="0">默认/未绑定</option>' + ta.map(a => `<option value="${a.id}">${esc(a.name)}${a.loggedIn ? '（已登录）' : '（未登录）'}</option>`).join('');
+    if (qSel && Array.from(qs.options).some(o => o.value === String(qSel))) qs.value = String(qSel);
+    if (tSel && Array.from(ts.options).some(o => o.value === String(tSel))) ts.value = String(tSel);
+  }
+  async function openJobModal(job) {
+    await loadNodes();
+    if (!state.nodes.length) { toast('请先在设置中添加 VPS 传输节点', true); return; }
+    $('#jobModalTitle').textContent = job ? '编辑夸克任务' : '新建夸克任务';
+    $('#jobId').value = job ? job.id : '';
+    $('#jobName').value = job ? job.name : '';
+    const nodeSel = $('#jobNode');
+    const nodeId = job && job.nodeId ? job.nodeId : ((state.jobNodeFilter || (state.nodes.find(n => n.isDefault) || state.nodes[0]).id));
+    nodeSel.innerHTML = state.nodes.filter(n => n.enabled).map(n => `<option value="${n.id}">${esc(n.name)}${n.isDefault ? '（默认）' : ''}</option>`).join('');
+    nodeSel.value = String(nodeId);
+    if (nodeSel.value !== String(nodeId) && nodeSel.options.length) nodeSel.selectedIndex = 0;
+    const actualNode = Number(nodeSel.value) || 0;
+    const list = await fetchNodeAccounts(actualNode);
+    fillJobAccountSelects(list, job ? job.quarkAccountId : 0, job ? job.tianyiAccountId : 0);
+    $('#jobSource').value = job ? (job.sourcePath || '') : '';
+    $('#jobTarget').value = job ? (job.targetPath || '') : '';
+    $('#jobExts').value = job ? (job.exts || '') : '';
+    $('#jobIncludeRules').value = job ? (job.includeRules || '') : '';
+    $('#jobThreads').value = job ? (job.threads || 8) : 8;
+    $('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4;
+    $('#jobMode').value = job && job.triggerMode ? job.triggerMode : 'interval';
+    $('#jobInterval').value = job ? (job.intervalMinutes || 0) : 60;
+    $('#jobCron').value = job ? (job.cron || '') : '0 */6 * * *';
+    $('#jobEnabled').checked = job ? job.enabled : true;
+    $('#jobDeleteSource').checked = job ? job.deleteSource : true;
+    $('#jobCleanupDirs').checked = job ? job.cleanupDirs : true;
+    $('#jobExternalGate').checked = job ? job.externalGate : false;
+    $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
+    $('#jobFormError').textContent = '';
+    toggleJobMode();
+    showModal('jobModal');
+  }
+  function toggleJobMode() {
+    const cron = $('#jobMode').value === 'cron';
+    $('#jobIntervalField').classList.toggle('hidden', cron);
+    $('#jobCronField').classList.toggle('hidden', !cron);
+  }
+  on('#jobMode', 'change', toggleJobMode);
+  on('#jobNode', 'change', async () => {
+    const id = Number($('#jobNode').value) || 0;
+    const list = await fetchNodeAccounts(id);
+    fillJobAccountSelects(list, 0, 0);
+  });
+  on('#jobForm', 'submit', async e => {
+    e.preventDefault();
+    const id = $('#jobId').value;
+    const nodeId = Number($('#jobNode').value) || 0;
+    if (!nodeId) { $('#jobFormError').textContent = '请选择执行 VPS 节点'; return; }
+    const payload = {
+      kind: 'quark', name: $('#jobName').value.trim(),
+      quarkAccountId: Number($('#jobQuarkAccount').value) || 0,
+      tianyiAccountId: Number($('#jobTianyiAccount').value) || 0,
+      sourcePath: $('#jobSource').value.trim(), targetPath: $('#jobTarget').value.trim(),
+      exts: $('#jobExts').value.trim(), includeRules: $('#jobIncludeRules').value.trim(),
+      threads: Math.max(1, Math.floor(Number($('#jobThreads').value)) || 8),
+      fileParallel: Math.max(1, Math.floor(Number($('#jobFileParallel').value)) || 4),
+      triggerMode: $('#jobMode').value, intervalMinutes: Math.max(0, Math.floor(Number($('#jobInterval').value)) || 0),
+      cron: $('#jobCron').value.trim(), enabled: $('#jobEnabled').checked,
+      deleteSource: $('#jobDeleteSource').checked, cleanupDirs: $('#jobCleanupDirs').checked,
+      externalGate: $('#jobExternalGate').checked, skipExistingCas: $('#jobSkipExisting').checked,
+    };
+    try {
+      if (id) await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'PUT', body: payload });
+      else await api(`/api/transfer/jobs?nodeId=${nodeId}`, { method: 'POST', body: payload });
+      hideModal('jobModal'); toast('传输任务已保存'); await loadJobs();
+    } catch (err) { $('#jobFormError').textContent = err.message; }
+  });
+  on('#jobsList', 'click', async e => {
+    const btn = e.target.closest('[data-job-act]'); if (!btn) return;
+    const id = Number(btn.dataset.id), nodeId = Number(btn.dataset.nodeId), act = btn.dataset.jobAct;
+    if (!nodeId) { toast('任务缺少所属节点信息', true); return; }
+    const job = state.jobs.find(j => Number(j.id) === id && Number(j.nodeId) === nodeId);
+    try {
+      if (act === 'edit') { await openJobModal(job); }
+      else if (act === 'run') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'run' } }); toast('已开始运行'); await loadJobs(); }
+      else if (act === 'stop') { await api(`/api/transfer/jobs/${id}/stop?nodeId=${nodeId}`, { method: 'POST' }); toast('已发送停止信号'); await loadJobs(); }
+      else if (act === 'delete') {
+        if (!confirm(`确定删除任务「${job ? job.name : id}」？`)) return;
+        await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'DELETE' }); toast('任务已删除'); await loadJobs();
+      } else if (act === 'runs') { await openJobRuns(job, nodeId); }
+    } catch (err) { toast(err.message, true); }
+  });
+  async function openJobRuns(job, nodeId) {
+    $('#jobRunsTitle').textContent = '运行记录 · ' + (job ? job.name : '');
+    $('#jobRunsBody').innerHTML = '<span class="muted small">加载中…</span>';
+    showModal('jobRunsModal');
+    try {
+      const runs = await api(`/api/transfer/jobs/${job.id}/runs?nodeId=${nodeId}`);
+      if (!runs || !runs.length) { $('#jobRunsBody').innerHTML = '<div class="empty-card">还没有运行记录</div>'; return; }
+      $('#jobRunsBody').innerHTML = runs.map(r => {
+        const items = r.items || [];
+        const liveFiles = r.live && r.live.files ? r.live.files : [];
+        const files = liveFiles.length ? liveFiles : items.map(it => ({ name: it.name, progress: it.progress, status: it.status, detail: it.error || '', size: it.size }));
+        return `<div class="job-run-item">
+          <div class="job-run-head">${badge(r.live ? 'running' : r.status)} <b>#${r.id}</b> <span class="muted small">${fmtTime(r.startedAt)}</span></div>
+          <div class="job-run-meta">成功 ${r.ok} · 跳过 ${r.skipped} · 失败 ${r.failed} · 流量 ${fmtBytes(r.bytes)}${r.error ? ' · ' + esc(r.error) : ''}</div>
+          ${files.length ? `<div class="table-wrap job-runs-table"><table><thead><tr><th>文件</th><th>状态</th><th>进度</th><th>说明</th></tr></thead><tbody>${files.map(f => `<tr><td>${esc(f.name || '')}</td><td>${esc(statusLabel(f.status))}</td><td>${f.progress || 0}%</td><td>${esc(f.detail || f.error || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        </div>`;
+      }).join('');
+    } catch (err) { $('#jobRunsBody').innerHTML = `<div class="error-text">${esc(err.message)}</div>`; }
+  }
+  // remote directory picker for transfer task form
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-remote-browse]'); if (!b) return;
+    openRemoteDir(b.dataset.remoteBrowse, b.dataset.cloud || 'quark');
+  });
+  async function openRemoteDir(fieldId, cloud) {
+    const nodeId = Number($('#jobNode').value) || 0;
+    if (!nodeId) { toast('请先选择执行 VPS 节点', true); return; }
+    const accountId = Number((cloud === 'tianyi' ? $('#jobTianyiAccount') : $('#jobQuarkAccount')).value) || 0;
+    const start = ($('#' + fieldId).value || '').trim();
+    state.remoteDir = { fieldId, cloud, nodeId, accountId, path: start };
+    $('#remoteDirTitle').textContent = (cloud === 'tianyi' ? '选择天翼目录' : '选择夸克目录');
+    showModal('remoteDirModal');
+    loadRemoteDir();
+  }
+  async function loadRemoteDir() {
+    const d = state.remoteDir; if (!d) return;
+    const box = $('#remoteDirList'), crumb = $('#remoteDirCrumb');
+    box.innerHTML = '<div class="empty-state muted small">读取中…</div>';
+    $('#remoteDirError').textContent = '';
+    const parts = [''];
+    d.path.split('/').filter(Boolean).forEach(seg => parts.push(seg));
+    crumb.innerHTML = parts.map((seg, i) => {
+      const p = '/' + parts.slice(1, i + 1).join('/');
+      return `<button type="button" data-remote-crumb="${esc(p || '/')}">${esc(seg || '根目录')}</button>`;
+    }).join('<span>/</span>');
+    try {
+      let url = `/api/transfer/browse?nodeId=${d.nodeId}&cloud=${encodeURIComponent(d.cloud)}`;
+      if (d.accountId) url += `&accountId=${d.accountId}`;
+      if (d.path) url += `&path=${encodeURIComponent(d.path)}`;
+      const entries = await api(url);
+      const dirs = (entries || []).filter(x => x.isDir);
+      box.innerHTML = dirs.length ? dirs.map(x => `<div class="dir-row"><span>📁</span><span class="dname" data-remote-enter="${esc(x.name)}">${esc(x.name)}</span></div>`).join('') : '<div class="empty-state muted small" style="padding:16px">此目录为空</div>';
+    } catch (err) { box.innerHTML = ''; $('#remoteDirError').textContent = err.message; }
+  }
+  on('#remoteDirCrumb', 'click', e => {
+    const b = e.target.closest('[data-remote-crumb]'); if (!b || !state.remoteDir) return;
+    const p = b.dataset.remoteCrumb; state.remoteDir.path = p === '/' ? '' : p; loadRemoteDir();
+  });
+  on('#remoteDirList', 'click', e => {
+    const el = e.target.closest('[data-remote-enter]'); if (!el || !state.remoteDir) return;
+    const name = el.dataset.remoteEnter;
+    state.remoteDir.path = (state.remoteDir.path === '' || state.remoteDir.path === '/' ? '' : state.remoteDir.path) + '/' + name;
+    loadRemoteDir();
+  });
+  on('#remoteDirPickBtn', 'click', () => {
+    const d = state.remoteDir; if (!d) return;
+    if (!d.path || d.path === '/') { toast('不能选择根目录，请进入一个目录', true); return; }
+    const el = $('#' + d.fieldId); if (el) el.value = d.path;
+    hideModal('remoteDirModal');
   });
 
   // ---------- boot ----------

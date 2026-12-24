@@ -40,10 +40,12 @@ type Server struct {
 	secret  []byte
 	mux     *http.ServeMux
 
-	qmu    sync.Mutex
-	quark  *quark.Client
-	tokMu  sync.Mutex
-	tokens map[string]shareToken
+	qmu            sync.Mutex
+	quark          *quark.Client
+	qclients       map[int64]*quark.Client
+	localDefaultID int64
+	tokMu          sync.Mutex
+	tokens         map[string]shareToken
 
 	tmdbBase      string
 	tmdbImageBase string
@@ -60,34 +62,104 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	_, _ = rand.Read(secret)
 	s := &Server{
 		st: st, logs: logs, secret: secret, mux: http.NewServeMux(),
-		tokens: map[string]shareToken{},
+		tokens: map[string]shareToken{}, qclients: map[int64]*quark.Client{},
 	}
+	_, _ = st.EnsureDefaultLocalQuarkAccount()
+	_, _ = st.EnsureDefaultTransferNode()
 	s.ReloadQuark()
 	_ = st.EnsureBuiltinTemplates()
 	s.manager = share.New(st, logs, s.Quark)
+	s.manager.SetAccountResolver(s.QuarkFor)
 	s.routes()
 	return s
 }
 
-// ReloadQuark rebuilds the Quark client from persisted settings.
+// ReloadQuark rebuilds the default local Quark client from the account table
+// (its cookie mirrors the legacy QuarkCookie setting at migration).
 func (s *Server) ReloadQuark() {
 	cfg := s.st.Config()
+	defaultID, _ := s.st.EnsureDefaultLocalQuarkAccount()
+	cookie := cfg.QuarkCookie
+	if a, err := s.st.CloudAccount(defaultID); err == nil && a != nil {
+		if strings.TrimSpace(a.Cookie) != "" {
+			cookie = a.Cookie
+		}
+	}
 	q := quark.New(quark.Options{
-		Cookie: cfg.QuarkCookie,
+		Cookie: cookie,
 		OnCookie: func(c string) {
 			_ = s.st.SetQuarkCookie(c)
+			if defaultID > 0 {
+				_ = s.st.SetCloudAccountQuarkCookie(defaultID, c)
+			}
 		},
 	})
 	s.qmu.Lock()
 	s.quark = q
+	s.localDefaultID = defaultID
+	if s.qclients == nil {
+		s.qclients = map[int64]*quark.Client{}
+	}
+	delete(s.qclients, defaultID)
 	s.qmu.Unlock()
 }
 
-// Quark returns the current Quark client.
+// Quark returns the default local Quark client.
 func (s *Server) Quark() *quark.Client {
 	s.qmu.Lock()
 	defer s.qmu.Unlock()
 	return s.quark
+}
+
+// QuarkFor returns the local Quark client bound to accountID. Zero or the
+// default account id returns the primary client (keeps test bases attached).
+func (s *Server) QuarkFor(accountID int64) *quark.Client {
+	if accountID <= 0 {
+		return s.Quark()
+	}
+	s.qmu.Lock()
+	if accountID == s.localDefaultID && s.quark != nil {
+		q := s.quark
+		s.qmu.Unlock()
+		return q
+	}
+	if q := s.qclients[accountID]; q != nil {
+		s.qmu.Unlock()
+		return q
+	}
+	s.qmu.Unlock()
+	a, err := s.st.CloudAccount(accountID)
+	if err != nil || a.Provider != "local_quark" {
+		return nil
+	}
+	q := quark.New(quark.Options{
+		Cookie: a.Cookie,
+		OnCookie: func(c string) {
+			_ = s.st.SetCloudAccountQuarkCookie(accountID, c)
+		},
+	})
+	if base := s.Quark().TestBase(); base != "" {
+		q.SetTestBase(base)
+	}
+	s.qmu.Lock()
+	if accountID == s.localDefaultID {
+		// Default account edited elsewhere: refresh primary client.
+		s.quark = q
+	}
+	s.qclients[accountID] = q
+	s.qmu.Unlock()
+	return q
+}
+
+// invalidateQuarkAccount drops a cached account client after edits/deletes.
+func (s *Server) invalidateQuarkAccount(id int64) {
+	s.qmu.Lock()
+	delete(s.qclients, id)
+	isDefault := id == s.localDefaultID
+	s.qmu.Unlock()
+	if isDefault {
+		s.ReloadQuark()
+	}
 }
 
 // SetTMDBBases overrides TMDB API/image hosts (tests).
@@ -136,6 +208,28 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tmdb/test", s.auth(s.testTMDB))
 	s.mux.HandleFunc("POST /api/transfer/test", s.auth(s.testTransfer))
 	s.mux.HandleFunc("GET /api/transfer/jobs", s.auth(s.transferJobs))
+	s.mux.HandleFunc("POST /api/transfer/jobs", s.auth(s.transferCreateJob))
+	s.mux.HandleFunc("GET /api/transfer/jobs/{id}", s.auth(s.transferGetJob))
+	s.mux.HandleFunc("PUT /api/transfer/jobs/{id}", s.auth(s.transferUpdateJob))
+	s.mux.HandleFunc("DELETE /api/transfer/jobs/{id}", s.auth(s.transferDeleteJob))
+	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/run", s.auth(s.transferRunJob))
+	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/stop", s.auth(s.transferStopJob))
+	s.mux.HandleFunc("GET /api/transfer/jobs/{id}/runs", s.auth(s.transferJobRuns))
+	s.mux.HandleFunc("GET /api/transfer/browse", s.auth(s.transferBrowse))
+
+	s.mux.HandleFunc("GET /api/nodes", s.auth(s.listNodes))
+	s.mux.HandleFunc("POST /api/nodes", s.auth(s.createNode))
+	s.mux.HandleFunc("PUT /api/nodes/{id}", s.auth(s.updateNode))
+	s.mux.HandleFunc("DELETE /api/nodes/{id}", s.auth(s.deleteNode))
+	s.mux.HandleFunc("POST /api/nodes/{id}/test", s.auth(s.testNode))
+	s.mux.HandleFunc("GET /api/accounts", s.auth(s.listAccounts))
+	s.mux.HandleFunc("POST /api/accounts", s.auth(s.createAccount))
+	s.mux.HandleFunc("PUT /api/accounts/{id}", s.auth(s.updateAccount))
+	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.auth(s.deleteAccount))
+	s.mux.HandleFunc("POST /api/accounts/{id}/test", s.auth(s.testAccount))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/login", s.auth(s.accountTianyiLogin))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/start", s.auth(s.accountTianyiQRStart))
+	s.mux.HandleFunc("POST /api/accounts/{id}/tianyi/qr/poll", s.auth(s.accountTianyiQRPoll))
 	s.mux.HandleFunc("GET /api/tmdb/search", s.auth(s.tmdbSearch))
 	s.mux.HandleFunc("GET /api/tmdb/tv/{id}/seasons", s.auth(s.tmdbSeasons))
 	s.mux.HandleFunc("GET /api/tmdb/image", s.auth(s.tmdbImage))
@@ -154,8 +248,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/shares/{id}/reset", s.auth(s.resetShare))
 	s.mux.HandleFunc("POST /api/shares/{id}/complete", s.auth(s.completeShare))
 
-	s.mux.HandleFunc("POST /api/rename/preview", s.auth(s.renamePreview))
-	s.mux.HandleFunc("POST /api/rename/apply", s.auth(s.renameApply))
 	s.mux.HandleFunc("POST /api/rename/template/preview", s.auth(s.templatePreview))
 	s.mux.HandleFunc("POST /api/media/recognize", s.auth(s.recognizeMedia))
 
@@ -351,7 +443,29 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.QuarkCookie != nil && strings.TrimSpace(*req.QuarkCookie) != old.QuarkCookie {
+		if id, err := s.st.EnsureDefaultLocalQuarkAccount(); err == nil && id > 0 {
+			_ = s.st.SetCloudAccountQuarkCookie(id, strings.TrimSpace(*req.QuarkCookie))
+		}
 		s.ReloadQuark()
+	}
+	// Legacy TransferURL/Token settings stay in sync with the default node.
+	if req.TransferURL != nil || req.TransferToken != nil {
+		cfg := s.st.Config()
+		url := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
+		token := strings.TrimSpace(cfg.TransferToken)
+		if n, err := s.st.DefaultTransferNode(); err == nil && n != nil {
+			if url != "" {
+				n.URL = url
+			}
+			if token != "" {
+				n.Token = token
+			}
+			n.Enabled = true
+			_, _ = s.st.SaveTransferNode(n)
+		} else if url != "" && token != "" {
+			n := store.TransferNode{Name: "默认 VPS", URL: url, Token: token, Remark: "从旧配置迁移", Enabled: true, IsDefault: true}
+			_, _ = s.st.SaveTransferNode(&n)
+		}
 	}
 	if globalCronChanged || (req.GlobalCron != nil) {
 		s.manager.ReloadScheduler()
@@ -377,14 +491,19 @@ func (s *Server) testTMDB(w http.ResponseWriter, r *http.Request) {
 func (s *Server) testTransfer(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
-	if base == "" || strings.TrimSpace(cfg.TransferToken) == "" {
+	token := strings.TrimSpace(cfg.TransferToken)
+	if n, err := s.st.DefaultTransferNode(); err == nil && n != nil {
+		base = strings.TrimRight(strings.TrimSpace(n.URL), "/")
+		token = strings.TrimSpace(n.Token)
+	}
+	if base == "" || token == "" {
 		writeErr(w, http.StatusBadRequest, "未配置传输模块地址或 Token")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/integration/v1/health", nil)
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.TransferToken))
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "连接传输模块失败: "+err.Error())
@@ -397,32 +516,6 @@ func (s *Server) testTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
-}
-
-func (s *Server) transferJobs(w http.ResponseWriter, r *http.Request) {
-	cfg := s.st.Config()
-	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
-	if base == "" || strings.TrimSpace(cfg.TransferToken) == "" {
-		writeErr(w, http.StatusBadRequest, "未配置传输模块地址或 Token")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/integration/v1/jobs", nil)
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.TransferToken))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "连接传输模块失败: "+err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("传输模块 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw))))
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(raw)
 }
 
 func (s *Server) requireTMDB(w http.ResponseWriter) *meta.TMDBClient {
@@ -506,7 +599,7 @@ func (s *Server) tmdbImage(w http.ResponseWriter, r *http.Request) {
 // --- quark directory management ---
 
 func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
-	q := s.Quark()
+	q := s.QuarkFor(parseInt64(r.URL.Query().Get("accountId")))
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
 		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
 		return
@@ -545,8 +638,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ParentPath string `json:"parentPath"`
-		Name       string `json:"name"`
+		ParentPath     string `json:"parentPath"`
+		Name           string `json:"name"`
+		QuarkAccountID int64  `json:"quarkAccountId"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -555,7 +649,7 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	q := s.Quark()
+	q := s.QuarkFor(req.QuarkAccountID)
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
 		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
 		return
@@ -577,10 +671,11 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renameDir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		FID        string `json:"fid"`
-		ParentPath string `json:"parentPath"`
-		OldName    string `json:"oldName"`
-		NewName    string `json:"newName"`
+		FID            string `json:"fid"`
+		ParentPath     string `json:"parentPath"`
+		OldName        string `json:"oldName"`
+		NewName        string `json:"newName"`
+		QuarkAccountID int64  `json:"quarkAccountId"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -593,7 +688,7 @@ func (s *Server) renameDir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	q := s.Quark()
+	q := s.QuarkFor(req.QuarkAccountID)
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
 		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
 		return
@@ -634,6 +729,11 @@ func cleanPath(p string) string {
 		clean = append(clean, part)
 	}
 	return "/" + strings.Join(clean, "/")
+}
+
+func parseInt64(raw string) int64 {
+	id, _ := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return id
 }
 
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {

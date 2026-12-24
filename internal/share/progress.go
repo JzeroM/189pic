@@ -307,6 +307,14 @@ func (m *Manager) reportProgress(ctx context.Context, taskID int64) error {
 	cfg := m.st.Config()
 	base := strings.TrimRight(strings.TrimSpace(cfg.TransferURL), "/")
 	token := strings.TrimSpace(cfg.TransferToken)
+	if t.TransferNodeID > 0 {
+		if node, err := m.st.TransferNode(t.TransferNodeID); err == nil && node != nil {
+			base = strings.TrimRight(strings.TrimSpace(node.URL), "/")
+			token = strings.TrimSpace(node.Token)
+		} else {
+			return fmt.Errorf("关联的传输节点不存在")
+		}
+	}
 	if base == "" || token == "" {
 		return fmt.Errorf("未配置传输模块地址或 Token")
 	}

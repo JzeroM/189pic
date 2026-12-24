@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>189pic-share · 夸克分享转存</title>
-<link rel="stylesheet" href="/style.css?v=20261223">
+<title>189pic 工作台</title>
+<link rel="stylesheet" href="/style.css?v=20261224">
 </head>
 <body>
 <div id="loginPage" class="login-page">
   <form id="loginForm" class="login-card">
-    <div class="brand-mark">Q2S</div>
-    <h1>189pic-share</h1>
-    <p class="muted">夸克分享自动转存 · 追更 · 批量重命名</p>
+    <div class="brand-mark">189</div>
+    <h1>189pic 工作台</h1>
+    <p class="muted">传输任务 · 分享转存 · 账号管理</p>
     <label class="field"><span>管理密码</span><input id="loginPassword" type="password" placeholder="默认 admin" required></label>
     <button class="btn primary block" type="submit">登录</button>
     <p id="loginError" class="error-text"></p>
@@ -20,18 +20,34 @@
 
 <div id="app" class="app hidden">
   <header class="topbar">
-    <div class="brand"><span class="brand-mark small">Q2S</span><div><strong>189pic-share</strong><small>独立转存模块</small></div></div>
+    <div class="brand"><span class="brand-mark small">189</span><div><strong>189pic 工作台</strong><small>控制端 · 多 VPS 调度</small></div></div>
     <nav class="tabs">
-      <button class="tab active" data-view="shares">分享转存</button>
-      <button class="tab" data-view="rename">批量重命名</button>
+      <button class="tab active" data-view="jobs">传输任务</button>
+      <button class="tab" data-view="shares">分享转存</button>
       <button class="tab" data-view="templates">模板社区</button>
+      <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
     <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
   </header>
 
   <main>
-    <section id="view-shares" class="view active">
+    <section id="view-jobs" class="view active">
+      <div class="section-head">
+        <div>
+          <h2>传输任务</h2>
+          <p class="muted">任务在选定的 VPS 传输节点上执行；工作台统一创建、控制并查看运行状态。</p>
+        </div>
+        <div class="share-toolbar">
+          <select id="jobNodeFilter" class="input compact"><option value="0">全部节点</option></select>
+          <button id="newBtJobBtn" class="btn ghost" disabled title="BT 任务接口已预留，后续版本开放">新建 BT 任务（预留）</button>
+          <button id="newQuarkJobBtn" class="btn primary">新建夸克任务</button>
+        </div>
+      </div>
+      <div id="jobsList" class="jobs-list"></div>
+    </section>
+
+    <section id="view-shares" class="view">
       <div class="section-head">
         <div>
           <h2>分享转存</h2>
@@ -60,29 +76,45 @@
       <div id="templatesList" class="share-grid"></div>
     </section>
 
-    <section id="view-rename" class="view">
-      <div class="section-head"><div><h2>批量重命名</h2><p class="muted">对夸克目录内的文件按正则替换 + 自定义模板批量重命名，先预览再执行（仅处理文件，不改文件夹）。</p></div></div>
-      <div class="card">
-        <div class="form-grid">
-          <label class="field span2"><span>夸克目录（必须已存在）</span><div class="input-row"><input id="renamePath" placeholder="/影视/剧集"><button type="button" class="btn ghost small" data-dirpick="renamePath">选择目录</button></div></label>
-          <label class="field"><span>匹配正则（匹配文件名主体，留空 = 全部文件）</span><input id="renamePattern" placeholder="例如：^(\d+)"></label>
-          <label class="field"><span>重命名模板</span><input id="renameTemplate" placeholder="例如：S01E$1 或 {task} - {seq:02}"></label>
-          <label class="field"><span>{task} 的值（可选，默认目录名）</span><input id="renameTaskName" placeholder="例如：怪奇物语"></label>
-          <label class="check"><input id="renameRecursive" type="checkbox"><span>包含子文件夹</span></label>
+    <section id="view-accounts" class="view">
+      <div class="section-head">
+        <div>
+          <h2>账号管理</h2>
+          <p class="muted">工作台本地夸克账号用于分享转存；VPS 节点上的夸克/天翼账号用于该节点的传输任务。凭证不会回显。</p>
         </div>
-        <p class="muted small">模板支持 <code>$1</code>/<code>${1}</code> 与 <code>{name}</code> <code>{ext}</code> <code>{orig}</code> <code>{task}</code> <code>{seq}</code>/<code>{seq:03}</code>；默认自动保留原扩展名。</p>
-        <div class="row"><button id="renamePreviewBtn" class="btn ghost">预览</button><button id="renameApplyBtn" class="btn primary" disabled>执行重命名</button></div>
-        <div id="renameResult" class="table-wrap"></div>
+        <div class="share-toolbar">
+          <label class="inline-field"><span>作用域</span>
+            <select id="accountScope" class="input compact">
+              <option value="local">工作台本地</option>
+              <option value="node">VPS 节点</option>
+            </select>
+          </label>
+          <select id="accountNodeSelect" class="input compact hidden"></select>
+        </div>
+      </div>
+      <div id="localAccountsWrap">
+        <div class="account-section-head">
+          <div><h3>夸克网盘账号</h3><p class="muted small">用于分享转存、读取分享、转存保存；本地执行，不依赖 VPS 在线。</p></div>
+          <button id="addLocalQuarkBtn" class="btn primary small">+ 添加夸克账号</button>
+        </div>
+        <div id="localQuarkAccounts" class="account-cards"></div>
+      </div>
+      <div id="nodeAccountsWrap" class="hidden">
+        <div class="account-section-head quark-section">
+          <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号</h3><p class="muted small">用于该 VPS 节点上的夸克传输任务、源目录浏览与清理。</p></div>
+          <button id="addNodeQuarkBtn" class="btn primary small">+ 添加夸克账号</button>
+        </div>
+        <div id="nodeQuarkAccounts" class="account-cards"></div>
+        <div class="account-section-head tianyi-section">
+          <div><h3><span class="cloud-dot tianyi"></span> 天翼云盘账号</h3><p class="muted small">用于该 VPS 节点上的上传、CAS 生成与目标目录浏览。</p></div>
+          <button id="addNodeTianyiBtn" class="btn primary small">+ 添加天翼账号</button>
+        </div>
+        <div id="nodeTianyiAccounts" class="account-cards"></div>
       </div>
     </section>
 
     <section id="view-settings" class="view">
       <div class="settings-grid">
-        <div class="card">
-          <div class="card-head">夸克网盘</div>
-          <label class="field"><span>Cookie（需包含 __puus）</span><textarea id="quarkCookie" rows="5"></textarea></label>
-          <div class="row"><button id="saveQuarkBtn" class="btn primary">保存</button></div>
-        </div>
         <div class="card">
           <div class="card-head">TMDB（本模块独立配置）</div>
           <label class="field"><span>TMDB API Key（v3 Key 或 v4 Bearer Token）</span><input id="tmdbApiKey" type="password" autocomplete="off" placeholder="v3 Key 或 v4 Token"></label>
@@ -102,11 +134,19 @@
           <div class="row"><button id="saveGlobalCronBtn" class="btn primary" type="button">保存全局定时</button></div>
         </div>
 
-        <div class="card">
-          <div class="card-head">传输模块连接（跨设备）</div>
-          <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
-          <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
-          <div class="row"><button id="saveTransferBtn" class="btn primary">保存</button><button id="testTransferBtn" class="btn ghost">测试连接</button></div>
+        <div class="card span2">
+          <div class="card-head between">
+            <span>传输节点管理（多 VPS）</span>
+            <button id="addNodeBtn" class="btn primary small" type="button">+ 添加 VPS 节点</button>
+          </div>
+          <p class="muted small">每个 VPS 运行独立的传输模块与数据库；工作台按节点路由任务。分享转存不依赖节点。</p>
+          <div id="nodesList" class="nodes-grid"></div>
+          <details class="legacy-node-box">
+            <summary>旧版单节点连接（默认节点快捷设置）</summary>
+            <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
+            <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
+            <div class="row"><button id="saveTransferBtn" class="btn primary" type="button">保存到默认节点</button><button id="testTransferBtn" class="btn ghost" type="button">测试连接</button></div>
+          </details>
         </div>
         <div class="card">
           <div class="card-head">修改管理密码</div>
@@ -127,6 +167,7 @@
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
+        <label class="field"><span>工作台本地夸克账号</span><select id="shareQuarkAccount"><option value="0">默认账号</option></select></label>
         <label class="field"><span>运行方式（同传输模块）</span><select id="shareTriggerMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option><option value="global">跟随全局 cron 定时</option></select><span class="muted small" id="shareGlobalHint"></span></label>
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
         <div class="field hidden" id="shareCronField">
@@ -155,7 +196,7 @@
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>
         <div class="field span2"><div id="shareTempTags" class="share-chips"></div></div>
-        <label class="field"><span>关联传输模块任务（追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
+        <label class="field"><span>关联传输任务（跨 VPS 聚合，追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
         <label class="check"><input id="shareEnabled" type="checkbox" checked><span>启用定时追更</span></label>
       </div>
       <div class="field" style="margin-top:12px">
@@ -263,7 +304,129 @@
   </div>
 </div>
 
+
+<!-- 传输任务（夸克）弹窗 -->
+<div id="jobModal" class="modal hidden">
+  <form id="jobForm" class="modal-card wide">
+    <div class="modal-head"><h3 id="jobModalTitle">新建夸克任务</h3><button type="button" class="icon-btn" data-close="jobModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="jobId">
+      <div class="form-grid">
+        <label class="field"><span>执行 VPS 节点</span><select id="jobNode" required></select></label>
+        <label class="field"><span>任务名称</span><input id="jobName" required placeholder="例如：电影 → 天翼归档"></label>
+        <label class="field"><span>夸克账号（源目录下载/清理）</span><select id="jobQuarkAccount"></select></label>
+        <label class="field"><span>天翼账号（上传/CAS 目标）</span><select id="jobTianyiAccount"></select></label>
+        <label class="field span2"><span>夸克源目录（必须是已存在的目录）</span>
+          <div class="input-row"><input id="jobSource" required placeholder="/影视/电影"><button type="button" class="btn ghost small" data-remote-browse="jobSource" data-cloud="quark">浏览节点目录</button></div>
+          <p class="muted small">目录浏览使用上面所选节点的对应账号；也可以在节点上提前创建空目录。</p>
+        </label>
+        <label class="field span2"><span>天翼目标目录（必须是已存在的目录）</span>
+          <div class="input-row"><input id="jobTarget" required placeholder="/Quark归档"><button type="button" class="btn ghost small" data-remote-browse="jobTarget" data-cloud="tianyi">浏览节点目录</button></div>
+        </label>
+        <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
+        <label class="field span2"><span>文件名包含规则（可选；分号分隔，满足任一即传输）</span><input id="jobIncludeRules" placeholder="例如：libitv;4k"></label>
+        <label class="field"><span>上传线程（1-32）</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
+        <label class="field"><span>并行文件数（默认 4）</span><input id="jobFileParallel" type="number" min="1" placeholder="默认 4"></label>
+        <label class="field"><span>运行方式</span><select id="jobMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select></label>
+        <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=不间断监控）</span><input id="jobInterval" type="number" min="0" value="60"></label>
+        <label class="field hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" placeholder="0 */6 * * *"></label>
+        <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步</span></label>
+        <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
+        <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（源根目录不删）</span></label>
+        <label class="check span2"><input id="jobExternalGate" type="checkbox"><span>外部追更门控：追更完成后才删除已有 CAS 的源文件与空目录</span></label>
+        <label class="check span2"><input id="jobSkipExisting" type="checkbox" checked><span>目标目录已有同名 .cas 时跳过</span></label>
+      </div>
+      <p id="jobFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="jobModal">取消</button><button type="submit" class="btn primary">保存任务</button></div>
+  </form>
+</div>
+
+<!-- 节点编辑 -->
+<div id="nodeModal" class="modal hidden">
+  <form id="nodeForm" class="modal-card">
+    <div class="modal-head"><h3 id="nodeModalTitle">添加 VPS 节点</h3><button type="button" class="icon-btn" data-close="nodeModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="nodeId">
+      <label class="field"><span>节点名称</span><input id="nodeName" required placeholder="例如：香港 VPS"></label>
+      <label class="field"><span>传输模块地址</span><input id="nodeUrl" required placeholder="http://192.168.1.10:9696"></label>
+      <label class="field"><span>集成 Token</span><input id="nodeToken" type="password" autocomplete="off" placeholder="编辑时留空保持不变"></label>
+      <label class="field"><span>备注（可选）</span><input id="nodeRemark" placeholder="线路/用途说明"></label>
+      <label class="check"><input id="nodeEnabled" type="checkbox" checked><span>启用节点</span></label>
+      <label class="check"><input id="nodeDefault" type="checkbox"><span>设为默认节点</span></label>
+      <p id="nodeFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="nodeModal">取消</button><button type="submit" class="btn primary">保存节点</button></div>
+  </form>
+</div>
+
+<!-- 账号编辑 -->
+<div id="accountModal" class="modal hidden">
+  <form id="accountForm" class="modal-card">
+    <div class="modal-head"><h3 id="accountModalTitle">添加账号</h3><button type="button" class="icon-btn" data-close="accountModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="accountId">
+      <input type="hidden" id="accountScopeKind">
+      <input type="hidden" id="accountNodeId">
+      <input type="hidden" id="accountProvider">
+      <label class="field"><span>账号名称</span><input id="accountName" required placeholder="例如：主号 / 备用"></label>
+      <label class="field"><span>备注（可选）</span><input id="accountRemark" placeholder="用途说明"></label>
+      <label class="field" id="accountCookieField"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea></label>
+      <div id="accountTianyiCreds" class="hidden">
+        <label class="field"><span>天翼账号（手机号 / 邮箱；编辑时留空保持不变）</span><input id="accountUsername" autocomplete="off"></label>
+        <label class="field"><span>密码（编辑时留空保持不变）</span><input id="accountPassword" type="password" autocomplete="new-password"></label>
+        <p class="muted small">保存后可在账号卡片上点击「密码登录」或「扫码登录」完成登录。</p>
+      </div>
+      <p id="accountFormError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="accountModal">取消</button><button type="submit" class="btn primary">保存账号</button></div>
+  </form>
+</div>
+
+<!-- 天翼登录 -->
+<div id="tianyiLoginModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="tianyiLoginTitle">天翼账号登录</h3><button type="button" class="icon-btn" data-close="tianyiLoginModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="tianyiLoginAccountId">
+      <input type="hidden" id="tianyiLoginNodeId">
+      <label class="field"><span>天翼账号</span><input id="tianyiLoginUsername" placeholder="手机号 / 邮箱（留空使用已保存账号）"></label>
+      <label class="field"><span>密码</span><input id="tianyiLoginPassword" type="password" placeholder="留空使用已保存密码"></label>
+      <div id="tianyiCaptchaWrap" class="captcha-wrap hidden">
+        <img id="tianyiCaptchaImg" alt="验证码" class="hidden">
+        <div class="captcha-side"><div class="captcha-hint">请输入图片验证码</div><input id="tianyiCaptcha" placeholder="图片验证码" autocomplete="off"></div>
+      </div>
+      <div class="row"><button id="tianyiLoginBtn" class="btn primary" type="button">密码登录</button><button id="tianyiQRBtn" class="btn ghost" type="button">扫码登录</button></div>
+      <div id="tianyiQRBox" class="qr-body hidden"><img id="tianyiQRImg" alt="登录二维码"><p id="tianyiQRStatus" class="qr-status"></p></div>
+      <p id="tianyiLoginError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="tianyiLoginModal">关闭</button></div>
+  </div>
+</div>
+
+<!-- 节点远程目录选择 -->
+<div id="remoteDirModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="remoteDirTitle">选择节点目录</h3><button type="button" class="icon-btn" data-close="remoteDirModal" id="remoteDirCloseBtn">×</button></div>
+    <div class="modal-body">
+      <div class="breadcrumb" id="remoteDirCrumb"></div>
+      <div id="remoteDirList" class="dir-list"></div>
+      <p id="remoteDirError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="remoteDirModal">取消</button><button type="button" class="btn primary" id="remoteDirPickBtn">选择当前目录</button></div>
+  </div>
+</div>
+
+<!-- 任务运行详情 -->
+<div id="jobRunsModal" class="modal hidden">
+  <div class="modal-card extra-wide">
+    <div class="modal-head"><h3 id="jobRunsTitle">运行记录</h3><button type="button" class="icon-btn" data-close="jobRunsModal">×</button></div>
+    <div class="modal-body"><div id="jobRunsBody" class="muted small">加载中…</div></div>
+    <div class="modal-foot"><button type="button" class="btn primary" data-close="jobRunsModal">关闭</button></div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261223"></script>
+<script src="/app.js?v=20261224"></script>
 </body>
 </html>

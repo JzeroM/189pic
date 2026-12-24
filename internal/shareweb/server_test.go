@@ -305,9 +305,14 @@ func TestShareModuleUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`data-view="shares"`, `data-view="rename"`, `data-view="settings"`,
+		"189pic 工作台",
+		`data-view="jobs"`, `data-view="shares"`, `data-view="templates"`, `data-view="accounts"`, `data-view="settings"`,
+		`id="newQuarkJobBtn"`, `id="newBtJobBtn"`, `id="jobsList"`, `id="jobNodeFilter"`,
+		`id="jobModal"`, `id="jobNode"`, `id="jobQuarkAccount"`, `id="jobTianyiAccount"`, `id="jobSource"`, `id="jobTarget"`, `id="jobExternalGate"`, `id="jobFileParallel"`, `id="jobIncludeRules"`,
+		`id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="accountModal"`, `id="tianyiLoginModal"`,
+		`id="nodesList"`, `id="addNodeBtn"`, `id="nodeModal"`, `id="remoteDirModal"`, `id="jobRunsModal"`,
 		`id="sharePickerModal"`, `id="pickerList"`, `id="pickerSelectedList"`, `id="openSharePickerBtn"`, `id="pickerOnlyDirsBtn"`, `id="pickerConfirmBtn"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
-		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`,
+		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="transferUrl"`, `id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
@@ -318,13 +323,20 @@ func TestShareModuleUI(t *testing.T) {
 			t.Fatalf("share index.html missing %q", want)
 		}
 	}
+	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("workbench index.html must not contain removed batch rename %q", unwanted)
+		}
+	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"/api/shares/browse", "/api/shares", "/api/tmdb/search", "/api/tmdb/image",
-		"/api/quark/mkdir", "/api/quark/rename-dir", "/api/transfer/jobs",
+		"/api/quark/mkdir", "/api/quark/rename-dir", "/api/transfer/jobs", "/api/transfer/browse",
+		"/api/nodes", "/api/accounts", "/api/accounts?scope=local", "/api/accounts?scope=node",
+		"loadNodes", "loadAccounts", "loadJobs", "renderJobs", "renderAccounts", "accountCardHtml", "openRemoteDir", "openJobModal", "openTianyiLogin",
 		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster", "openSharePickerModal", "loadPickerChildren", "handleSelNumberChange",
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
@@ -333,6 +345,11 @@ func TestShareModuleUI(t *testing.T) {
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}
 	}
 }

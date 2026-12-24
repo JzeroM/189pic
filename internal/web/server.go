@@ -41,6 +41,10 @@ type Server struct {
 	authMu  sync.Mutex
 	pwdAuth *passwordAuth
 	qrAuth  *cloud189.Client
+
+	acctMu   sync.Mutex
+	pwdAuths map[int64]*passwordAuth
+	qrAuths  map[int64]*cloud189.Client
 }
 
 type passwordAuth struct {
@@ -53,7 +57,8 @@ type passwordAuth struct {
 func New(st *store.Store, logs *logx.Hub, engine *syncer.Engine) *Server {
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
-	s := &Server{st: st, logs: logs, engine: engine, secret: secret, mux: http.NewServeMux()}
+	s := &Server{st: st, logs: logs, engine: engine, secret: secret, mux: http.NewServeMux(),
+		pwdAuths: map[int64]*passwordAuth{}, qrAuths: map[int64]*cloud189.Client{}}
 	s.routes()
 	return s
 }
@@ -122,6 +127,22 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/integration/token", s.auth(s.rotateIntegrationToken))
 	s.mux.HandleFunc("GET /api/integration/v1/health", s.integrationAuth(s.integrationHealth))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs", s.integrationAuth(s.integrationJobs))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs", s.integrationAuth(s.integrationCreateJob))
+	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationGetJob))
+	s.mux.HandleFunc("PUT /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationUpdateJob))
+	s.mux.HandleFunc("DELETE /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationDeleteJob))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/run", s.integrationAuth(s.integrationRunJob))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/stop", s.integrationAuth(s.integrationStopJob))
+	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/runs", s.integrationAuth(s.integrationJobRuns))
+	s.mux.HandleFunc("GET /api/integration/v1/browse", s.integrationAuth(s.integrationBrowse))
+	s.mux.HandleFunc("GET /api/integration/v1/accounts", s.integrationAuth(s.integrationAccounts))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts", s.integrationAuth(s.integrationCreateAccount))
+	s.mux.HandleFunc("PUT /api/integration/v1/accounts/{id}", s.integrationAuth(s.integrationUpdateAccount))
+	s.mux.HandleFunc("DELETE /api/integration/v1/accounts/{id}", s.integrationAuth(s.integrationDeleteAccount))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/test", s.integrationAuth(s.integrationTestAccount))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/login", s.integrationAuth(s.integrationTianyiLogin))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/qr/start", s.integrationAuth(s.integrationTianyiQRStart))
+	s.mux.HandleFunc("POST /api/integration/v1/accounts/{id}/tianyi/qr/poll", s.integrationAuth(s.integrationTianyiQRPoll))
 	s.mux.HandleFunc("GET /api/integration/v1/progress", s.integrationAuth(s.integrationListProgress))
 	s.mux.HandleFunc("PUT /api/integration/v1/progress/{externalId}", s.integrationAuth(s.integrationPutProgress))
 	s.mux.HandleFunc("DELETE /api/integration/v1/progress/{externalId}", s.integrationAuth(s.integrationDeleteProgress))
@@ -337,6 +358,9 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 
 type jobInput struct {
 	Name            string `json:"name"`
+	Kind            string `json:"kind"`
+	QuarkAccountID  int64  `json:"quarkAccountId"`
+	TianyiAccountID int64  `json:"tianyiAccountId"`
 	Enabled         bool   `json:"enabled"`
 	SourcePath      string `json:"sourcePath"`
 	TargetPath      string `json:"targetPath"`
@@ -354,6 +378,16 @@ type jobInput struct {
 }
 
 func (in *jobInput) validate() (store.Job, error) {
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind == "" {
+		kind = "quark"
+	}
+	if kind == "bt" {
+		return store.Job{}, errors.New("BT 任务接口已预留，当前版本尚未开放")
+	}
+	if kind != "quark" {
+		return store.Job{}, errors.New("任务类型仅支持 quark")
+	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return store.Job{}, errors.New("任务名称不能为空")
@@ -404,6 +438,9 @@ func (in *jobInput) validate() (store.Job, error) {
 	}
 	return store.Job{
 		Name:            name,
+		Kind:            kind,
+		QuarkAccountID:  in.QuarkAccountID,
+		TianyiAccountID: in.TianyiAccountID,
 		Enabled:         in.Enabled,
 		SourcePath:      src,
 		TargetPath:      dst,
@@ -431,7 +468,11 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.engine.CheckDirs(r.Context(), job.SourcePath, job.TargetPath); err != nil {
+	if err := s.checkJobAccounts(&job); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.engine.CheckDirsForJob(r.Context(), job.SourcePath, job.TargetPath, job.QuarkAccountID, job.TianyiAccountID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -468,7 +509,11 @@ func (s *Server) updateJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
-	if err := s.engine.CheckDirs(r.Context(), job.SourcePath, job.TargetPath); err != nil {
+	if err := s.checkJobAccounts(&job); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.engine.CheckDirsForJob(r.Context(), job.SourcePath, job.TargetPath, job.QuarkAccountID, job.TianyiAccountID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

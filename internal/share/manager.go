@@ -34,9 +34,10 @@ type Result struct {
 
 // Manager schedules and runs share tasks.
 type Manager struct {
-	st    *store.Store
-	logs  *logx.Hub
-	quark QuarkFunc
+	st             *store.Store
+	logs           *logx.Hub
+	quark          QuarkFunc
+	quarkByAccount func(int64) *quark.Client
 
 	mu      sync.Mutex
 	running map[int64]context.CancelFunc
@@ -53,6 +54,27 @@ func New(st *store.Store, logs *logx.Hub, qf QuarkFunc) *Manager {
 	}
 	m.ReloadScheduler()
 	return m
+}
+
+// SetAccountResolver installs a per-task Quark account client resolver. Tasks
+// with QuarkAccountID > 0 use it so multiple local accounts stay isolated.
+func (m *Manager) SetAccountResolver(fn func(int64) *quark.Client) {
+	m.mu.Lock()
+	m.quarkByAccount = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) quarkForTask(t *store.ShareTask) *quark.Client {
+	if t != nil && t.QuarkAccountID > 0 {
+		m.mu.Lock()
+		fn := m.quarkByAccount
+		m.mu.Unlock()
+		if fn != nil {
+			return fn(t.QuarkAccountID)
+		}
+		return nil
+	}
+	return m.quark()
 }
 
 // Close stops all scheduled and running share tasks.
@@ -299,8 +321,11 @@ type plannedFile struct {
 
 func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error) {
 	var res Result
-	q := m.quark()
+	q := m.quarkForTask(t)
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		if t.QuarkAccountID > 0 {
+			return res, errors.New("所选夸克账号不存在或未配置 Cookie")
+		}
 		return res, errors.New("未配置夸克 Cookie")
 	}
 	link, err := quark.ParseShareURL(t.ShareURL, t.Passcode)

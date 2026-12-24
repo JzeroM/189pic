@@ -506,16 +506,7 @@
     const key = job.id + '|' + path;
     const stopping = !!state.stoppingFiles[key];
     const resuming = !!state.resumingFiles[key];
-    let actionBtn = '';
-    if (paused) {
-      // 停止态：按钮变成「续传」，点一下从检查点继续
-      actionBtn = job.running
-        ? `<button type="button" class="btn small file-resume-btn" data-action="resume-file" data-id="${job.id}" data-path="${esc(path)}" ${resuming ? 'disabled' : ''}>${resuming ? '续传中…' : '续传'}</button>`
-        : '';
-    } else if (group === 'running' && job.running) {
-      actionBtn = `<button type="button" class="btn small danger file-stop-btn" data-action="stop-file" data-id="${job.id}" data-path="${esc(path)}" ${stopping ? 'disabled' : ''}>${stopping ? '停止中…' : '停止'}</button>`;
-    }
-    const stopBtn = actionBtn;
+    const stopBtn = '';
     const badgeClass = group === 'running' ? (paused ? 'paused' : 'running')
       : group === 'success' ? 'success'
         : group === 'failed' ? 'failed'
@@ -630,17 +621,6 @@
           </div>
           ${queueHtml}
         </div>
-        <div class="job-actions">
-          ${j.running
-            ? `<button class="btn small danger" data-action="stop" data-id="${j.id}">停止</button>`
-            : (j.resumable
-              ? `<button class="btn small primary" data-action="resume" data-id="${j.id}">续传</button>
-                 <button class="btn small ghost" data-action="fresh" data-id="${j.id}" title="删除断点检查点，从头重新传输全部文件">从头开始</button>`
-              : `<button class="btn small primary" data-action="run" data-id="${j.id}">立即运行</button>`)}
-          <button class="btn small ghost" data-action="edit" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可编辑，请先停止"' : ''}>编辑</button>
-          <button class="btn small ghost" data-action="forget" data-id="${j.id}" title="清空已完成记录，下次重新扫描" ${j.running ? 'disabled title="运行中不可操作，请先停止"' : ''}>重置记录</button>
-          <button class="btn small danger" data-action="delete" data-id="${j.id}" ${j.running ? 'disabled title="运行中不可删除，请先停止"' : ''}>删除</button>
-        </div>
       </div>`;
     }).join('');
     // 恢复滚动位置（见上）：窗口 + 每个展开队列内部。
@@ -656,160 +636,19 @@
     if (!btn) return;
     const id = Number(btn.dataset.id);
     const job = state.jobs.find(j => j.id === id);
-    try {
-      if (btn.dataset.action === 'toggle-queue') {
-        if (state.expandedJobs[id]) {
-          delete state.expandedJobs[id];
-        } else {
-          state.expandedJobs[id] = true;
-          if (job && !job.running && job.lastRun) ensureLastItems(job.lastRun.id);
-        }
-        renderJobs();
-        return;
+    if (btn.dataset.action === 'toggle-queue') {
+      if (state.expandedJobs[id]) {
+        delete state.expandedJobs[id];
+      } else {
+        state.expandedJobs[id] = true;
+        if (job && !job.running && job.lastRun) ensureLastItems(job.lastRun.id);
       }
-      if (btn.dataset.action === 'queue-tab') {
-        state.queueTab[id] = btn.dataset.queueTab;
-        renderJobs();
-        return;
-      }
-      if (btn.dataset.action === 'stop-file') {
-        const filePath = btn.dataset.path;
-        const key = id + '|' + filePath;
-        if (state.stoppingFiles[key]) return;
-        state.stoppingFiles[key] = true;
-        renderJobs();
-        try {
-          await api(`/api/jobs/${id}/files/stop`, { method: 'POST', body: { path: filePath } });
-          toast('已停止，点「续传」继续（已传分片保留）');
-        } finally {
-          delete state.stoppingFiles[key];
-          loadJobs();
-        }
-        return;
-      }
-      if (btn.dataset.action === 'resume-file') {
-        const filePath = btn.dataset.path;
-        const key = id + '|' + filePath;
-        if (state.resumingFiles[key]) return;
-        state.resumingFiles[key] = true;
-        renderJobs();
-        try {
-          await api(`/api/jobs/${id}/files/resume`, { method: 'POST', body: { path: filePath } });
-          toast('已继续传输（断点续传）');
-        } catch (err) {
-          toast(err.message || '续传失败');
-        } finally {
-          delete state.resumingFiles[key];
-          loadJobs();
-        }
-        return;
-      }
-      if (btn.dataset.action === 'run') {
-        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'run' } });
-        toast('任务已启动（恢复调度）');
-        loadJobs();
-      } else if (btn.dataset.action === 'resume') {
-        await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'resume' } });
-        toast('已续传（已传分片不重传）');
-        loadJobs();
-      } else if (btn.dataset.action === 'fresh') {
-        if (!confirm('从头开始：将删除该任务全部断点检查点，已传分片会作废，所有文件从头重新传输。确定吗？')) return;
-        const res = await api(`/api/jobs/${id}/run`, { method: 'POST', body: { mode: 'fresh' } });
-        toast(`已从头开始（清除 ${res && res.cleared ? res.cleared : 0} 个断点）`);
-        loadJobs();
-      } else if (btn.dataset.action === 'stop') {
-        await api(`/api/jobs/${id}/stop`, { method: 'POST' });
-        toast('已发送停止信号');
-        loadJobs();
-      } else if (btn.dataset.action === 'edit') {
-        openJobModal(job);
-      } else if (btn.dataset.action === 'delete') {
-        if (!confirm(`确定删除任务「${job.name}」？运行记录会一并删除。`)) return;
-        await api(`/api/jobs/${id}`, { method: 'DELETE' });
-        toast('任务已删除');
-        loadJobs();
-      } else if (btn.dataset.action === 'forget') {
-        if (!confirm('清空已完成记录？下次运行会重新扫描目标目录已有的 .cas 并跳过。')) return;
-        await api(`/api/jobs/${id}/forget`, { method: 'POST' });
-        toast('记录已清空');
-      }
-    } catch (err) {
-      toast(err.message, true);
+      renderJobs();
+      return;
     }
-  });
-
-  function openJobModal(job) {
-    $('#jobModalTitle').textContent = job ? '编辑任务' : '新建任务';
-    $('#jobId').value = job ? job.id : '';
-    $('#jobName').value = job ? job.name : '';
-    $('#jobSource').value = job ? job.sourcePath : '';
-    $('#jobTarget').value = job ? job.targetPath : '';
-    $('#jobExts').value = job ? job.exts : state.defaultExts;
-    $('#jobIncludeRules').value = job ? (job.includeRules || '') : '';
-    $('#jobThreads').value = job ? job.threads : 8;
-    $('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4;
-    $('#jobMode').value = job && job.triggerMode ? job.triggerMode : (job ? 'cron' : 'interval');
-    $('#jobInterval').value = job && typeof job.intervalMinutes === 'number' ? job.intervalMinutes : 60;
-    $('#jobCron').value = job ? job.cron : '0 */6 * * *';
-    toggleJobMode();
-    $('#jobEnabled').checked = job ? job.enabled : true;
-    $('#jobDeleteSource').checked = job ? job.deleteSource : true;
-    $('#jobCleanupDirs').checked = job ? job.cleanupDirs !== false : true;
-    $('#jobExternalGate').checked = job ? !!job.externalGate : false;
-    $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
-    $('#jobFormError').textContent = '';
-    syncCronPreset();
-    showModal('jobModal');
-  }
-
-  on('#addJobBtn', 'click', () => openJobModal(null));
-
-  function toggleJobMode() {
-    const intervalMode = $('#jobMode').value === 'interval';
-    $('#jobIntervalField').classList.toggle('hidden', !intervalMode);
-    $('#jobCronField').classList.toggle('hidden', intervalMode);
-  }
-  on('#jobMode', 'change', toggleJobMode);
-
-  function syncCronPreset() {
-    const val = $('#jobCron').value.trim();
-    const opt = $$('#cronPreset option').find(o => o.value === val);
-    $('#cronPreset').value = opt ? val : '';
-  }
-  on('#jobCron', 'input', syncCronPreset);
-  on('#cronPreset', 'change', e => {
-    if (e.target.value) $('#jobCron').value = e.target.value;
-  });
-
-  on('#jobForm', 'submit', async e => {
-    e.preventDefault();
-    const id = $('#jobId').value;
-    const mode = $('#jobMode').value;
-    const payload = {
-      name: $('#jobName').value,
-      sourcePath: $('#jobSource').value,
-      targetPath: $('#jobTarget').value,
-      exts: $('#jobExts').value,
-      includeRules: $('#jobIncludeRules').value,
-      threads: Number($('#jobThreads').value) || 8,
-      fileParallel: Math.max(1, Math.floor(Number($('#jobFileParallel').value)) || 4),
-      triggerMode: mode,
-      cron: mode === 'cron' ? $('#jobCron').value : '',
-      intervalMinutes: Math.max(0, Number($('#jobInterval').value) || 0),
-      enabled: $('#jobEnabled').checked,
-      deleteSource: $('#jobDeleteSource').checked,
-      cleanupDirs: $('#jobCleanupDirs').checked,
-      externalGate: $('#jobExternalGate').checked,
-      skipExistingCas: $('#jobSkipExisting').checked,
-    };
-    try {
-      if (id) await api(`/api/jobs/${id}`, { method: 'PUT', body: payload });
-      else await api('/api/jobs', { method: 'POST', body: payload });
-      hideModal('jobModal');
-      toast('已保存');
-      loadJobs();
-    } catch (err) {
-      $('#jobFormError').textContent = err.message;
+    if (btn.dataset.action === 'queue-tab') {
+      state.queueTab[id] = btn.dataset.queueTab;
+      renderJobs();
     }
   });
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quark2Tianyi · CAS 同步</title>
+<title>189pic 传输模块 · VPS 执行端</title>
 <script>
 (function () {
   try {
@@ -20,7 +20,7 @@
 <div id="loginPage" class="login-page">
   <form id="loginForm" class="login-card">
     <div class="brand-mark">Q2T</div>
-    <h1>Quark2Tianyi CAS</h1>
+    <h1>189pic 传输模块</h1>
     <p class="muted">夸克 → 天翼云盘 · 自动生成 .cas 元数据</p>
     <label class="field">
       <span>管理密码</span>
@@ -36,13 +36,13 @@
     <div class="brand">
       <span class="brand-mark small">Q2T</span>
       <div>
-        <strong>Quark2Tianyi</strong>
-        <small>CAS 同步</small>
+        <strong>189pic 传输模块</strong>
+        <small>VPS 执行端</small>
       </div>
     </div>
     <nav class="tabs">
       <button class="tab active" data-view="overview">概览</button>
-      <button class="tab" data-view="jobs">同步任务</button>
+      <button class="tab" data-view="jobs">任务监控</button>
       <button class="tab" data-view="runs">运行记录</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
@@ -108,11 +108,11 @@
     <section id="view-jobs" class="view">
       <div class="section-head">
         <div>
-          <h2>同步任务</h2>
-          <p class="muted">夸克目录中的视频会复制到天翼目录，生成 .cas 后删除两边的源文件。</p>
+          <h2>任务监控</h2>
+          <p class="muted">任务由工作台统一创建与调度，本页仅展示执行状态与进度（只读）。</p>
         </div>
-        <button id="addJobBtn" class="btn primary">新建任务</button>
       </div>
+      <div class="banner warn">任务创建、编辑、运行/停止与删除已迁移到「189pic 工作台」；本传输模块仅负责执行与监控。</div>
       <div id="jobsList" class="jobs-list"></div>
     </section>
 
@@ -236,7 +236,7 @@
           <div class="row">
             <button id="generateIntegrationTokenBtn" class="btn primary" type="button">生成 / 重置 Token</button>
           </div>
-          <p class="muted small">在转存模块的设置中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
+          <p class="muted small">在工作台的节点管理中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
         </div>
 
         <div class="card">
@@ -267,85 +267,6 @@
       </div>
     </section>
   </main>
-</div>
-
-<!-- 任务编辑 -->
-<div id="jobModal" class="modal hidden">
-  <form id="jobForm" class="modal-card wide">
-    <div class="modal-head">
-      <h3 id="jobModalTitle">新建任务</h3>
-      <button type="button" class="icon-btn" data-close="jobModal">×</button>
-    </div>
-    <div class="modal-body">
-      <input type="hidden" id="jobId">
-      <div class="form-grid">
-        <label class="field span2"><span>任务名称</span><input id="jobName" required placeholder="例如：电影 → 天翼归档"></label>
-        <label class="field span2">
-          <span>夸克源目录（必须是已存在的目录，可为空目录）</span>
-          <div class="input-row">
-            <input id="jobSource" required placeholder="/影视/电影">
-            <button type="button" class="btn ghost small" data-browse="jobSource" data-cloud="quark">浏览</button>
-          </div>
-          <p class="error-text" id="jobSourceErr"></p>
-        </label>
-        <label class="field span2">
-          <span>天翼目标目录（必须是已存在的目录，可为空目录）</span>
-          <div class="input-row">
-            <input id="jobTarget" required placeholder="/Quark归档">
-            <button type="button" class="btn ghost small" data-browse="jobTarget" data-cloud="tianyi">浏览</button>
-          </div>
-          <p class="error-text" id="jobTargetErr"></p>
-        </label>
-        <label class="field span2"><span>视频扩展名（逗号分隔，* 表示全部）</span><input id="jobExts" placeholder="mp4,mkv,avi,ts…"></label>
-        <label class="field span2">
-          <span>文件名包含规则（可选；多项用英文分号 ; 分隔，满足任一即传输；留空 = 全部）</span>
-          <input id="jobIncludeRules" placeholder="例如：libitv;4k">
-          <span class="muted small">区分大小写；不匹配的视频不传输、不生成 CAS、不删除夸克源，且不会创建对应目标文件夹</span>
-        </label>
-        <label class="field"><span>上传线程</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
-        <label class="field">
-          <span>并行文件数（仅本任务生效，默认 4，无上限）</span>
-          <input id="jobFileParallel" type="number" min="1" placeholder="默认 4">
-          <span class="muted small">每个任务独立计算；例如填 2 表示本任务最多同时传 2 个文件</span>
-        </label>
-        <label class="field">
-          <span>运行方式</span>
-          <select id="jobMode">
-            <option value="interval">间隔调用</option>
-            <option value="cron">定时（cron 表达式）</option>
-          </select>
-        </label>
-        <label class="field" id="jobIntervalField">
-          <span>间隔时间（分钟）</span>
-          <input id="jobInterval" type="number" min="0" value="60">
-          <span class="muted small">0 = 全天 24 小时不间断监控目录新资源并同步</span>
-        </label>
-        <label class="field hidden" id="jobCronField">
-          <span>定时表达式</span>
-          <div class="input-row">
-            <input id="jobCron" placeholder="0 */6 * * *">
-            <select id="cronPreset" class="input compact">
-              <option value="">自定义</option>
-              <option value="0 * * * *">每小时</option>
-              <option value="0 */6 * * *">每 6 小时</option>
-              <option value="0 3 * * *">每天 03:00</option>
-              <option value="30 2 * * *">每天 02:30</option>
-            </select>
-          </div>
-        </label>
-        <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步（按上面的运行方式触发）</span></label>
-        <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（同时删除天翼上传的实体文件，仅保留 .cas）</span></label>
-        <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（每层等该层视频全部生成 cas 才删；源目录本身不删）</span></label>
-        <label class="check span2"><input id="jobExternalGate" type="checkbox"><span>源清理由外部追更控制：追更进行中保留源文件/目录，收到转存模块「追更完成」后才删除已生成 CAS 的源文件和空目录（需跨设备接口 Token）</span></label>
-        <label class="check span2"><input id="jobSkipExisting" type="checkbox" checked><span>目标目录已有同名 .cas 时跳过，不重复下载</span></label>
-      </div>
-      <p id="jobFormError" class="error-text"></p>
-    </div>
-    <div class="modal-foot">
-      <button type="button" class="btn ghost" data-close="jobModal">取消</button>
-      <button type="submit" class="btn primary">保存</button>
-    </div>
-  </form>
 </div>
 
 <!-- 运行详情 -->
