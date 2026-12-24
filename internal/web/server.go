@@ -916,6 +916,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	_ = s.syncLegacyDefaultAccounts(req.QuarkCookie != nil, req.TianyiUsername != nil || req.TianyiPassword != nil)
 	s.engine.ReloadClients()
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -1024,10 +1025,14 @@ func (s *Server) loginTianyi(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.UpdateConfig(func(c *store.Config) {
 		c.TianyiUsername = req.Username
 		c.TianyiPassword = req.Password
+		if tok := client.Token(); tok != nil {
+			c.TianyiToken = tok
+		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	_ = s.syncLegacyDefaultAccounts(false, true)
 	s.engine.ReloadClients()
 	token := client.Token()
 	name := req.Username
@@ -1082,6 +1087,7 @@ func (s *Server) pollTianyiQR(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		s.qrAuth = nil
+		_ = s.syncLegacyDefaultAccounts(false, true)
 		s.engine.ReloadClients()
 	case "expired":
 		s.qrAuth = nil

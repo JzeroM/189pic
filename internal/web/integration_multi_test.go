@@ -175,3 +175,27 @@ type httptestResponse struct {
 	Code int
 	Body string
 }
+
+func TestLegacySettingsSyncDefaultAccounts(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+	rec, body := doJSON(t, handler, "PUT", "/api/settings", `{"quarkCookie":"__puus=legacy2","tianyiUsername":"13800001234","tianyiPassword":"pw"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save settings = %d %v", rec.Code, body)
+	}
+	qs, _ := st.CloudAccounts("quark")
+	if len(qs) != 1 || qs[0].Cookie != "__puus=legacy2" {
+		t.Fatalf("quark default account not synced: %+v", qs)
+	}
+	ts, _ := st.CloudAccounts("tianyi")
+	if len(ts) != 1 || ts[0].Username != "13800001234" || ts[0].Password != "pw" {
+		t.Fatalf("tianyi default account not synced: %+v", ts)
+	}
+	// Changing legacy cookie again updates the same default row, not duplicates.
+	doJSON(t, handler, "PUT", "/api/settings", `{"quarkCookie":"__puus=rotated"}`, ck)
+	qs, _ = st.CloudAccounts("quark")
+	if len(qs) != 1 || qs[0].Cookie != "__puus=rotated" {
+		t.Fatalf("quark default not updated: %+v", qs)
+	}
+}

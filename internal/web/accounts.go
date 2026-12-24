@@ -432,3 +432,42 @@ func (s *Server) integrationTianyiQRPoll(w http.ResponseWriter, r *http.Request)
 
 // Keep encoding/json imported for compatibility with older Go vet checks.
 var _ = json.Valid
+
+// syncLegacyDefaultAccounts mirrors legacy VPS settings (single Quark cookie /
+// single Tianyi login) into the default account rows so jobs migrated to
+// account ids keep working when settings are changed from the old UI/API.
+func (s *Server) syncLegacyDefaultAccounts(syncQuark, syncTianyi bool) error {
+	cfg := s.st.Config()
+	if syncQuark && strings.TrimSpace(cfg.QuarkCookie) != "" {
+		list, _ := s.st.CloudAccounts("quark")
+		if len(list) > 0 {
+			_ = s.st.SetCloudAccountQuarkCookie(list[0].ID, cfg.QuarkCookie)
+		} else {
+			_, _ = s.st.SaveCloudAccount(&store.CloudAccount{Provider: "quark", Name: "默认夸克账号", Remark: "从旧配置迁移", Cookie: cfg.QuarkCookie})
+		}
+	}
+	if syncTianyi {
+		list, _ := s.st.CloudAccounts("tianyi")
+		if len(list) > 0 {
+			a := list[0]
+			if cfg.TianyiToken == nil {
+				_ = s.st.ClearCloudAccountTianyiToken(a.ID)
+			}
+			a.Username = cfg.TianyiUsername
+			a.Password = cfg.TianyiPassword
+			a.Token = cfg.TianyiToken
+			a.Status = ""
+			if cfg.TianyiToken != nil {
+				a.Status = "logged_in"
+			}
+			_, _ = s.st.SaveCloudAccount(&a)
+		} else if strings.TrimSpace(cfg.TianyiUsername) != "" {
+			st := "logged_out"
+			if cfg.TianyiToken != nil {
+				st = "logged_in"
+			}
+			_, _ = s.st.SaveCloudAccount(&store.CloudAccount{Provider: "tianyi", Name: "默认天翼账号", Remark: "从旧配置迁移", Username: cfg.TianyiUsername, Password: cfg.TianyiPassword, Token: cfg.TianyiToken, Status: st})
+		}
+	}
+	return nil
+}

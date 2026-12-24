@@ -219,6 +219,9 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if old.Cookie != a.Cookie && id == s.localDefaultID {
+		_ = s.st.UpdateConfig(func(c *store.Config) { c.QuarkCookie = a.Cookie })
+	}
 	s.invalidateQuarkAccount(id)
 	got, _ := s.st.CloudAccount(id)
 	writeJSON(w, map[string]any{"ok": true, "account": s.localAccountView(*got)})
@@ -255,6 +258,9 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.DeleteCloudAccount(id); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if id == s.localDefaultID {
+		_ = s.st.UpdateConfig(func(c *store.Config) { c.QuarkCookie = "" })
 	}
 	s.invalidateQuarkAccount(id)
 	writeJSON(w, map[string]any{"ok": true})
