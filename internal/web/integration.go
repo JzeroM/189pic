@@ -586,3 +586,91 @@ func (s *Server) integrationPutWashSettings(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, map[string]any{"ok": true, "washBytes": n})
 }
+
+// transferSettings carries node-level transfer/performance tuning moved from
+// the transfer module settings page to the workbench node management page.
+type transferSettings struct {
+	StreamWindow        int `json:"streamWindow"`
+	MemBudgetMB         int `json:"memBudgetMB"`
+	MinFreeMemMB        int `json:"minFreeMemMB"`
+	MaxConn             int `json:"maxConn"`
+	DownLimitKbps       int `json:"downLimitKbps"`
+	UpLimitKbps         int `json:"upLimitKbps"`
+	FailCooldownMinutes int `json:"failCooldownMinutes"`
+	ReadConcurrency     int `json:"readConcurrency"`
+}
+
+func transferSettingsFromConfig(c store.Config) transferSettings {
+	return transferSettings{
+		StreamWindow: c.StreamWindow, MemBudgetMB: c.MemBudgetMB, MinFreeMemMB: c.MinFreeMemMB,
+		MaxConn: c.MaxConn, DownLimitKbps: c.DownLimitKbps, UpLimitKbps: c.UpLimitKbps,
+		FailCooldownMinutes: c.FailCooldownMinutes, ReadConcurrency: c.ReadConcurrency,
+	}
+}
+
+func clampTransferSettings(in transferSettings) transferSettings {
+	out := in
+	if out.StreamWindow < 0 {
+		out.StreamWindow = 0
+	} else if out.StreamWindow > 64 {
+		out.StreamWindow = 64
+	}
+	if out.MemBudgetMB < 0 {
+		out.MemBudgetMB = 0
+	} else if out.MemBudgetMB > 16384 {
+		out.MemBudgetMB = 16384
+	}
+	if out.MinFreeMemMB < 0 {
+		out.MinFreeMemMB = 0
+	} else if out.MinFreeMemMB > 16384 {
+		out.MinFreeMemMB = 16384
+	}
+	if out.MaxConn < 0 {
+		out.MaxConn = 0
+	} else if out.MaxConn > store.MaxConnLimit {
+		out.MaxConn = store.MaxConnLimit
+	}
+	if out.DownLimitKbps < 0 {
+		out.DownLimitKbps = 0
+	}
+	if out.UpLimitKbps < 0 {
+		out.UpLimitKbps = 0
+	}
+	if out.FailCooldownMinutes < 0 {
+		out.FailCooldownMinutes = 0
+	} else if out.FailCooldownMinutes > 1440 {
+		out.FailCooldownMinutes = 1440
+	}
+	if out.ReadConcurrency < 0 {
+		out.ReadConcurrency = 0
+	} else if out.ReadConcurrency > 16 {
+		out.ReadConcurrency = 16
+	}
+	return out
+}
+
+func (s *Server) integrationGetTransferSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, transferSettingsFromConfig(s.st.Config()))
+}
+
+func (s *Server) integrationPutTransferSettings(w http.ResponseWriter, r *http.Request) {
+	var in transferSettings
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	norm := clampTransferSettings(in)
+	if err := s.st.UpdateConfig(func(c *store.Config) {
+		c.StreamWindow = norm.StreamWindow
+		c.MemBudgetMB = norm.MemBudgetMB
+		c.MinFreeMemMB = norm.MinFreeMemMB
+		c.MaxConn = norm.MaxConn
+		c.DownLimitKbps = norm.DownLimitKbps
+		c.UpLimitKbps = norm.UpLimitKbps
+		c.FailCooldownMinutes = norm.FailCooldownMinutes
+		c.ReadConcurrency = norm.ReadConcurrency
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "settings": norm})
+}

@@ -189,6 +189,41 @@ func (s *Server) testNode(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) nodeTransferSettingsGet(w http.ResponseWriter, r *http.Request) {
+	s.nodeTransferSettingsProxy(w, r, http.MethodGet)
+}
+
+func (s *Server) nodeTransferSettingsPut(w http.ResponseWriter, r *http.Request) {
+	s.nodeTransferSettingsProxy(w, r, http.MethodPut)
+}
+
+func (s *Server) nodeTransferSettingsProxy(w http.ResponseWriter, r *http.Request, method string) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.st.TransferNode(id)
+	if err != nil || n == nil {
+		writeErr(w, http.StatusNotFound, "节点不存在")
+		return
+	}
+	var body []byte
+	if method == http.MethodPut {
+		body = readBody(r)
+		if len(body) == 0 {
+			body = []byte("{}")
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	status, raw, err := callNodeRaw(ctx, n, method, "/api/integration/v1/settings/transfer", body)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("连接传输节点「%s」失败: %v", n.Name, err))
+		return
+	}
+	proxyNodeError(w, n, status, raw, nil)
+}
+
 // nodeForRequest resolves ?nodeId= or falls back to the default node.
 func (s *Server) nodeForRequest(r *http.Request, explicit int64) (*store.TransferNode, error) {
 	id := explicit

@@ -424,12 +424,14 @@ func TestSettingsExposeEveryKnob(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{
-		"streamWindow",
-		"fileParallel", "failCooldownMinutes", "readConcurrency",
-	} {
+	for _, key := range []string{"integrationToken", "defaultExts", "casFormat"} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("GET /api/settings is missing %q", key)
+		}
+	}
+	for _, moved := range []string{"streamWindow", "memBudgetMB", "minFreeMemMB", "maxConn", "downLimitKbps", "upLimitKbps", "failCooldownMinutes", "readConcurrency", "fileParallel"} {
+		if _, ok := got[moved]; ok {
+			t.Errorf("transfer performance setting %q must move to node integration API", moved)
 		}
 	}
 }
@@ -446,103 +448,56 @@ func TestSpeedTestNeedsAccounts(t *testing.T) {
 	}
 }
 
-// TestSettingsTuningConfig: the transfer tuning values round-trip through
-// the web settings API and are clamped.
-func TestSettingsTuningConfig(t *testing.T) {
+// TestNodeTransferSettingsIntegration: node-level transfer/performance tuning
+// moved from /api/settings to the integration settings endpoint, with clamping.
+func TestNodeTransferSettingsIntegration(t *testing.T) {
 	srv, st, _ := newTestServer(t)
 	handler := srv.Handler()
 	ck := loginCookie(t, handler)
-
-	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
-		"readConcurrency": 99,
-		"streamWindow": 200,
-		"fileParallel": 9,
-		"failCooldownMinutes": 5000
-	}`, ck)
+	_, tb := doJSON(t, handler, "POST", "/api/integration/token", ``, ck)
+	token := tb["integrationToken"].(string)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := call("PUT", "/api/integration/v1/settings/transfer", `{
+		"readConcurrency": 99, "streamWindow": 200, "failCooldownMinutes": 5000,
+		"memBudgetMB": 999999, "minFreeMemMB": 128, "maxConn": 9999,
+		"downLimitKbps": -5, "upLimitKbps": 1024
+	}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("put transfer settings = %d %s", rec.Code, rec.Body.String())
 	}
 	cfg := st.Config()
-	if cfg.ReadConcurrency != 16 || cfg.StreamWindow != 64 || cfg.FileParallel != 4 || cfg.FailCooldownMinutes != 1440 {
-		t.Fatalf("tuning not clamped: %+v", cfg)
+	if cfg.ReadConcurrency != 16 || cfg.StreamWindow != 64 || cfg.FailCooldownMinutes != 1440 ||
+		cfg.MemBudgetMB != 16384 || cfg.MinFreeMemMB != 128 || cfg.MaxConn != 128 ||
+		cfg.DownLimitKbps != 0 || cfg.UpLimitKbps != 1024 {
+		t.Fatalf("not clamped: %+v", cfg)
 	}
-
-	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{
-		"readConcurrency": 4,
-		"streamWindow": 6,
-		"fileParallel": 3,
-		"failCooldownMinutes": 15
-	}`, ck)
+	rec = call("GET", "/api/integration/v1/settings/transfer", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"readConcurrency":16`) || !strings.Contains(rec.Body.String(), `"upLimitKbps":1024`) {
+		t.Fatalf("get transfer settings = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = call("PUT", "/api/integration/v1/settings/transfer", `{"readConcurrency":4,"streamWindow":6,"failCooldownMinutes":15,"memBudgetMB":512,"minFreeMemMB":64,"maxConn":24,"downLimitKbps":2048,"upLimitKbps":0}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("put2 = %d %s", rec.Code, rec.Body.String())
 	}
 	cfg = st.Config()
-	if cfg.ReadConcurrency != 4 || cfg.StreamWindow != 6 || cfg.FileParallel != 3 || cfg.FailCooldownMinutes != 15 {
-		t.Fatalf("tuning not persisted: %+v", cfg)
+	if cfg.ReadConcurrency != 4 || cfg.StreamWindow != 6 || cfg.FailCooldownMinutes != 15 ||
+		cfg.MemBudgetMB != 512 || cfg.MinFreeMemMB != 64 || cfg.MaxConn != 24 ||
+		cfg.DownLimitKbps != 2048 || cfg.UpLimitKbps != 0 {
+		t.Fatalf("not persisted: %+v", cfg)
 	}
-
-	req := httptest.NewRequest("GET", "/api/settings", nil)
-	req.AddCookie(ck)
-	out := httptest.NewRecorder()
-	handler.ServeHTTP(out, req)
-	var got map[string]any
-	_ = json.Unmarshal(out.Body.Bytes(), &got)
-	if got["readConcurrency"] != float64(4) || got["streamWindow"] != float64(6) ||
-		got["fileParallel"] != float64(3) || got["failCooldownMinutes"] != float64(15) {
-		t.Fatalf("settings readback = %v", got)
-	}
-	for _, legacy := range []string{"tempDir", "downloadConcurrency", "downloadPartMB", "transferMode"} {
-		if _, ok := got[legacy]; ok {
-			t.Fatalf("legacy setting %q still exposed", legacy)
-		}
-	}
-
-	// Zero restores the defaults without error.
-	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{"readConcurrency":0,"streamWindow":0,"fileParallel":0,"failCooldownMinutes":0}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reset = %d", rec.Code)
+	// Zero resets without error.
+	if rec = call("PUT", "/api/integration/v1/settings/transfer", `{"readConcurrency":0,"streamWindow":0,"memBudgetMB":0,"minFreeMemMB":0,"maxConn":0,"failCooldownMinutes":0,"downLimitKbps":0,"upLimitKbps":0}`); rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d %s", rec.Code, rec.Body.String())
 	}
 	cfg = st.Config()
-	if cfg.ReadConcurrency != 0 || cfg.StreamWindow != 0 || cfg.FileParallel != 0 || cfg.FailCooldownMinutes != 0 {
+	if cfg.ReadConcurrency != 0 || cfg.StreamWindow != 0 || cfg.MemBudgetMB != 0 || cfg.MaxConn != 0 {
 		t.Fatalf("reset failed: %+v", cfg)
-	}
-}
-
-// TestSettingsMemoryNetworkConfig: the memory/network knobs (budget, min-free,
-// max-conn, rate limits) round-trip and clamp.
-func TestSettingsMemoryNetworkConfig(t *testing.T) {
-	srv, st, _ := newTestServer(t)
-	handler := srv.Handler()
-	ck := loginCookie(t, handler)
-
-	rec, _ := doJSON(t, handler, "PUT", "/api/settings", `{
-		"memBudgetMB": 512,
-		"minFreeMemMB": 128,
-		"maxConn": 24,
-		"downLimitKbps": 2048,
-		"upLimitKbps": 1024
-	}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("save = %d %s", rec.Code, rec.Body.String())
-	}
-	cfg := st.Config()
-	if cfg.MemBudgetMB != 512 || cfg.MinFreeMemMB != 128 || cfg.MaxConn != 24 ||
-		cfg.DownLimitKbps != 2048 || cfg.UpLimitKbps != 1024 {
-		t.Fatalf("memory/network config not persisted: %+v", cfg)
-	}
-
-	// Clamping: maxConn caps at 128, mem fields at 16384, rate floors at 0.
-	rec, _ = doJSON(t, handler, "PUT", "/api/settings", `{
-		"memBudgetMB": 999999,
-		"maxConn": 9999,
-		"downLimitKbps": -5,
-		"upLimitKbps": 0
-	}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("save = %d", rec.Code)
-	}
-	cfg = st.Config()
-	if cfg.MemBudgetMB != 16384 || cfg.MaxConn != 128 || cfg.DownLimitKbps != 0 || cfg.UpLimitKbps != 0 {
-		t.Fatalf("clamping wrong: %+v", cfg)
 	}
 }

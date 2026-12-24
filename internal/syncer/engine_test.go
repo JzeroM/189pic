@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/store"
 )
 
 func TestAllowedExt(t *testing.T) {
@@ -349,5 +351,17 @@ func TestWatchLoopStopsOnCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("watch loop did not stop on cancel")
+	}
+}
+
+func TestJobCronTakesPriorityOverGlobal(t *testing.T) {
+	if got := jobCronExpr(store.Job{Cron: "0 3 * * *"}, "0 */6 * * *"); got != "0 3 * * *" {
+		t.Fatalf("job cron should win, got %q", got)
+	}
+	if got := jobCronExpr(store.Job{}, "0 */6 * * *"); got != "0 */6 * * *" {
+		t.Fatalf("empty job cron should fall back global, got %q", got)
+	}
+	if got := jobCronExpr(store.Job{Cron: " "}, ""); got != "" {
+		t.Fatalf("no cron should be empty, got %q", got)
 	}
 }

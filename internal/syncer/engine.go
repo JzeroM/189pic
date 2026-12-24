@@ -606,10 +606,20 @@ func triggerText(t string) string {
 	return t
 }
 
+// jobCronExpr resolves the cron expression for a transfer job. A job's own
+// cron expression always takes precedence over the global cron setting.
+func jobCronExpr(job store.Job, globalCron string) string {
+	if expr := strings.TrimSpace(job.Cron); expr != "" {
+		return expr
+	}
+	return strings.TrimSpace(globalCron)
+}
+
 // ReloadScheduler rebuilds the schedules from stored jobs.
 //
-// Two trigger modes are supported:
-//   - "cron":    standard cron expression;
+// Trigger modes:
+//   - "cron":     standard cron expression (job cron > global cron fallback);
+//   - "global":   use the global cron setting;
 //   - "interval": run every IntervalMinutes; IntervalMinutes == 0 watches the
 //     source directory continuously (rerun as soon as the previous run ends).
 func (e *Engine) ReloadScheduler() {
@@ -618,6 +628,7 @@ func (e *Engine) ReloadScheduler() {
 		e.logs.Error(0, "读取任务失败: %v", err)
 		return
 	}
+	globalCron := strings.TrimSpace(e.st.Config().GlobalCron)
 	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	c := cron.New(cron.WithParser(parser), cron.WithLocation(time.Local))
 
@@ -666,11 +677,27 @@ func (e *Engine) ReloadScheduler() {
 			} else {
 				e.logs.Info(0, "任务「%s」将每 %d 分钟同步一次", name, j.IntervalMinutes)
 			}
-		default:
-			if strings.TrimSpace(j.Cron) == "" {
+		case "global":
+			if globalCron == "" {
+				e.logs.Warn(0, "任务「%s」跟随全局 cron 但尚未配置，跳过调度", name)
 				continue
 			}
-			if _, err := c.AddFunc(j.Cron, func() {
+			if _, err := c.AddFunc(globalCron, func() {
+				if e.isPaused(jobID) {
+					return
+				}
+				if _, err := e.Start(jobID, "cron", false); err != nil {
+					e.logs.Warn(0, "定时任务「%s」未启动: %v", name, err)
+				}
+			}); err != nil {
+				e.logs.Warn(0, "任务「%s」的定时表达式无效: %v", name, err)
+			}
+		default:
+			expr := jobCronExpr(j, globalCron)
+			if expr == "" {
+				continue
+			}
+			if _, err := c.AddFunc(expr, func() {
 				if e.isPaused(jobID) {
 					return
 				}

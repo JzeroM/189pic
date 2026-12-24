@@ -173,3 +173,37 @@ func TestWorkbenchWashSettingsSyncsToNodes(t *testing.T) {
 		t.Fatalf("get wash = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestNodeTransferSettingsProxy(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	f1 := &fakeNode{name: "vps1", goodTok: "tok1", transferSettings: map[string]any{
+		"readConcurrency": 5, "streamWindow": 12, "memBudgetMB": 512, "minFreeMemMB": 128,
+		"maxConn": 24, "failCooldownMinutes": 15, "downLimitKbps": 2048, "upLimitKbps": 1024,
+	}}
+	s1 := f1.server(t)
+	n1 := addNodeAPI(t, handler, ck, "香港 VPS", s1.URL, "tok1")
+	rec, body := doJSONTest(t, handler, "GET", fmt.Sprintf("/api/nodes/%d/transfer-settings", n1), "", ck)
+	if rec.Code != http.StatusOK || body["readConcurrency"].(float64) != 5 || body["streamWindow"].(float64) != 12 {
+		t.Fatalf("get node transfer settings = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, body = doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/nodes/%d/transfer-settings", n1),
+		`{"readConcurrency":4,"streamWindow":6,"memBudgetMB":256,"minFreeMemMB":64,"maxConn":16,"failCooldownMinutes":10,"downLimitKbps":0,"upLimitKbps":0}`, ck)
+	if rec.Code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("put node transfer settings = %d %s", rec.Code, rec.Body.String())
+	}
+	f1.mu.Lock()
+	joined := strings.Join(f1.bodies, "\n")
+	calls := strings.Join(f1.calls, "\n")
+	f1.mu.Unlock()
+	if !strings.Contains(calls, "PUT /api/integration/v1/settings/transfer") || !strings.Contains(joined, `"streamWindow":6`) {
+		t.Fatalf("node did not receive settings: calls=%s bodies=%s", calls, joined)
+	}
+	// Offline node returns 502 with a clear error and doesn't affect other APIs.
+	f1.mu.Lock()
+	f1.offline = true
+	f1.mu.Unlock()
+	rec, _ = doJSONTest(t, handler, "GET", fmt.Sprintf("/api/nodes/%d/transfer-settings", n1), "", ck)
+	if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "传输节点") {
+		t.Fatalf("offline get = %d %s", rec.Code, rec.Body.String())
+	}
+}

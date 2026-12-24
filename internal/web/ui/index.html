@@ -132,62 +132,6 @@
     <section id="view-settings" class="view">
       <div class="settings-grid">
         <div class="card">
-          <div class="card-head">网盘账号</div>
-          <p class="muted small">夸克与天翼账号已统一迁移到工作台「账号管理」维护；节点任务在执行时使用任务绑定的账号，本页不再配置网盘凭证。</p>
-        </div>
-
-        <div class="card">
-          <div class="card-head">传输与性能</div>
-          <div class="form-grid">
-            <label class="field">
-              <span>下载并发（每片分块请求数，1-16）</span>
-              <input id="readConcurrency" type="number" min="0" max="16" placeholder="默认 3">
-            </label>
-            <label class="field">
-              <span>流水线预取深度（在途分片数，1-64）</span>
-              <input id="streamWindow" type="number" min="0" max="64" placeholder="默认 = 上传线程数">
-            </label>
-            <label class="field">
-              <span>内存预算（MiB，超出落盘）</span>
-              <input id="memBudgetMB" type="number" min="0" max="16384" placeholder="默认 64（每文件）">
-            </label>
-            <label class="field">
-              <span>内存底线（MiB，低于即落盘）</span>
-              <input id="minFreeMemMB" type="number" min="0" max="16384" placeholder="默认 256">
-            </label>
-            <label class="field">
-              <span>最大并发连接（1-128）</span>
-              <input id="maxConn" type="number" min="0" max="128" placeholder="默认 64">
-            </label>
-            <label class="field">
-              <span>下载限速（KiB/s，0=不限）</span>
-              <input id="downLimitKbps" type="number" min="0" max="1000000" placeholder="默认 0">
-            </label>
-            <label class="field">
-              <span>上传限速（KiB/s，0=不限）</span>
-              <input id="upLimitKbps" type="number" min="0" max="1000000" placeholder="默认 0">
-            </label>
-            <label class="field">
-              <span>失败冷却（分钟）</span>
-              <input id="failCooldownMinutes" type="number" min="0" max="1440" placeholder="默认 10">
-            </label>
-          </div>
-          <div class="row">
-            <button id="saveGeneralBtn" class="btn primary">保存</button>
-          </div>
-          <p class="muted small">流程照搬上游 OpenList/189pc：单读流严格按序取片 → 分块并发下载（下载并发条连接）→ 顺序哈希 → 上传线程并行写天翼（每片取址 + 重试）。上传线程在任务里设置（1-32），与下载并发互相独立。</p>
-          <p class="muted small">内存「巧用磁盘」：分片缓冲内存优先，超过<b>内存预算</b>自动溢出到临时文件（用完即删），内存有硬上限、绝不 OOM；<b>预取深度</b>只决定流水线多激进，越深吞吐越高但磁盘临时占用越大。环境变量 Q2T_READ_CONCURRENCY / Q2T_STREAM_WINDOW / Q2T_MEM_BUDGET_MB / Q2T_TEMP_DIR 可在容器层面覆盖。</p>
-          <div class="kv">
-            <span>CAS 格式</span>
-            <code>base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})</code>
-          </div>
-          <div class="kv">
-            <span>分片策略</span>
-            <code>≤9.76 GiB 用 10 MiB；≤19.98 GiB 用 20 MiB；更大按 1999 片上限向上取整（被拒时自动探测阶梯）</code>
-          </div>
-        </div>
-
-        <div class="card">
           <div class="card-head">跨设备转存接口</div>
           <p class="muted small">独立部署的转存模块通过该 Token 连接本传输模块：上报追更进度，追更完成后控制源清理。请妥善保管 Token，跨设备建议使用 HTTPS。</p>
           <label class="field">
@@ -254,6 +198,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261225"></script>
+<script src="/app.js?v=20261226"></script>
 </body>
 </html>

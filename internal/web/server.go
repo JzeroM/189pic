@@ -120,6 +120,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/integration/v1/health", s.integrationAuth(s.integrationHealth))
 	s.mux.HandleFunc("GET /api/integration/v1/settings/wash", s.integrationAuth(s.integrationGetWashSettings))
 	s.mux.HandleFunc("PUT /api/integration/v1/settings/wash", s.integrationAuth(s.integrationPutWashSettings))
+	s.mux.HandleFunc("GET /api/integration/v1/settings/transfer", s.integrationAuth(s.integrationGetTransferSettings))
+	s.mux.HandleFunc("PUT /api/integration/v1/settings/transfer", s.integrationAuth(s.integrationPutTransferSettings))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs", s.integrationAuth(s.integrationJobs))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs", s.integrationAuth(s.integrationCreateJob))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationGetJob))
@@ -750,132 +752,15 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"streamWindow":        cfg.StreamWindow,
-		"memBudgetMB":         cfg.MemBudgetMB,
-		"minFreeMemMB":        cfg.MinFreeMemMB,
-		"maxConn":             cfg.MaxConn,
-		"downLimitKbps":       cfg.DownLimitKbps,
-		"upLimitKbps":         cfg.UpLimitKbps,
-		"fileParallel":        cfg.FileParallel,
-		"failCooldownMinutes": cfg.FailCooldownMinutes,
-		"readConcurrency":     cfg.ReadConcurrency,
-		"integrationToken":    cfg.IntegrationToken,
-		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
-		"casFormat":           "base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})",
+		"integrationToken": cfg.IntegrationToken,
+		"defaultExts":      "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
+		"casFormat":        "base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})",
 	})
 }
 
-func tokenLoginName(t *cloud189.Token) string {
-	if t == nil {
-		return ""
-	}
-	return t.LoginName
-}
-
+// saveSettings is kept as a harmless no-op endpoint: transfer/performance
+// settings are configured per node from the workbench.
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		StreamWindow        *int `json:"streamWindow"`
-		MemBudgetMB         *int `json:"memBudgetMB"`
-		MinFreeMemMB        *int `json:"minFreeMemMB"`
-		MaxConn             *int `json:"maxConn"`
-		DownLimitKbps       *int `json:"downLimitKbps"`
-		UpLimitKbps         *int `json:"upLimitKbps"`
-		FileParallel        *int `json:"fileParallel"`
-		FailCooldownMinutes *int `json:"failCooldownMinutes"`
-		ReadConcurrency     *int `json:"readConcurrency"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if err := s.st.UpdateConfig(func(c *store.Config) {
-		if req.StreamWindow != nil {
-			n := *req.StreamWindow
-			if n < 0 {
-				n = 0
-			}
-			if n > 64 {
-				n = 64
-			}
-			c.StreamWindow = n
-		}
-		if req.MemBudgetMB != nil {
-			n := *req.MemBudgetMB
-			if n < 0 {
-				n = 0
-			}
-			if n > 16384 {
-				n = 16384
-			}
-			c.MemBudgetMB = n
-		}
-		if req.MinFreeMemMB != nil {
-			n := *req.MinFreeMemMB
-			if n < 0 {
-				n = 0
-			}
-			if n > 16384 {
-				n = 16384
-			}
-			c.MinFreeMemMB = n
-		}
-		if req.MaxConn != nil {
-			n := *req.MaxConn
-			if n < 0 {
-				n = 0
-			}
-			if n > store.MaxConnLimit {
-				n = store.MaxConnLimit
-			}
-			c.MaxConn = n
-		}
-		if req.DownLimitKbps != nil {
-			n := *req.DownLimitKbps
-			if n < 0 {
-				n = 0
-			}
-			c.DownLimitKbps = n
-		}
-		if req.UpLimitKbps != nil {
-			n := *req.UpLimitKbps
-			if n < 0 {
-				n = 0
-			}
-			c.UpLimitKbps = n
-		}
-		if req.FileParallel != nil {
-			n := *req.FileParallel
-			if n < 0 {
-				n = 0
-			}
-			if n > 4 {
-				n = 4
-			}
-			c.FileParallel = n
-		}
-		if req.FailCooldownMinutes != nil {
-			n := *req.FailCooldownMinutes
-			if n < 0 {
-				n = 0
-			}
-			if n > 1440 {
-				n = 1440
-			}
-			c.FailCooldownMinutes = n
-		}
-		if req.ReadConcurrency != nil {
-			n := *req.ReadConcurrency
-			if n < 0 {
-				n = 0
-			}
-			if n > 16 {
-				n = 16
-			}
-			c.ReadConcurrency = n
-		}
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 

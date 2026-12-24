@@ -50,7 +50,8 @@
     if (v === 'shares') loadShares();
     if (v === 'priority') loadPriority();
     if (v === 'templates') loadTemplates();
-    if (v === 'settings') { loadSettings(); loadNodes(); }
+    if (v === 'nodes') { loadSettings(); loadNodes(); }
+    if (v === 'settings') { loadSettings(); }
     if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
     if (v === 'accounts') { loadNodes(); loadAccounts(); }
   }
@@ -1512,6 +1513,7 @@
         </div>
         <div class="node-actions">
           <button class="btn small ghost" data-node-act="test" data-id="${n.id}">测试连接</button>
+          <button class="btn small ghost" data-node-act="perf" data-id="${n.id}">传输与性能</button>
           <button class="btn small ghost" data-node-act="default" data-id="${n.id}" ${n.isDefault ? 'disabled' : ''}>设为默认</button>
           <button class="btn small ghost" data-node-act="edit" data-id="${n.id}">编辑</button>
           <button class="btn small danger" data-node-act="delete" data-id="${n.id}">删除</button>
@@ -1563,11 +1565,66 @@
       hideModal('nodeModal'); toast('节点已保存'); await loadNodes(); loadJobs();
     } catch (err) { $('#nodeFormError').textContent = err.message; }
   });
+  async function openTransferSettingsModal(n) {
+    if (!n) return;
+    $('#nodeTransferTitle').textContent = '传输与性能 · ' + n.name;
+    $('#nodeTransferNodeId').value = n.id;
+    $('#nodeTransferError').textContent = '';
+    const fieldMap = [
+      ['ntReadConcurrency', 'readConcurrency'], ['ntStreamWindow', 'streamWindow'],
+      ['ntMemBudgetMB', 'memBudgetMB'], ['ntMinFreeMemMB', 'minFreeMemMB'],
+      ['ntMaxConn', 'maxConn'], ['ntFailCooldownMinutes', 'failCooldownMinutes'],
+      ['ntDownLimitKbps', 'downLimitKbps'], ['ntUpLimitKbps', 'upLimitKbps'],
+    ];
+    fieldMap.forEach(([id]) => { const el = $('#' + id); if (el) el.value = ''; });
+    $('#nodeTransferSaveBtn').disabled = true;
+    showModal('nodeTransferModal');
+    try {
+      const s = await api(`/api/nodes/${n.id}/transfer-settings`);
+      fieldMap.forEach(([id, key]) => {
+        const el = $('#' + id); if (!el) return;
+        const v = Number(s && s[key]) || 0;
+        el.value = v ? String(v) : '';
+      });
+    } catch (err) {
+      $('#nodeTransferError').textContent = err.message;
+    } finally {
+      $('#nodeTransferSaveBtn').disabled = false;
+    }
+  }
+  on('#nodeTransferForm', 'submit', async e => {
+    e.preventDefault();
+    const id = Number($('#nodeTransferNodeId').value) || 0;
+    if (!id) return;
+    const payload = {
+      readConcurrency: Math.max(0, Math.floor(Number($('#ntReadConcurrency').value) || 0)),
+      streamWindow: Math.max(0, Math.floor(Number($('#ntStreamWindow').value) || 0)),
+      memBudgetMB: Math.max(0, Math.floor(Number($('#ntMemBudgetMB').value) || 0)),
+      minFreeMemMB: Math.max(0, Math.floor(Number($('#ntMinFreeMemMB').value) || 0)),
+      maxConn: Math.max(0, Math.floor(Number($('#ntMaxConn').value) || 0)),
+      failCooldownMinutes: Math.max(0, Math.floor(Number($('#ntFailCooldownMinutes').value) || 0)),
+      downLimitKbps: Math.max(0, Math.floor(Number($('#ntDownLimitKbps').value) || 0)),
+      upLimitKbps: Math.max(0, Math.floor(Number($('#ntUpLimitKbps').value) || 0)),
+    };
+    $('#nodeTransferSaveBtn').disabled = true;
+    $('#nodeTransferError').textContent = '';
+    try {
+      await api(`/api/nodes/${id}/transfer-settings`, { method: 'PUT', body: payload });
+      hideModal('nodeTransferModal');
+      toast('节点传输与性能设置已保存');
+      loadNodes();
+    } catch (err) {
+      $('#nodeTransferError').textContent = err.message;
+    } finally {
+      $('#nodeTransferSaveBtn').disabled = false;
+    }
+  });
   on('#nodesList', 'click', async e => {
     const btn = e.target.closest('[data-node-act]'); if (!btn) return;
     const id = Number(btn.dataset.id), act = btn.dataset.nodeAct, n = state.nodes.find(x => x.id === id);
     try {
       if (act === 'edit') openNodeModal(n);
+      else if (act === 'perf') openTransferSettingsModal(n);
       else if (act === 'test') { toast('正在测试节点连接…'); const r = await api(`/api/nodes/${id}/test`, { method: 'POST' }); toast(r.status === 'online' ? '节点连接正常' : '节点已响应'); await loadNodes(); }
       else if (act === 'default') { await api(`/api/nodes/${id}`, { method: 'PUT', body: { isDefault: true } }); toast('已设为默认节点'); await loadNodes(); }
       else if (act === 'delete') {
@@ -1921,11 +1978,20 @@
     showModal('jobModal');
   }
   function toggleJobMode() {
-    const cron = $('#jobMode').value === 'cron';
+    const mode = $('#jobMode').value || 'interval';
+    const cron = mode === 'cron';
+    $$('#jobModeSeg [data-job-mode]').forEach(b => b.classList.toggle('active', b.dataset.jobMode === mode));
     $('#jobIntervalField').classList.toggle('hidden', cron);
     $('#jobCronField').classList.toggle('hidden', !cron);
+    if (cron) setTimeout(() => { const el = $('#jobCron'); if (el) { el.focus(); el.select(); } }, 0);
   }
   on('#jobMode', 'change', toggleJobMode);
+  on('#jobModeSeg', 'click', e => {
+    const btn = e.target.closest('[data-job-mode]'); if (!btn) return;
+    $('#jobMode').value = btn.dataset.jobMode;
+    toggleJobMode();
+  });
+  on('#jobCron', 'click', e => { try { e.currentTarget.focus(); e.currentTarget.select(); } catch (_) {} });
   on('#jobNode', 'change', async () => {
     const id = Number($('#jobNode').value) || 0;
     const list = await fetchNodeAccounts(id);

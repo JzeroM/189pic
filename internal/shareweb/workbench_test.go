@@ -11,14 +11,15 @@ import (
 )
 
 type fakeNode struct {
-	mu       sync.Mutex
-	name     string
-	goodTok  string
-	jobs     []map[string]any
-	accounts []map[string]any
-	calls    []string
-	bodies   []string
-	offline  bool
+	mu               sync.Mutex
+	name             string
+	goodTok          string
+	jobs             []map[string]any
+	accounts         []map[string]any
+	calls            []string
+	bodies           []string
+	offline          bool
+	transferSettings map[string]any
 }
 
 func (f *fakeNode) server(t *testing.T) *httptest.Server {
@@ -83,6 +84,16 @@ func (f *fakeNode) server(t *testing.T) *httptest.Server {
 			fmt.Fprintf(w, `[{"name":"remote-%s","id":"D1","isDir":true}]`, r.URL.Query().Get("cloud"))
 		case path == "/api/integration/v1/settings/wash" && r.Method == http.MethodPut:
 			fmt.Fprint(w, `{"ok":true}`)
+		case path == "/api/integration/v1/settings/transfer" && r.Method == http.MethodGet:
+			if f.transferSettings == nil {
+				f.transferSettings = map[string]any{"readConcurrency": 3, "streamWindow": 10}
+			}
+			_ = json.NewEncoder(w).Encode(f.transferSettings)
+		case path == "/api/integration/v1/settings/transfer" && r.Method == http.MethodPut:
+			var m map[string]any
+			_ = json.Unmarshal(body, &m)
+			f.transferSettings = m
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "settings": m})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"error":"not found"}`)

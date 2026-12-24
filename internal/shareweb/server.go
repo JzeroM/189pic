@@ -225,6 +225,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/nodes/{id}", s.auth(s.updateNode))
 	s.mux.HandleFunc("DELETE /api/nodes/{id}", s.auth(s.deleteNode))
 	s.mux.HandleFunc("POST /api/nodes/{id}/test", s.auth(s.testNode))
+	s.mux.HandleFunc("GET /api/nodes/{id}/transfer-settings", s.auth(s.nodeTransferSettingsGet))
+	s.mux.HandleFunc("PUT /api/nodes/{id}/transfer-settings", s.auth(s.nodeTransferSettingsPut))
 	s.mux.HandleFunc("GET /api/accounts", s.auth(s.listAccounts))
 	s.mux.HandleFunc("POST /api/accounts", s.auth(s.createAccount))
 	s.mux.HandleFunc("PUT /api/accounts/{id}", s.auth(s.updateAccount))

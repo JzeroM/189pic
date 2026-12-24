@@ -306,7 +306,7 @@ func TestShareModuleUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"189pic 工作台",
-		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="settings"`,
+		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="nodes"`, `data-view="settings"`,
 		`id="newQuarkJobBtn"`, `id="newBtJobBtn"`, `id="jobsList"`, `id="jobNodeFilter"`,
 		`id="jobModal"`, `id="jobNode"`, `id="jobQuarkAccount"`, `id="jobTianyiAccount"`, `id="jobSource"`, `id="jobTarget"`, `id="jobExternalGate"`, `id="jobFileParallel"`, `id="jobIncludeRules"`,
 		`id="quarkAccounts"`, `id="tianyiAccounts"`, `id="addQuarkAccountBtn"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="accountModal"`, `id="tianyiLoginModal"`,
@@ -319,6 +319,8 @@ func TestShareModuleUI(t *testing.T) {
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
 		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
 		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
+		`id="view-nodes"`, `id="nodeTransferModal"`, `id="nodeTransferForm"`, `id="ntReadConcurrency"`, `id="ntStreamWindow"`, `id="ntMemBudgetMB"`, `id="ntMinFreeMemMB"`, `id="ntMaxConn"`, `id="ntFailCooldownMinutes"`, `id="ntDownLimitKbps"`, `id="ntUpLimitKbps"`,
+		`id="jobModeSeg"`, `data-job-mode="cron"`, `id="jobCron" type="text" autocomplete="off"`, `id="jobCronField"`,
 		`id="dirNameModal"`, `id="dirNameInput"`, `id="dirNameSubmitBtn"`, `id="washBytes"`, `id="saveWashBtn"`, `id="jobWashEnabled"`, `id="shareTitleSourceHint"`,
 	} {
 		if !strings.Contains(string(html), want) {
@@ -329,6 +331,13 @@ func TestShareModuleUI(t *testing.T) {
 		if strings.Contains(string(html), unwanted) {
 			t.Fatalf("workbench index.html must not contain removed batch rename %q", unwanted)
 		}
+	}
+	if strings.Index(string(html), "id=\"view-nodes\"") > strings.Index(string(html), "id=\"view-settings\"") {
+		t.Fatal("view-nodes must appear before view-settings")
+	}
+	nodesPos := strings.Index(string(html), `id="nodesList"`)
+	if nodesPos < strings.Index(string(html), `id="view-nodes"`) || nodesPos > strings.Index(string(html), `id="view-settings"`) {
+		t.Fatal("nodesList must live in view-nodes, not settings")
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
@@ -345,6 +354,7 @@ func TestShareModuleUI(t *testing.T) {
 		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
 		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
+		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)

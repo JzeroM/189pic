@@ -179,16 +179,16 @@ func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 			t.Fatalf("transfer index.html must not contain legacy setting %q", unwanted)
 		}
 	}
-	for _, want := range []string{"网盘账号", "工作台", "账号管理"} {
-		if !strings.Contains(string(html), want) {
-			t.Fatalf("transfer index.html missing guidance %q", want)
+	for _, moved := range []string{"网盘账号", "maxConn", "minFreeMemMB", "memBudgetMB", "readConcurrency", "streamWindow", "downLimitKbps", "upLimitKbps", "failCooldownMinutes", "saveGeneralBtn"} {
+		if strings.Contains(string(html), moved) {
+			t.Fatalf("transfer index.html must not contain moved setting %q", moved)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn"} {
+	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn", "saveGeneralBtn"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("transfer app.js must not contain legacy call %q", unwanted)
 		}
@@ -247,27 +247,23 @@ func TestFilePhaseLabelsUI(t *testing.T) {
 // TestMaxConnSettingUI: the connection budget keeps its customisation entry
 // (env > web setting > default 64) and the placeholder documents the new
 // default instead of the old 16 that the per-job parallel count outgrew.
-func TestMaxConnSettingUI(t *testing.T) {
+func TestTransferSettingsPageOnlyKeepsNodeLocalItems(t *testing.T) {
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(html), `id="maxConn"`) {
-		t.Fatal("index.html must keep the 最大并发连接 input")
-	}
-	if !strings.Contains(string(html), "默认 64") {
-		t.Fatal("index.html maxConn placeholder must document the default 64")
-	}
-	if strings.Contains(string(html), "默认 16") {
-		t.Fatal("index.html still documents the stale default 16")
+	for _, want := range []string{"跨设备转存接口", "integrationToken", "修改管理密码", "changePwdBtn"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("transfer settings page missing %q", want)
+		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"maxConn: Number($('#maxConn').value) || 0", "$('#maxConn').value = s.maxConn || ''"} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
+	for _, unwanted := range []string{"streamWindow", "memBudgetMB", "maxConn", "readConcurrency", "saveGeneralBtn"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js still references moved setting %q", unwanted)
 		}
 	}
 }

@@ -755,14 +755,6 @@
       const s = await api('/api/settings');
       state.settings = s;
       state.defaultExts = s.defaultExts || state.defaultExts;
-      $('#streamWindow').value = s.streamWindow || '';
-      $('#memBudgetMB').value = s.memBudgetMB || '';
-      $('#minFreeMemMB').value = s.minFreeMemMB || '';
-      $('#maxConn').value = s.maxConn || '';
-      $('#downLimitKbps').value = s.downLimitKbps || '';
-      $('#upLimitKbps').value = s.upLimitKbps || '';
-      $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
-      $('#readConcurrency').value = s.readConcurrency || '';
       $('#integrationToken').value = s.integrationToken || '';
     } catch (err) {
       toast(err.message, true);
@@ -775,26 +767,6 @@
       const res = await api('/api/integration/token', { method: 'POST' });
       $('#integrationToken').value = res.integrationToken || '';
       toast('集成 Token 已生成');
-    } catch (err) { toast(err.message, true); }
-  });
-
-  on('#saveGeneralBtn', 'click', async () => {
-    try {
-      await api('/api/settings', {
-        method: 'PUT',
-        body: {
-          streamWindow: Number($('#streamWindow').value) || 0,
-          memBudgetMB: Number($('#memBudgetMB').value) || 0,
-          minFreeMemMB: Number($('#minFreeMemMB').value) || 0,
-          maxConn: Number($('#maxConn').value) || 0,
-          downLimitKbps: Number($('#downLimitKbps').value) || 0,
-          upLimitKbps: Number($('#upLimitKbps').value) || 0,
-          failCooldownMinutes: Number($('#failCooldownMinutes').value) || 0,
-          readConcurrency: Number($('#readConcurrency').value) || 0,
-        },
-      });
-      toast('设置已保存');
-      loadSettings();
     } catch (err) { toast(err.message, true); }
   });
 
@@ -835,8 +807,6 @@
     }
   }
 
-  on('#jobSource', 'blur', () => validateDirField('jobSource', 'quark'));
-  on('#jobTarget', 'blur', () => validateDirField('jobTarget', 'tianyi'));
 
   document.addEventListener('click', async e => {
     const btn = e.target.closest('[data-browse]');

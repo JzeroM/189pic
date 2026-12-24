@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic 工作台</title>
-<link rel="stylesheet" href="/style.css?v=20261225">
+<link rel="stylesheet" href="/style.css?v=20261226">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -27,6 +27,7 @@
       <button class="tab" data-view="priority">重复优先级</button>
       <button class="tab" data-view="templates">模板社区</button>
       <button class="tab" data-view="accounts">账号管理</button>
+      <button class="tab" data-view="nodes">传输节点</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
     <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
@@ -148,6 +149,25 @@
       <div id="tianyiAccounts" class="account-cards"></div>
     </section>
 
+    <section id="view-nodes" class="view">
+      <div class="section-head">
+        <div>
+          <h2>传输节点</h2>
+          <p class="muted">每个 VPS 运行独立的传输模块与数据库；工作台按节点路由任务，并可为每个节点单独配置传输与性能参数。分享转存不依赖节点。</p>
+        </div>
+        <div class="share-toolbar">
+          <button id="addNodeBtn" class="btn primary small" type="button">+ 添加 VPS 节点</button>
+        </div>
+      </div>
+      <div id="nodesList" class="nodes-grid"></div>
+      <details class="legacy-node-box">
+        <summary>旧版单节点连接（默认节点快捷设置）</summary>
+        <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
+        <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
+        <div class="row"><button id="saveTransferBtn" class="btn primary" type="button">保存到默认节点</button><button id="testTransferBtn" class="btn ghost" type="button">测试连接</button></div>
+      </details>
+    </section>
+
     <section id="view-settings" class="view">
       <div class="settings-grid">
         <div class="card">
@@ -169,20 +189,6 @@
           <div class="row"><button id="saveGlobalCronBtn" class="btn primary" type="button">保存全局定时</button></div>
         </div>
 
-        <div class="card span2">
-          <div class="card-head between">
-            <span>传输节点管理（多 VPS）</span>
-            <button id="addNodeBtn" class="btn primary small" type="button">+ 添加 VPS 节点</button>
-          </div>
-          <p class="muted small">每个 VPS 运行独立的传输模块与数据库；工作台按节点路由任务。分享转存不依赖节点。</p>
-          <div id="nodesList" class="nodes-grid"></div>
-          <details class="legacy-node-box">
-            <summary>旧版单节点连接（默认节点快捷设置）</summary>
-            <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
-            <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
-            <div class="row"><button id="saveTransferBtn" class="btn primary" type="button">保存到默认节点</button><button id="testTransferBtn" class="btn ghost" type="button">测试连接</button></div>
-          </details>
-        </div>
         <div class="card">
           <div class="card-head">洗码设置（改文件指纹防秒传）</div>
           <p class="muted small">传输任务勾选「启用洗码」时，在视频末尾追加固定长度尾巴：开头是北京时间 <code>YYYY-MM-DD HH:MM:SS</code>，其余由文件信息确定性填充。上传与 <b>.cas</b> 均针对洗码后的文件；修改尾巴长度后旧 .cas 指纹会失效，请先清空任务记录并删除旧 .cas。</p>
@@ -399,9 +405,15 @@
         <label class="field span2"><span>文件名包含规则（可选；分号分隔，满足任一即传输）</span><input id="jobIncludeRules" placeholder="例如：libitv;4k"></label>
         <label class="field"><span>上传线程（1-32）</span><input id="jobThreads" type="number" min="1" max="32" value="8"></label>
         <label class="field"><span>并行文件数（默认 4）</span><input id="jobFileParallel" type="number" min="1" placeholder="默认 4"></label>
-        <label class="field"><span>运行方式</span><select id="jobMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select></label>
+        <div class="field span2"><span>运行方式</span>
+          <div class="segmented" id="jobModeSeg">
+            <button type="button" data-job-mode="interval">间隔调用</button>
+            <button type="button" data-job-mode="cron">定时（cron 表达式）</button>
+          </div>
+          <select id="jobMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select>
+        </div>
         <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=不间断监控）</span><input id="jobInterval" type="number" min="0" value="60"></label>
-        <label class="field hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" placeholder="0 */6 * * *"></label>
+        <div class="field hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 */6 * * *"><span class="muted small">支持 5/6 段，例如 0 */6 * * *；任务自身 cron 优先于全局 cron。</span></div>
         <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步</span></label>
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
         <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（源根目录不删）</span></label>
@@ -412,6 +424,29 @@
       <p id="jobFormError" class="error-text"></p>
     </div>
     <div class="modal-foot"><button type="button" class="btn ghost" data-close="jobModal">取消</button><button type="submit" class="btn primary">保存任务</button></div>
+  </form>
+</div>
+
+<!-- 节点传输与性能设置 -->
+<div id="nodeTransferModal" class="modal hidden">
+  <form id="nodeTransferForm" class="modal-card wide">
+    <div class="modal-head"><h3 id="nodeTransferTitle">传输与性能</h3><button type="button" class="icon-btn" data-close="nodeTransferModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="nodeTransferNodeId">
+      <p class="muted small">仅作用于当前 VPS 节点，各节点配置互不影响；0 或留空表示使用节点默认值。</p>
+      <div class="form-grid">
+        <label class="field"><span>下载并发（每片分块请求数，1-16）</span><input id="ntReadConcurrency" type="number" min="0" max="16" placeholder="默认 3"></label>
+        <label class="field"><span>流水线预取深度（在途分片数，1-64）</span><input id="ntStreamWindow" type="number" min="0" max="64" placeholder="默认 = 上传线程数"></label>
+        <label class="field"><span>内存预算（MiB，超出落盘）</span><input id="ntMemBudgetMB" type="number" min="0" max="16384" placeholder="默认 256"></label>
+        <label class="field"><span>内存底线（MiB，低于即落盘）</span><input id="ntMinFreeMemMB" type="number" min="0" max="16384" placeholder="默认 256"></label>
+        <label class="field"><span>最大并发连接（1-128）</span><input id="ntMaxConn" type="number" min="0" max="128" placeholder="默认 64"></label>
+        <label class="field"><span>失败冷却（分钟）</span><input id="ntFailCooldownMinutes" type="number" min="0" max="1440" placeholder="默认 10"></label>
+        <label class="field"><span>下载限速（KiB/s，0=不限）</span><input id="ntDownLimitKbps" type="number" min="0" placeholder="默认 0"></label>
+        <label class="field"><span>上传限速（KiB/s，0=不限）</span><input id="ntUpLimitKbps" type="number" min="0" placeholder="默认 0"></label>
+      </div>
+      <p id="nodeTransferError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="nodeTransferModal">取消</button><button type="submit" class="btn primary" id="nodeTransferSaveBtn">保存设置</button></div>
   </form>
 </div>
 
@@ -516,6 +551,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261225"></script>
+<script src="/app.js?v=20261226"></script>
 </body>
 </html>
