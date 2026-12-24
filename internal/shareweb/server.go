@@ -204,6 +204,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/settings", s.auth(s.getSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.auth(s.saveSettings))
+	s.mux.HandleFunc("GET /api/dedupe-priority", s.auth(s.getDedupePriority))
+	s.mux.HandleFunc("PUT /api/dedupe-priority", s.auth(s.saveDedupePriority))
+	s.mux.HandleFunc("POST /api/dedupe-priority/reset", s.auth(s.resetDedupePriority))
 	s.mux.HandleFunc("POST /api/password", s.auth(s.changePassword))
 	s.mux.HandleFunc("POST /api/tmdb/test", s.auth(s.testTMDB))
 	s.mux.HandleFunc("POST /api/transfer/test", s.auth(s.testTransfer))
@@ -388,6 +391,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"transferUrl":   cfg.TransferURL,
 		"transferToken": cfg.TransferToken,
 		"globalCron":    cfg.GlobalCron,
+		"washBytes":     normalizeWashBytes(cfg.WashBytes),
 		"defaultExts":   "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
 	})
 }
@@ -400,6 +404,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		TransferURL   *string `json:"transferUrl"`
 		TransferToken *string `json:"transferToken"`
 		GlobalCron    *string `json:"globalCron"`
+		WashBytes     *int64  `json:"washBytes"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -438,6 +443,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		if req.GlobalCron != nil {
 			c.GlobalCron = *req.GlobalCron
 		}
+		if req.WashBytes != nil {
+			c.WashBytes = normalizeWashBytes(*req.WashBytes)
+		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -470,7 +478,53 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if globalCronChanged || (req.GlobalCron != nil) {
 		s.manager.ReloadScheduler()
 	}
-	writeJSON(w, map[string]any{"ok": true})
+	resp := map[string]any{"ok": true}
+	if req.WashBytes != nil {
+		cfg := s.st.Config()
+		syncErrors := s.pushWashBytesToNodes(normalizeWashBytes(cfg.WashBytes))
+		resp["washBytes"] = normalizeWashBytes(cfg.WashBytes)
+		if len(syncErrors) > 0 {
+			resp["washSyncErrors"] = syncErrors
+		}
+	}
+	writeJSON(w, resp)
+}
+
+func normalizeWashBytes(n int64) int64 {
+	const minWash, maxWash, defWash int64 = 19, 1 << 20, 4096
+	if n == 0 {
+		return defWash
+	}
+	if n < minWash {
+		return minWash
+	}
+	if n > maxWash {
+		return maxWash
+	}
+	return n
+}
+
+func (s *Server) pushWashBytesToNodes(washBytes int64) []string {
+	nodes, err := s.st.TransferNodes()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var errs []string
+	body, _ := json.Marshal(map[string]any{"washBytes": washBytes})
+	for _, n := range nodes {
+		if !n.Enabled {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		status, raw, err := callNodeRaw(ctx, &n, http.MethodPut, "/api/integration/v1/settings/wash", body)
+		cancel()
+		if err != nil {
+			errs = append(errs, n.Name+": "+err.Error())
+		} else if status != http.StatusOK {
+			errs = append(errs, n.Name+": "+strings.TrimSpace(string(raw)))
+		}
+	}
+	return errs
 }
 
 func (s *Server) testTMDB(w http.ResponseWriter, r *http.Request) {

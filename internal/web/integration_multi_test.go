@@ -123,7 +123,7 @@ func TestIntegrationJobsCRUDRunStopAndBTPlaceholder(t *testing.T) {
 	r = auth("POST", "/api/integration/v1/jobs", `{
 		"kind":"quark","name":"工作台创建","sourcePath":"/夸克/电影","targetPath":"/天翼/电影",
 		"exts":"mp4,mkv","fileParallel":3,"threads":6,"triggerMode":"interval","intervalMinutes":15,
-		"deleteSource":true,"cleanupDirs":true,"skipExistingCas":true,"externalGate":true,"enabled":false
+		"deleteSource":true,"cleanupDirs":true,"skipExistingCas":true,"externalGate":true,"washEnabled":true,"enabled":false
 	}`)
 	if r.Code != http.StatusOK {
 		t.Fatalf("create job = %d %s", r.Code, r.Body)
@@ -131,7 +131,7 @@ func TestIntegrationJobsCRUDRunStopAndBTPlaceholder(t *testing.T) {
 	var resp map[string]any
 	_ = json.Unmarshal([]byte(r.Body), &resp)
 	id := int64(resp["id"].(float64))
-	if j, _ := st.Job(id); j == nil || j.Kind != "quark" || j.FileParallel != 3 || j.Threads != 6 || !j.ExternalGate {
+	if j, _ := st.Job(id); j == nil || j.Kind != "quark" || j.FileParallel != 3 || j.Threads != 6 || !j.ExternalGate || !j.WashEnabled {
 		t.Fatalf("stored job = %+v", j)
 	}
 	// Detail and list.
@@ -141,12 +141,12 @@ func TestIntegrationJobsCRUDRunStopAndBTPlaceholder(t *testing.T) {
 	// Update.
 	r = auth("PUT", "/api/integration/v1/jobs/"+itoa(id), `{
 		"kind":"quark","name":"工作台改名","sourcePath":"/夸克/电影","targetPath":"/天翼/电影",
-		"exts":"mp4","fileParallel":5,"threads":4,"triggerMode":"cron","cron":"0 */6 * * *","enabled":false
+		"exts":"mp4","fileParallel":5,"threads":4,"triggerMode":"cron","cron":"0 */6 * * *","washEnabled":false,"enabled":false
 	}`)
 	if r.Code != http.StatusOK {
 		t.Fatalf("update job = %d %s", r.Code, r.Body)
 	}
-	if j, _ := st.Job(id); j == nil || j.Name != "工作台改名" || j.TriggerMode != "cron" || j.Cron != "0 */6 * * *" || j.FileParallel != 5 {
+	if j, _ := st.Job(id); j == nil || j.Name != "工作台改名" || j.TriggerMode != "cron" || j.Cron != "0 */6 * * *" || j.FileParallel != 5 || j.WashEnabled {
 		t.Fatalf("updated job = %+v", j)
 	}
 	// Run mode validation and start (fails execution because no cookie but run is created).
@@ -174,28 +174,4 @@ func TestIntegrationJobsCRUDRunStopAndBTPlaceholder(t *testing.T) {
 type httptestResponse struct {
 	Code int
 	Body string
-}
-
-func TestLegacySettingsSyncDefaultAccounts(t *testing.T) {
-	srv, st, _ := newTestServer(t)
-	handler := srv.Handler()
-	ck := loginCookie(t, handler)
-	rec, body := doJSON(t, handler, "PUT", "/api/settings", `{"quarkCookie":"__puus=legacy2","tianyiUsername":"13800001234","tianyiPassword":"pw"}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("save settings = %d %v", rec.Code, body)
-	}
-	qs, _ := st.CloudAccounts("quark")
-	if len(qs) != 1 || qs[0].Cookie != "__puus=legacy2" {
-		t.Fatalf("quark default account not synced: %+v", qs)
-	}
-	ts, _ := st.CloudAccounts("tianyi")
-	if len(ts) != 1 || ts[0].Username != "13800001234" || ts[0].Password != "pw" {
-		t.Fatalf("tianyi default account not synced: %+v", ts)
-	}
-	// Changing legacy cookie again updates the same default row, not duplicates.
-	doJSON(t, handler, "PUT", "/api/settings", `{"quarkCookie":"__puus=rotated"}`, ck)
-	qs, _ = st.CloudAccounts("quark")
-	if len(qs) != 1 || qs[0].Cookie != "__puus=rotated" {
-		t.Fatalf("quark default not updated: %+v", qs)
-	}
 }

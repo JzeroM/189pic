@@ -61,7 +61,7 @@ func TestRunFailsWithoutAccounts(t *testing.T) {
 	if run == nil || run.Status != "failed" {
 		t.Fatalf("run status = %+v", run)
 	}
-	if !strings.Contains(run.Error, "Cookie") {
+	if !strings.Contains(run.Error, "绑定夸克账号") {
 		t.Fatalf("unexpected run error: %q", run.Error)
 	}
 	if e.IsRunning(jobID) {

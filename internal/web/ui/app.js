@@ -236,8 +236,7 @@
       $('#uptime').textContent = '已运行 ' + fmtDuration(status.uptime);
       renderActive(status.active || []);
       renderRecentRuns(status.recentRuns || []);
-      updateReadyBadges(status);
-      if (refreshStats || !state.stats || Date.now() - state.statsAt > 60000) {
+        if (refreshStats || !state.stats || Date.now() - state.statsAt > 60000) {
         loadStats();
       }
     } catch (err) {
@@ -265,20 +264,6 @@
     box.innerHTML = `${fmtBytes(cap.used)} <small>/ ${fmtBytes(cap.total)}</small>
       <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
       <small>已用 ${pct.toFixed(1)}%</small>`;
-  }
-
-  function updateReadyBadges(status) {
-    if (!state.settings) {
-      $('#quarkBadge').textContent = status.quarkReady ? '已配置' : '未配置';
-      $('#quarkBadge').className = 'badge ' + (status.quarkReady ? 'success' : '');
-    }
-    if (status.tianyiReady) {
-      $('#tianyiBadge').textContent = '已登录';
-      $('#tianyiBadge').className = 'badge success';
-    } else if (!$('#tianyiBadge').dataset.busy) {
-      $('#tianyiBadge').textContent = '未登录';
-      $('#tianyiBadge').className = 'badge';
-    }
   }
 
   // renderFiles renders the per-file live progress rows of a running job, so
@@ -770,9 +755,6 @@
       const s = await api('/api/settings');
       state.settings = s;
       state.defaultExts = s.defaultExts || state.defaultExts;
-      $('#quarkCookie').value = s.quarkCookie || '';
-      $('#tianyiUsername').value = s.tianyiUsername || '';
-      $('#tianyiPassword').value = s.tianyiPassword || '';
       $('#streamWindow').value = s.streamWindow || '';
       $('#memBudgetMB').value = s.memBudgetMB || '';
       $('#minFreeMemMB').value = s.minFreeMemMB || '';
@@ -782,185 +764,10 @@
       $('#failCooldownMinutes').value = s.failCooldownMinutes || '';
       $('#readConcurrency').value = s.readConcurrency || '';
       $('#integrationToken').value = s.integrationToken || '';
-      $('#washEnabled').checked = !!s.washEnabled;
-      $('#washBytes').value = s.washBytes || 4096;
-      $('#quarkBadge').textContent = s.quarkCookie ? '已配置' : '未配置';
-      $('#quarkBadge').className = 'badge ' + (s.quarkCookie ? 'success' : '');
-      $('#tianyiBadge').textContent = s.tianyiLoggedIn ? '已登录' : '未登录';
-      $('#tianyiBadge').className = 'badge ' + (s.tianyiLoggedIn ? 'success' : '');
-      $('#tianyiAccountLine').textContent = s.tianyiAccount
-        ? `当前账号：${s.tianyiAccount}`
-        : '登录后可查看个人云空间用量。';
     } catch (err) {
       toast(err.message, true);
     }
   }
-
-  on('#saveQuarkBtn', 'click', async () => {
-    try {
-      await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } });
-      toast('夸克 Cookie 已保存');
-      loadSettings();
-    } catch (err) { toast(err.message, true); }
-  });
-
-  on('#testQuarkBtn', 'click', async () => {
-    const btn = $('#testQuarkBtn');
-    btn.disabled = true;
-    btn.textContent = '测试中…';
-    try {
-      await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } });
-      const r = await api('/api/quark/test', { method: 'POST' });
-      toast(`夸克连接成功，根目录 ${r.entries} 项${r.total ? '，容量 ' + fmtBytes(r.used) + ' / ' + fmtBytes(r.total) : ''}`);
-      loadSettings();
-    } catch (err) {
-      toast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '测试连接';
-    }
-  });
-
-  async function doTianyiLogin() {
-    const btn = $('#loginTianyiBtn');
-    btn.disabled = true;
-    $('#tianyiBadge').dataset.busy = '1';
-    $('#tianyiBadge').textContent = '登录中…';
-    $('#tianyiBadge').className = 'badge running';
-    try {
-      const res = await fetch('/api/tianyi/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: $('#tianyiUsername').value,
-          password: $('#tianyiPassword').value,
-          captcha: $('#tianyiCaptcha').value,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        $('#tianyiCaptcha').value = '';
-        const msg = data.error || '登录失败';
-        if (data.captcha || /验证码|captcha/i.test(msg)) {
-          showCaptcha(data.captcha || '', data.captcha
-            ? '请输入图片验证码后再次点击「密码登录」'
-            : msg + '（再次点击「密码登录」以获取新的验证码图片）');
-          throw new Error(msg);
-        }
-        throw new Error(msg);
-      }
-      $('#captchaWrap').classList.add('hidden');
-      $('#tianyiCaptcha').value = '';
-      toast('天翼登录成功：' + (data.account || ''));
-      loadSettings();
-      refreshOverview(true);
-    } catch (err) {
-      toast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      delete $('#tianyiBadge').dataset.busy;
-    }
-  }
-
-  function showCaptcha(image, hint) {
-    const img = $('#captchaImg');
-    if (image) {
-      img.src = image;
-      img.classList.remove('hidden');
-    } else {
-      img.removeAttribute('src');
-      img.classList.add('hidden');
-    }
-    $('#captchaHint').textContent = hint || '请输入图片验证码';
-    const wrap = $('#captchaWrap');
-    wrap.classList.remove('hidden');
-    wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setTimeout(() => $('#tianyiCaptcha').focus(), 250);
-  }
-
-  on('#tianyiCaptcha', 'keydown', e => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      $('#loginTianyiBtn').click();
-    }
-  });
-
-  on('#loginTianyiBtn', 'click', doTianyiLogin);
-
-  let qrPolling = false;
-
-  async function startTianyiQR() {
-    try {
-      $('#qrStatus').textContent = '正在获取二维码…';
-      $('#qrStatus').className = 'qr-status';
-      showModal('qrModal');
-      const data = await api('/api/tianyi/qr/start', { method: 'POST' });
-      $('#qrImg').src = data.image;
-      $('#qrStatus').textContent = '请使用天翼云盘 App 扫码';
-      startQRPolling();
-    } catch (err) {
-      $('#qrStatus').textContent = err.message;
-      $('#qrStatus').className = 'qr-status error';
-      stopQRPolling();
-    }
-  }
-
-  function startQRPolling() {
-    stopQRPolling();
-    qrPolling = true;
-    state.qrTimer = setInterval(pollTianyiQR, 2000);
-  }
-
-  function stopQRPolling() {
-    qrPolling = false;
-    if (state.qrTimer) clearInterval(state.qrTimer);
-    state.qrTimer = null;
-  }
-
-  async function pollTianyiQR() {
-    if (!qrPolling) return;
-    try {
-      const data = await api('/api/tianyi/qr/poll', { method: 'POST' });
-      const status = data.status || '';
-      if (status === 'success') {
-        stopQRPolling();
-        $('#qrStatus').textContent = '登录成功' + (data.account ? '：' + data.account : '');
-        $('#qrStatus').className = 'qr-status done';
-        toast('天翼扫码登录成功');
-        setTimeout(() => hideModal('qrModal'), 900);
-        loadSettings();
-        refreshOverview(true);
-      } else if (status === 'expired' || status === 'error') {
-        stopQRPolling();
-        $('#qrStatus').textContent = data.message || '二维码已失效，请刷新';
-        $('#qrStatus').className = 'qr-status error';
-      } else {
-        $('#qrStatus').textContent = data.message || '等待扫码…';
-        $('#qrStatus').className = 'qr-status';
-      }
-    } catch (err) {
-      stopQRPolling();
-      $('#qrStatus').textContent = err.message || '二维码已失效，请刷新';
-      $('#qrStatus').className = 'qr-status error';
-    }
-  }
-
-  on('#qrLoginBtn', 'click', startTianyiQR);
-  on('#qrRefreshBtn', 'click', startTianyiQR);
-
-  on('#saveTianyiBtn', 'click', async () => {
-    try {
-      await api('/api/settings', {
-        method: 'PUT',
-        body: {
-          tianyiUsername: $('#tianyiUsername').value,
-          tianyiPassword: $('#tianyiPassword').value,
-        },
-      });
-      toast('天翼账号已保存，若修改了账号或密码需要重新登录');
-      loadSettings();
-    } catch (err) { toast(err.message, true); }
-  });
 
   on('#generateIntegrationTokenBtn', 'click', async () => {
     if (!confirm('生成新 Token 后，旧 Token 立即失效（正在连接的转存模块需要更新）。继续？')) return;
@@ -968,20 +775,6 @@
       const res = await api('/api/integration/token', { method: 'POST' });
       $('#integrationToken').value = res.integrationToken || '';
       toast('集成 Token 已生成');
-    } catch (err) { toast(err.message, true); }
-  });
-
-  on('#saveWashBtn', 'click', async () => {
-    try {
-      await api('/api/settings', {
-        method: 'PUT',
-        body: {
-          washEnabled: $('#washEnabled').checked,
-          washBytes: Number($('#washBytes').value) || 4096,
-        },
-      });
-      toast('洗码设置已保存；旧 .cas 需按提示手动重建');
-      loadSettings();
     } catch (err) { toast(err.message, true); }
   });
 
@@ -1137,9 +930,6 @@
       clearInterval(state.runTimer);
       state.runTimer = null;
       state.runId = null;
-    }
-    if (id === 'qrModal') {
-      stopQRPolling();
     }
   }
   document.addEventListener('click', e => {

@@ -425,7 +425,7 @@ func TestSettingsExposeEveryKnob(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{
-		"quarkCookie", "tianyiUsername", "tianyiPassword", "streamWindow",
+		"streamWindow",
 		"fileParallel", "failCooldownMinutes", "readConcurrency",
 	} {
 		if _, ok := got[key]; !ok {

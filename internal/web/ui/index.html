@@ -132,47 +132,8 @@
     <section id="view-settings" class="view">
       <div class="settings-grid">
         <div class="card">
-          <div class="card-head between">
-            <span>夸克网盘</span>
-            <span class="badge" id="quarkBadge">未配置</span>
-          </div>
-          <label class="field">
-            <span>Cookie</span>
-            <textarea id="quarkCookie" rows="5" placeholder="从 pan.quark.cn 浏览器开发者工具复制 Cookie"></textarea>
-          </label>
-          <div class="row">
-            <button id="saveQuarkBtn" class="btn primary">保存</button>
-            <button id="testQuarkBtn" class="btn ghost">测试连接</button>
-          </div>
-          <p class="muted small">需要包含 <code>__puus</code>。Cookie 过期后重新粘贴即可。</p>
-        </div>
-
-        <div class="card">
-          <div class="card-head between">
-            <span>天翼云盘（个人云）</span>
-            <span class="badge" id="tianyiBadge">未登录</span>
-          </div>
-          <label class="field">
-            <span>账号</span>
-            <input id="tianyiUsername" type="text" autocomplete="username" placeholder="手机号 / 邮箱">
-          </label>
-          <label class="field">
-            <span>密码</span>
-            <input id="tianyiPassword" type="password" autocomplete="current-password" placeholder="天翼云盘密码">
-          </label>
-          <div id="captchaWrap" class="captcha-wrap hidden">
-            <img id="captchaImg" alt="验证码" class="hidden">
-            <div class="captcha-side">
-              <div id="captchaHint" class="captcha-hint">请输入图片验证码</div>
-              <input id="tianyiCaptcha" class="input" placeholder="图片验证码" autocomplete="off">
-            </div>
-          </div>
-          <div class="row">
-            <button id="saveTianyiBtn" class="btn primary">保存</button>
-            <button id="loginTianyiBtn" class="btn ghost">密码登录</button>
-            <button id="qrLoginBtn" class="btn ghost">扫码登录</button>
-          </div>
-          <p class="muted small" id="tianyiAccountLine"></p>
+          <div class="card-head">网盘账号</div>
+          <p class="muted small">夸克与天翼账号已统一迁移到工作台「账号管理」维护；节点任务在执行时使用任务绑定的账号，本页不再配置网盘凭证。</p>
         </div>
 
         <div class="card">
@@ -240,25 +201,6 @@
         </div>
 
         <div class="card">
-          <div class="card-head">洗码（改文件指纹防秒传）</div>
-          <p class="muted small">开启后，传输时在视频末尾追加固定长度尾巴：开头是北京时间 <code>YYYY-MM-DD HH:MM:SS</code>（固定 UTC+8），其余由文件信息确定性填充。上传天翼的实体、整文件 MD5/分片 MD5 与最终 <b>.cas</b> 全部针对洗码后的文件；夸克源视频不变，日后用 .cas 还原仍走天翼秒传。开启后每个新文件都会真实上传一次（不再命中原视频秒传）。</p>
-          <label class="check span2">
-            <input id="washEnabled" type="checkbox">
-            <span>启用传输洗码（默认关闭）</span>
-          </label>
-          <div class="form-grid">
-            <label class="field">
-              <span>尾巴长度（字节，19 ~ 1048576，默认 4096）</span>
-              <input id="washBytes" type="number" min="19" max="1048576" step="1" inputmode="numeric" placeholder="4096">
-            </label>
-          </div>
-          <div class="row">
-            <button id="saveWashBtn" class="btn primary">保存</button>
-          </div>
-          <p class="muted small" style="color:#96620f"><b>注意：</b>首次启用洗码或修改尾巴长度后，旧 .cas 仍是旧指纹。请先清空该任务的完成记录并删除目标目录旧 .cas（或改用新的目标目录）后再运行；已删除夸克源的旧文件请勿删除旧 .cas，否则无法还原。</p>
-        </div>
-
-        <div class="card">
           <div class="card-head">修改管理密码</div>
           <label class="field"><span>当前密码</span><input id="pwdCurrent" type="password"></label>
           <label class="field"><span>新密码</span><input id="pwdNew" type="password" placeholder="至少 4 位"></label>
@@ -311,25 +253,7 @@
   </div>
 </div>
 
-<div id="qrModal" class="modal hidden">
-  <div class="modal-card qr-card">
-    <div class="modal-head">
-      <h3>天翼云盘扫码登录</h3>
-      <button type="button" class="icon-btn" data-close="qrModal">×</button>
-    </div>
-    <div class="modal-body qr-body">
-      <img id="qrImg" alt="登录二维码">
-      <p id="qrStatus" class="qr-status">请使用天翼云盘 App 扫码</p>
-      <p class="muted small">扫码后在手机上确认登录；二维码约 2 分钟有效。</p>
-    </div>
-    <div class="modal-foot">
-      <button type="button" class="btn ghost" id="qrRefreshBtn">刷新二维码</button>
-      <button type="button" class="btn primary" data-close="qrModal">关闭</button>
-    </div>
-  </div>
-</div>
-
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261223"></script>
+<script src="/app.js?v=20261225"></script>
 </body>
 </html>

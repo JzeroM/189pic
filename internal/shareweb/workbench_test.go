@@ -81,6 +81,8 @@ func (f *fakeNode) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `{"error":"请输入验证码","captcha":"data:image/png;base64,AA=="}`)
 		case path == "/api/integration/v1/browse":
 			fmt.Fprintf(w, `[{"name":"remote-%s","id":"D1","isDir":true}]`, r.URL.Query().Get("cloud"))
+		case path == "/api/integration/v1/settings/wash" && r.Method == http.MethodPut:
+			fmt.Fprint(w, `{"ok":true}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"error":"not found"}`)

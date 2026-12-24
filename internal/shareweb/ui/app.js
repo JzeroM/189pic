@@ -7,9 +7,11 @@
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     picker: null, tmdb: null, dir: null,
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
+    washBytes: 4096,
     nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null,
-    accounts: [], accountScope: 'local', accountNodeId: 0,
+    accounts: [],
     transferJobs: [], remoteDir: null, tianyiTimer: null, tianyiAccount: null,
+    priority: null, priorityDirty: false, priorityDrag: null, dirName: null,
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -38,14 +40,19 @@
   on('#logoutBtn', 'click', async () => { try { await api('/api/logout', { method: 'POST' }); } catch (_) {} showLogin(); });
 
   function switchView(v) {
+    if (state.view === 'priority' && v !== 'priority' && state.priorityDirty) {
+      if (!confirm('重复优先级有未保存修改，确定离开？')) return;
+      state.priorityDirty = false;
+    }
     state.view = v;
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
     $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
     if (v === 'shares') loadShares();
+    if (v === 'priority') loadPriority();
     if (v === 'templates') loadTemplates();
     if (v === 'settings') { loadSettings(); loadNodes(); }
     if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
-    if (v === 'accounts') loadAccounts();
+    if (v === 'accounts') { loadNodes(); loadAccounts(); }
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
 
@@ -56,7 +63,11 @@
     const c = e.target.closest('[data-close]'); if (c) hideModal(c.dataset.close);
     if (e.target.classList.contains('modal')) e.target.classList.add('hidden');
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.modal').forEach(m => m.classList.add('hidden')); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if ($('#dirNameModal') && !$('#dirNameModal').classList.contains('hidden')) { hideModal('dirNameModal'); return; }
+    $$('.modal').forEach(m => m.classList.add('hidden'));
+  });
 
   // ---------- shares ----------
   async function loadShares() {
@@ -304,10 +315,10 @@
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
       p.children = {}; p.expanded = {}; p.loading = {};
       renderTree();
-      if (p.root.length && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
+      if (p.root.length && !(state.tmdb && state.tmdb.selected) && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
         try {
           const r = await api('/api/media/recognize', { method: 'POST', body: { name: p.root[0].name, relPath: '/' + p.root[0].name, rootName: '', taskName: '' } });
-          if (r && r.title) { state.nameSuggested = r.title; $('#shareName').value = r.title; }
+          if (r && r.title) { state.nameSuggested = r.title; $('#shareName').value = r.title; updateTitleSourceHint(); }
         } catch (_) {}
       }
     } catch (err) { if (list) list.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
@@ -498,8 +509,9 @@
 
   // ---------- directory picker ----------
   function dirPath() { return '/' + state.dir.stack.map(x => x.name).join('/'); }
+  function dirParentPath(stack) { return '/' + stack.slice(0, -1).map(x => x.name).join('/'); }
   async function openDirPicker(fieldId) {
-    state.dir = { stack: [], fieldId, quarkAccountId: (fieldId === 'shareSavePath') ? currentShareAccountId() : 0 };
+    state.dir = { stack: [], fieldId, quarkAccountId: (fieldId === 'shareSavePath') ? currentShareAccountId() : 0, entries: [], highlight: '' };
     $('#dirModalTitle').textContent = '选择夸克目录';
     showModal('dirModal');
     loadDirCurrent();
@@ -507,15 +519,17 @@
   async function loadDirCurrent() {
     const d = state.dir; if (!d) return;
     const fid = d.stack.length ? d.stack[d.stack.length - 1].fid : '';
+    const listEl = $('#dirList');
+    if (listEl && (!d.entries || !d.entries.length)) listEl.innerHTML = '<div class="muted small" style="padding:16px">加载中…</div>';
     try {
       const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''));
       d.entries = (entries || []).filter(x => x.isDir);
       $('#dirError').textContent = '';
       renderDir();
-    } catch (err) { $('#dirError').textContent = err.message; $('#dirList').innerHTML = ''; }
+    } catch (err) { $('#dirError').textContent = err.message; if (listEl) listEl.innerHTML = ''; }
   }
   function renderDir() {
-    const d = state.dir;
+    const d = state.dir; if (!d) return;
     const cur = dirPath();
     const parts = ['<button type="button" data-crumb="-1">根目录</button>'];
     d.stack.forEach((s, i) => { parts.push('<span>/</span>', `<button type="button" data-crumb="${i}">${esc(s.name)}</button>`); });
@@ -523,10 +537,15 @@
     $('#dirCrumb').innerHTML = parts.join('');
     $('#dirRenameCurrentBtn').disabled = d.stack.length === 0;
     const items = d.entries || [];
-    $('#dirList').innerHTML = items.length ? items.map(e => `<div class="dir-row">
-      <span>📁</span><span class="dname" data-dir-enter="${esc(e.id)}" data-dir-name="${esc(e.name)}">${esc(e.name)}</span>
-      <button type="button" class="btn ghost small" data-dir-rename="${esc(e.id)}" data-dir-name="${esc(e.name)}">重命名</button>
-    </div>`).join('') : '<div class="empty-state muted small" style="padding:16px">此目录为空</div>';
+    const listEl = $('#dirList');
+    listEl.innerHTML = items.length ? items.map(e => {
+      const hl = d.highlight && (String(e.id) === String(d.highlight) || e.name === d.highlight);
+      return `<div class="dir-row${hl ? ' highlight' : ''}" data-dir-row-id="${esc(e.id)}">
+        <span class="dir-ic">📁</span><span class="dname" data-dir-enter="${esc(e.id)}" data-dir-name="${esc(e.name)}">${esc(e.name)}</span>
+        <button type="button" class="btn ghost small" data-dir-rename="${esc(e.id)}" data-dir-name="${esc(e.name)}">重命名</button>
+      </div>`;
+    }).join('') : '<div class="empty-state muted small" style="padding:16px">此目录为空，可点击下方「新建文件夹」</div>';
+    if (d.highlight) setTimeout(() => { const el = listEl.querySelector('.dir-row.highlight'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }, 0);
   }
   function updateFormPath(oldPrefix, newPath) {
     if (!state.dir || !state.dir.fieldId) return;
@@ -540,37 +559,108 @@
     const enter = e.target.closest('[data-dir-enter]');
     if (enter) { state.dir.stack.push({ fid: enter.dataset.dirEnter, name: enter.dataset.dirName }); loadDirCurrent(); return; }
     const ren = e.target.closest('[data-dir-rename]');
-    if (ren) renameDirRow(ren.dataset.dirRename, ren.dataset.dirName);
+    if (ren) openDirNameModal({ mode: 'renameRow', fid: ren.dataset.dirRename, oldName: ren.dataset.dirName });
   });
-  async function renameDirRow(fid, oldName) {
-    const nn = prompt(`重命名目录「${oldName}」为：`, oldName); if (!nn || nn.trim() === oldName) return;
-    try {
-      const parentPath = dirPath();
-      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid, parentPath, oldName, newName: nn.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
-      updateFormPath(parentPath === '/' ? '/' + oldName : parentPath + '/' + oldName, res.path);
-      toast('目录已重命名'); loadDirCurrent();
-    } catch (err) { $('#dirError').textContent = err.message; toast(err.message, true); }
+  function validateDirNameClient(name) {
+    const v = String(name || '').trim();
+    if (!v) return '文件夹名称不能为空';
+    if (v === '.' || v === '..') return '文件夹名称不能为 . 或 ..';
+    if (/[\/\\:*?"<>|]/.test(v)) return '文件夹名称不能包含 / \\ : * ? " < > |';
+    if (v.length > 120) return '文件夹名称过长（最多 120 个字符）';
+    return '';
   }
-  on('#dirNewBtn', 'click', async () => {
-    const name = prompt('新建文件夹名称：'); if (!name || !name.trim()) return;
+  function openDirNameModal(opts) {
+    const d = state.dir; if (!d) return;
+    let basePath = dirPath();
+    let title = '新建文件夹', confirmLabel = '创建文件夹', initial = '';
+    if (opts.mode === 'renameRow') {
+      title = '重命名文件夹'; confirmLabel = '保存修改'; initial = opts.oldName || '';
+    } else if (opts.mode === 'renameCurrent') {
+      const last = d.stack[d.stack.length - 1];
+      if (!last) return;
+      basePath = dirParentPath(d.stack);
+      opts = { mode: 'renameCurrent', fid: last.fid, oldName: last.name };
+      title = '重命名当前目录'; confirmLabel = '保存修改'; initial = last.name;
+    }
+    state.dirName = { ...opts, basePath };
+    $('#dirNameTitle').textContent = title;
+    $('#dirNamePath').textContent = basePath;
+    $('#dirNameInput').value = initial;
+    $('#dirNameInput').placeholder = opts.mode === 'create' ? '请输入文件夹名称' : '请输入新的文件夹名称';
+    $('#dirNameSubmitBtn').textContent = confirmLabel;
+    $('#dirNameSubmitBtn').disabled = false;
+    $('#dirNameError').textContent = '';
+    showModal('dirNameModal');
+    setTimeout(() => { const el = $('#dirNameInput'); if (el) { el.focus(); el.select(); } }, 0);
+  }
+  on('#dirNewBtn', 'click', () => openDirNameModal({ mode: 'create' }));
+  on('#dirRenameCurrentBtn', 'click', () => openDirNameModal({ mode: 'renameCurrent' }));
+  on('#dirNameInput', 'keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitDirName(); } });
+  on('#dirNameInput', 'input', () => { $('#dirNameError').textContent = ''; });
+  on('#dirNameSubmitBtn', 'click', submitDirName);
+  async function submitDirName() {
+    const ctx = state.dirName; const d = state.dir;
+    if (!ctx || !d) return;
+    const name = $('#dirNameInput').value.trim();
+    const err = validateDirNameClient(name);
+    if (err) { $('#dirNameError').textContent = err; return; }
+    if (ctx.mode !== 'create' && name === ctx.oldName) { $('#dirNameError').textContent = '新名称与原名称相同'; return; }
+    const btn = $('#dirNameSubmitBtn');
+    btn.disabled = true;
+    const prevLabel = btn.textContent;
+    btn.textContent = ctx.mode === 'create' ? '创建中…' : '保存中…';
+    $('#dirNameError').textContent = '';
     try {
-      await api('/api/quark/mkdir', { method: 'POST', body: { parentPath: dirPath(), name: name.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
-      toast('文件夹已创建'); loadDirCurrent();
-    } catch (err) { $('#dirError').textContent = err.message; toast(err.message, true); }
-  });
-  on('#dirRenameCurrentBtn', 'click', async () => {
-    const d = state.dir; if (!d || !d.stack.length) return;
-    const last = d.stack[d.stack.length - 1];
-    const parentPath = '/' + d.stack.slice(0, -1).map(x => x.name).join('/');
-    const oldPath = dirPath();
-    const nn = prompt(`重命名当前目录「${last.name}」为：`, last.name); if (!nn || nn.trim() === last.name) return;
-    try {
-      const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid: last.fid, parentPath, oldName: last.name, newName: nn.trim(), quarkAccountId: state.dir ? state.dir.quarkAccountId || 0 : 0 } });
-      last.name = nn.trim();
-      updateFormPath(oldPath, res.path);
-      toast('目录已重命名'); loadDirCurrent();
-    } catch (err) { $('#dirError').textContent = err.message; toast(err.message, true); }
-  });
+      if (ctx.mode === 'create') {
+        const res = await api('/api/quark/mkdir', { method: 'POST', body: { parentPath: dirPath(), name, quarkAccountId: d.quarkAccountId || 0 } });
+        d.entries = d.entries || [];
+        if (!d.entries.some(e => e.name === name)) d.entries.push({ id: (res && res.fid) || ('new-' + Date.now()), name, isDir: true });
+        d.highlight = (res && res.fid) || name;
+        renderDir();
+        hideModal('dirNameModal');
+        toast('文件夹已创建');
+        await loadDirCurrent();
+        if (state.dir === d && !(d.entries || []).some(e => e.name === name)) {
+          d.entries = d.entries || [];
+          d.entries.push({ id: (res && res.fid) || ('new-' + Date.now()), name, isDir: true });
+          renderDir();
+        }
+        setTimeout(() => { if (state.dir === d) d.highlight = ''; }, 2500);
+      } else if (ctx.mode === 'renameRow') {
+        const parentPath = dirPath();
+        const oldFull = parentPath === '/' ? '/' + ctx.oldName : parentPath + '/' + ctx.oldName;
+        const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid: ctx.fid, parentPath, oldName: ctx.oldName, newName: name, quarkAccountId: d.quarkAccountId || 0 } });
+        updateFormPath(oldFull, (res && res.path) || oldFull.slice(0, oldFull.lastIndexOf('/') + 1) + name);
+        const row = (d.entries || []).find(e => String(e.id) === String(ctx.fid) || e.name === ctx.oldName);
+        if (row) row.name = name;
+        d.highlight = ctx.fid || name;
+        renderDir();
+        hideModal('dirNameModal');
+        toast('目录已重命名');
+        await loadDirCurrent();
+        setTimeout(() => { if (state.dir === d) d.highlight = ''; }, 2500);
+      } else {
+        const last = d.stack[d.stack.length - 1];
+        if (!last) return;
+        const parentPath = dirParentPath(d.stack);
+        const oldFull = dirPath();
+        const res = await api('/api/quark/rename-dir', { method: 'POST', body: { fid: ctx.fid || last.fid, parentPath, oldName: ctx.oldName, newName: name, quarkAccountId: d.quarkAccountId || 0 } });
+        last.name = name;
+        updateFormPath(oldFull, (res && res.path) || (parentPath === '/' ? '/' + name : parentPath + '/' + name));
+        d.highlight = last.fid || name;
+        hideModal('dirNameModal');
+        toast('目录已重命名');
+        await loadDirCurrent();
+        setTimeout(() => { if (state.dir === d) d.highlight = ''; }, 2500);
+      }
+    } catch (e) {
+      $('#dirNameError').textContent = e.message;
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
+  }
   on('#dirPickBtn', 'click', () => {
     const d = state.dir; if (!d) return;
     const p = dirPath();
@@ -584,7 +674,7 @@
 
   // ---------- template tags ----------
   const COMMON_TAGS = [
-    { label: '标题', token: '{title}', tip: '识别出的标准化标题' },
+    { label: '标题', token: '{title}', tip: '重命名标题：已选 TMDB 用 TMDB 标题，否则用任务名称' },
     { label: '季数', token: '{season:02}', tip: '季号，点击可切换补零格式' },
     { label: '集数', token: '{episode:02}', tip: '集数，点击可切换补零格式' },
     { label: '年份', token: '{year}', tip: '识别出的年份' },
@@ -597,7 +687,7 @@
     { label: '季数(原值)', token: '{season}' }, { label: '季数 2位', token: '{season:02}' }, { label: '季数 3位', token: '{season:03}' },
     { label: '集数(原值)', token: '{episode}' }, { label: '集数 2位', token: '{episode:02}' }, { label: '集数 3位', token: '{episode:03}' },
     { label: '结束集', token: '{episode_end:02}' }, { label: '日期紧凑', token: '{date:yyyyMMdd}' },
-    { label: '类型英文', token: '{media_type}' }, { label: '原名', token: '{original_title}' }, { label: 'Part', token: '{part:02}' },
+    { label: '类型英文', token: '{media_type}' }, { label: '原名', token: '{original_title}', tip: 'TMDB 原名；未选 TMDB 时回退文件名识别' }, { label: 'Part', token: '{part:02}' },
     { label: '画质', token: '{quality}' }, { label: '发布组', token: '{release_group}' },
     { label: '原文件名', token: '{name}' }, { label: '原完整名', token: '{orig}' }, { label: '序号', token: '{seq:02}' },
   ];
@@ -768,15 +858,29 @@
   ['#shareRenamePattern', '#shareRenameTemplate'].forEach(sel => on(sel, 'input', updateTempHint));
   on('#shareTemplateId', 'change', updateTempHint);
 
-  async function loadTransferJobs(selectedId) {
+  async function loadTransferJobs(selectedId, selectedNodeId) {
     const sel = $('#shareTransferJob');
     sel.innerHTML = '<option value="0">不关联</option>';
     try {
       const jobs = await api('/api/transfer/jobs');
-      (jobs || []).forEach(j => { sel.innerHTML += `<option value="${j.id}">${esc(j.name)}（${esc(j.sourcePath)}）${j.externalGate ? ' 🔒' : ''}</option>`; });
+      (jobs || []).forEach(j => {
+        const nodeLabel = j.nodeName ? `🖥 ${j.nodeName} · ` : '';
+        sel.innerHTML += `<option value="${j.nodeId}:${j.id}" data-job-id="${j.id}" data-node-id="${j.nodeId || 0}">${esc(nodeLabel)}${esc(j.name)}（${esc(j.sourcePath)}）${j.externalGate ? ' 🔒' : ''}</option>`;
+      });
     } catch (_) {}
-    sel.value = String(selectedId || 0);
-    if (sel.value !== String(selectedId || 0)) sel.value = '0';
+    const want = selectedId ? `${selectedNodeId || 0}:${selectedId}` : '0';
+    sel.value = want;
+    if (sel.value !== want) sel.value = '0';
+  }
+  function updateTitleSourceHint() {
+    const hint = $('#shareTitleSourceHint'); if (!hint) return;
+    const s = state.tmdb && state.tmdb.selected;
+    if (s && s.title) {
+      hint.textContent = `当前重命名标题：${s.title}（来源：TMDB，覆盖任务名称）`;
+      return;
+    }
+    const name = ($('#shareName') && $('#shareName').value.trim()) || '';
+    hint.textContent = name ? `当前重命名标题：${name}（来源：任务名称）` : '当前重命名标题：使用任务名称（任务名称为空时回退文件名/目录识别）';
   }
   function renderTmdbSelected() {
     const box = $('#tmdbSelected'); const s = state.tmdb && state.tmdb.selected;
@@ -784,6 +888,7 @@
     if (!s) {
       box.classList.add('hidden'); box.innerHTML = '';
       if (searchArea) searchArea.classList.remove('hidden');
+      updateTitleSourceHint();
       return;
     }
     if (searchArea && !(state.tmdb && state.tmdb.showSearch)) searchArea.classList.add('hidden');
@@ -801,6 +906,7 @@
         <div class="muted small">目录编号 N 会匹配 TMDB 第 N 季集数</div>
         <div class="row" style="margin-top:6px"><button type="button" class="btn small ghost" id="tmdbChangeBtn">更换 / 重新搜索</button><button type="button" class="btn small ghost" id="tmdbClearSelectedBtn">清除选择</button></div>
       </div>`;
+    updateTitleSourceHint();
   }
   on('#tmdbSelected', 'click', e => {
     if (e.target.closest('#tmdbChangeBtn')) { state.tmdb.showSearch = true; $('#tmdbSearchArea').classList.remove('hidden'); }
@@ -811,6 +917,7 @@
     $('#tmdbResults').innerHTML = '';
     const box = $('#tmdbSelected'); box.classList.add('hidden'); box.innerHTML = '';
     $('#tmdbSearchArea').classList.remove('hidden');
+    updateTitleSourceHint();
   }
   function initTmdbFromTask(t) {
     state.tmdb = { selected: null, seasons: [], results: [], showSearch: false };
@@ -821,11 +928,17 @@
       };
     }
     renderTmdbSelected();
+    updateTitleSourceHint();
   }
   async function selectTmdb(r) {
     state.tmdb.selected = { id: r.id, mediaType: r.mediaType, title: r.title, originalTitle: r.originalTitle || '', year: r.year || 0, posterPath: r.posterPath || '', seasons: [] };
     state.tmdb.seasons = [];
     state.tmdb.showSearch = false;
+    const nameEl = $('#shareName');
+    if (nameEl && (!nameEl.value.trim() || nameEl.value === state.nameSuggested)) {
+      nameEl.value = r.title || '';
+      state.nameSuggested = nameEl.value;
+    }
     renderTmdbSelected();
     if (r.mediaType === 'tv') {
       try {
@@ -862,13 +975,28 @@
     const mode = $('#shareTriggerMode').value;
     const cron = mode === 'cron';
     const global = mode === 'global';
+    $$('#shareModeSeg [data-share-mode]').forEach(b => b.classList.toggle('active', b.dataset.shareMode === mode));
     $('#shareIntervalField').classList.toggle('hidden', cron || global);
     $('#shareCronField').classList.toggle('hidden', !cron);
     const hint = $('#shareGlobalHint');
-    if (hint) hint.textContent = global ? (state.globalCron ? '当前全局 cron：' + state.globalCron : '尚未配置全局 cron（请在设置页填写；未配置时回退间隔）') : '';
+    if (hint) hint.textContent = global ? (state.globalCron ? '当前全局 cron：' + state.globalCron : '尚未配置全局 cron（请在设置页填写；未配置时回退间隔）') : (cron ? '当前使用 cron 表达式调度，可手动填写下方输入框。' : '');
     if (cron) setTimeout(() => { const el = $('#shareCron'); if (el) el.focus(); }, 0);
   }
   on('#shareTriggerMode', 'change', toggleShareMode);
+  on('#shareModeSeg', 'click', e => {
+    const btn = e.target.closest('[data-share-mode]'); if (!btn) return;
+    $('#shareTriggerMode').value = btn.dataset.shareMode;
+    toggleShareMode();
+  });
+  function updateIgnoreExtHint() {
+    const hint = $('#shareIgnoreHint'); if (!hint) return;
+    const checked = $('#shareIgnoreExtension').checked;
+    hint.textContent = checked
+      ? '当前规则：质量 → 字节（跳过扩展名）→ 全部相同随机保留一个。'
+      : '当前规则：质量 → 字节 → 扩展名 → 全部相同随机保留一个。';
+  }
+  on('#shareIgnoreExtension', 'change', updateIgnoreExtHint);
+  on('#shareName', 'input', updateTitleSourceHint);
   on('#shareCronPreset', 'change', e => {
     const v = e.target.value;
     if (v && v !== '__custom') {
@@ -911,6 +1039,7 @@
     $('#shareCronErr').textContent = '';
     toggleShareMode();
     $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
+    updateIgnoreExtHint();
     $('#shareSavePath').value = t ? t.savePath : '';
     $('#shareExtensions').value = t ? t.extensions : state.defaultExts;
     $('#shareRenamePattern').value = t ? (t.renamePattern || '') : '';
@@ -923,6 +1052,7 @@
     fillTemplateSelect(t ? t.templateId : 0);
     updateTempHint();
     initTmdbFromTask(t);
+    updateTitleSourceHint();
     initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : [], currentShareAccountId());
     renderPickSummary();
     await fillShareQuarkAccounts(t ? t.quarkAccountId : 0);
@@ -1017,6 +1147,273 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
+  // ---------- duplicate priority ----------
+  const PRIORITY_LABELS = { resolution: '分辨率', hdr: 'HDR', bitdepth: '位深', source: '片源', fps: '帧率', audio: '音轨' };
+  const PRIORITY_DESCS = {
+    resolution: '8K > 4K > 1440p > 1080p > 720p > 480p > 360p',
+    hdr: '杜比视界 > HDR Vivid > HDR10+ > HDR10 > HDR/HLG > SDR',
+    bitdepth: '12bit > 10bit > 8bit',
+    source: 'REMUX > BluRay > WEB-DL > WEBRip > HDTV > DVDRip/HDRip',
+    fps: '120 / 60 / 50 / 30 / 25 / 24 fps',
+    audio: 'TrueHD/Atmos > DTS-HD/DTS:X > DTS/FLAC > DDP/EAC3/AC3 > AAC > MP3',
+  };
+  function clonePriority(v) { return JSON.parse(JSON.stringify(v)); }
+  function setPriorityDirty(v) {
+    state.priorityDirty = !!v;
+    const el = $('#priorityDirty'); if (el) el.classList.toggle('hidden', !v);
+  }
+  async function loadPriority() {
+    try {
+      const res = await api('/api/dedupe-priority');
+      state.priority = { config: res.config, defaults: res.defaults, labels: res.labels || PRIORITY_LABELS };
+      setPriorityDirty(false);
+      renderPriority();
+    } catch (err) { toast(err.message, true); }
+  }
+  function priorityTagHtml(text, idx, attrs, moveAttrs) {
+    return `<span class="prio-tag" draggable="true" ${attrs}>
+      <span class="drag-handle" title="拖拽换位">⋮⋮</span>
+      <span class="prio-rank">${idx + 1}</span>
+      <span class="prio-text" title="${esc(text)}">${esc(text)}</span>
+      <button type="button" class="prio-mini" draggable="false" ${moveAttrs('up')} title="前移">‹</button>
+      <button type="button" class="prio-mini" draggable="false" ${moveAttrs('down')} title="后移">›</button>
+      <button type="button" class="prio-mini" draggable="false" ${moveAttrs('edit')} title="编辑别名">✎</button>
+      <button type="button" class="prio-mini danger" draggable="false" ${moveAttrs('del')} title="删除">×</button>
+    </span>`;
+  }
+  function renderPriority() {
+    const p = state.priority; if (!p || !p.config) return;
+    const cfg = p.config;
+    const labels = { ...PRIORITY_LABELS, ...(p.labels || {}) };
+    const box = $('#priorityQuality');
+    if (box) {
+      box.innerHTML = cfg.quality.order.map((key, si) => {
+        const tags = cfg.quality.groups[key] || [];
+        const tagHtml = tags.map((tag, ti) => priorityTagHtml(tag, ti,
+          `data-tag-key="${key}" data-tag-index="${ti}"`,
+          (act) => `data-prio-tag-act="${act}" data-key="${key}" data-index="${ti}"`
+        )).join('') || '<span class="muted small">该小类暂未配置标签（比较时跳过）</span>';
+        return `<div class="quality-group" draggable="true" data-subcat-key="${key}" data-subcat-index="${si}">
+          <div class="qg-head">
+            <span class="drag-handle" title="拖拽调整小类顺序">⋮⋮</span>
+            <span class="qg-index">${si + 1}</span>
+            <b>${esc(labels[key] || key)}</b>
+            <span class="muted small qg-desc">${esc(PRIORITY_DESCS[key] || '')}</span>
+            <span class="qg-moves">
+              <button type="button" class="prio-mini" draggable="false" data-prio-subcat-move="up" data-key="${key}" ${si === 0 ? 'disabled' : ''} title="上移">↑</button>
+              <button type="button" class="prio-mini" draggable="false" data-prio-subcat-move="down" data-key="${key}" ${si === cfg.quality.order.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+            </span>
+          </div>
+          <div class="priority-tags qg-tags">${tagHtml}</div>
+          <div class="input-row qg-add">
+            <input id="prioInput-${key}" placeholder="添加标签（别名用 / 分隔，如 4K/2160p/UHD）">
+            <button type="button" class="btn ghost small" data-prio-tag-add="${key}">添加标签</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    $$('#priorityByteOrder [data-byte-order]').forEach(b => b.classList.toggle('active', b.dataset.byteOrder === cfg.byteOrder));
+    const extBox = $('#priorityExtensions');
+    if (extBox) {
+      extBox.innerHTML = (cfg.extensions || []).map((ext, i) => priorityTagHtml(ext, i,
+        `data-ext-index="${i}"`,
+        (act) => `data-prio-ext-act="${act}" data-index="${i}"`
+      )).join('') || '<span class="muted small">暂无扩展名标签（比较时跳过）</span>';
+    }
+    setPriorityDirty(state.priorityDirty);
+  }
+  function priorityMarkDirty() { setPriorityDirty(true); }
+  function movePriorityItem(arr, from, to) {
+    if (from === to || from < 0 || to < 0 || from >= arr.length || to >= arr.length) return false;
+    const [item] = arr.splice(from, 1);
+    arr.splice(to, 0, item);
+    return true;
+  }
+  on('#priorityByteOrder', 'click', e => {
+    const btn = e.target.closest('[data-byte-order]'); if (!btn || !state.priority) return;
+    if (state.priority.config.byteOrder !== btn.dataset.byteOrder) {
+      state.priority.config.byteOrder = btn.dataset.byteOrder;
+      priorityMarkDirty(); renderPriority();
+    }
+  });
+  on('#priorityQuality', 'click', e => {
+    if (!state.priority) return;
+    const cfg = state.priority.config;
+    const sub = e.target.closest('[data-prio-subcat-move]');
+    if (sub) {
+      const key = sub.dataset.key, dir = sub.dataset.prioSubcatMove === 'up' ? -1 : 1;
+      const i = cfg.quality.order.indexOf(key);
+      if (movePriorityItem(cfg.quality.order, i, i + dir)) { priorityMarkDirty(); renderPriority(); }
+      return;
+    }
+    const add = e.target.closest('[data-prio-tag-add]');
+    if (add) {
+      const key = add.dataset.prioTagAdd;
+      const input = $('#prioInput-' + key); if (!input) return;
+      const val = input.value.trim(); if (!val) { toast('请输入标签文本', true); return; }
+      cfg.quality.groups[key] = cfg.quality.groups[key] || [];
+      if (cfg.quality.groups[key].includes(val)) { toast('该标签已存在', true); return; }
+      cfg.quality.groups[key].push(val);
+      input.value = '';
+      priorityMarkDirty(); renderPriority();
+      return;
+    }
+    const tagBtn = e.target.closest('[data-prio-tag-act]'); if (!tagBtn) return;
+    const key = tagBtn.dataset.key, idx = Number(tagBtn.dataset.index), act = tagBtn.dataset.prioTagAct;
+    const tags = cfg.quality.groups[key] || [];
+    if (act === 'up' || act === 'down') {
+      const to = idx + (act === 'up' ? -1 : 1);
+      if (movePriorityItem(tags, idx, to)) { cfg.quality.groups[key] = tags; priorityMarkDirty(); renderPriority(); }
+    } else if (act === 'del') {
+      if (!confirm(`确定删除标签「${tags[idx]}」？`)) return;
+      tags.splice(idx, 1); cfg.quality.groups[key] = tags; priorityMarkDirty(); renderPriority();
+    } else if (act === 'edit') {
+      openPriorityTagModal('quality', key, idx, tags[idx] || '');
+    }
+  });
+  on('#priorityExtensions', 'click', e => {
+    if (!state.priority) return;
+    const cfg = state.priority.config;
+    const btn = e.target.closest('[data-prio-ext-act]'); if (!btn) return;
+    const idx = Number(btn.dataset.index), act = btn.dataset.prioExtAct;
+    if (act === 'up' || act === 'down') {
+      const to = idx + (act === 'up' ? -1 : 1);
+      if (movePriorityItem(cfg.extensions, idx, to)) { priorityMarkDirty(); renderPriority(); }
+    } else if (act === 'del') {
+      if (!confirm(`确定删除扩展名标签「${cfg.extensions[idx]}」？`)) return;
+      cfg.extensions.splice(idx, 1); priorityMarkDirty(); renderPriority();
+    } else if (act === 'edit') {
+      openPriorityTagModal('ext', '', idx, cfg.extensions[idx] || '');
+    }
+  });
+  on('#priorityExtAddBtn', 'click', () => {
+    if (!state.priority) return;
+    const input = $('#priorityExtInput'); if (!input) return;
+    const ext = input.value.trim().toLowerCase().replace(/^\./, '');
+    if (!ext) { toast('请输入扩展名', true); return; }
+    if (!/^[a-z0-9][a-z0-9_+-]*$/.test(ext)) { toast('非法扩展名标签', true); return; }
+    if (state.priority.config.extensions.includes(ext)) { toast('该扩展名已存在', true); return; }
+    state.priority.config.extensions.push(ext);
+    input.value = '';
+    priorityMarkDirty(); renderPriority();
+  });
+  function openPriorityTagModal(kind, key, idx, value) {
+    $('#priorityTagTitle').textContent = kind === 'ext' ? '编辑扩展名标签' : '编辑质量标签';
+    $('#priorityTagKind').value = kind;
+    $('#priorityTagKey').value = key;
+    $('#priorityTagIndex').value = String(idx);
+    $('#priorityTagInput').value = value || '';
+    $('#priorityTagInput').placeholder = kind === 'ext' ? '例如：mp4' : '例如：4K/2160p/UHD';
+    $('#priorityTagError').textContent = '';
+    showModal('priorityTagModal');
+    setTimeout(() => { const el = $('#priorityTagInput'); if (el) { el.focus(); el.select(); } }, 0);
+  }
+  on('#priorityTagForm', 'submit', e => {
+    e.preventDefault();
+    if (!state.priority) return;
+    const kind = $('#priorityTagKind').value, key = $('#priorityTagKey').value, idx = Number($('#priorityTagIndex').value);
+    let val = $('#priorityTagInput').value.trim();
+    if (!val) { $('#priorityTagError').textContent = '标签文本不能为空'; return; }
+    if (kind === 'ext') {
+      val = val.toLowerCase().replace(/^\./, '');
+      if (!/^[a-z0-9][a-z0-9_+-]*$/.test(val)) { $('#priorityTagError').textContent = '非法扩展名标签'; return; }
+      if (state.priority.config.extensions.some((x, i) => x === val && i !== idx)) { $('#priorityTagError').textContent = '扩展名标签重复'; return; }
+      state.priority.config.extensions[idx] = val;
+    } else {
+      const tags = state.priority.config.quality.groups[key] || [];
+      tags[idx] = val;
+      state.priority.config.quality.groups[key] = tags;
+    }
+    hideModal('priorityTagModal');
+    priorityMarkDirty(); renderPriority();
+  });
+  on('#priorityResetQualityBtn', 'click', () => {
+    if (!state.priority) return;
+    state.priority.config.quality = clonePriority(state.priority.defaults.quality);
+    priorityMarkDirty(); renderPriority();
+  });
+  on('#priorityResetExtBtn', 'click', () => {
+    if (!state.priority) return;
+    state.priority.config.extensions = [...state.priority.defaults.extensions];
+    priorityMarkDirty(); renderPriority();
+  });
+  on('#prioritySaveBtn', 'click', async () => {
+    if (!state.priority) return;
+    try {
+      const res = await api('/api/dedupe-priority', { method: 'PUT', body: state.priority.config });
+      state.priority.config = res.config;
+      setPriorityDirty(false); renderPriority();
+      toast('重复优先级已保存，后续扫描生效');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#priorityResetBtn', 'click', async () => {
+    if (!confirm('确定恢复默认重复优先级配置？')) return;
+    try {
+      const res = await api('/api/dedupe-priority/reset', { method: 'POST', body: {} });
+      state.priority.config = res.config;
+      setPriorityDirty(false); renderPriority();
+      toast('已恢复默认重复优先级');
+    } catch (err) { toast(err.message, true); }
+  });
+  // Drag & drop reorder for subcategories and tags (desktop); arrow buttons cover touch/keyboard.
+  function pDragStart(e) {
+    if (!state.priority) return;
+    if (e.target.closest('button,input')) return;
+    const tag = e.target.closest('.prio-tag');
+    let drag = null;
+    if (tag) {
+      if (tag.closest('#priorityExtensions')) drag = { type: 'ext', index: Number(tag.dataset.extIndex) };
+      else drag = { type: 'tag', key: tag.dataset.tagKey, index: Number(tag.dataset.tagIndex) };
+      e.target.classList.add('dragging');
+    } else {
+      const grp = e.target.closest('.quality-group'); if (!grp) return;
+      drag = { type: 'subcat', index: Number(grp.dataset.subcatIndex) };
+      grp.classList.add('dragging');
+    }
+    state.priorityDrag = drag;
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag.type); } catch (_) {}
+  }
+  function pDragOver(e) {
+    if (!state.priorityDrag) return;
+    const el = e.target.closest('.prio-tag,.quality-group');
+    if (el) { e.preventDefault(); try { e.dataTransfer.dropEffect = 'move'; } catch (_) {} }
+  }
+  function pDrop(e) {
+    const drag = state.priorityDrag; if (!drag || !state.priority) return;
+    e.preventDefault();
+    const cfg = state.priority.config;
+    let changed = false;
+    if (drag.type === 'subcat') {
+      const tgt = e.target.closest('.quality-group'); if (tgt) {
+        const to = Number(tgt.dataset.subcatIndex);
+        changed = movePriorityItem(cfg.quality.order, drag.index, to);
+      }
+    } else if (drag.type === 'tag') {
+      const tgt = e.target.closest('.prio-tag');
+      if (tgt && tgt.dataset.tagKey === drag.key) {
+        const tags = cfg.quality.groups[drag.key] || [];
+        const to = Number(tgt.dataset.tagIndex);
+        changed = movePriorityItem(tags, drag.index, to);
+        cfg.quality.groups[drag.key] = tags;
+      }
+    } else if (drag.type === 'ext') {
+      const tgt = e.target.closest('.prio-tag');
+      if (tgt && tgt.dataset.extIndex !== undefined) {
+        changed = movePriorityItem(cfg.extensions, drag.index, Number(tgt.dataset.extIndex));
+      }
+    }
+    state.priorityDrag = null;
+    if (changed) { priorityMarkDirty(); renderPriority(); }
+  }
+  function pDragEnd() { state.priorityDrag = null; $$('.dragging').forEach(x => x.classList.remove('dragging')); }
+  ['#priorityQuality', '#priorityExtensions'].forEach(sel => {
+    const el = $(sel); if (!el) return;
+    el.addEventListener('dragstart', pDragStart);
+    el.addEventListener('dragover', pDragOver);
+    el.addEventListener('drop', pDrop);
+    el.addEventListener('dragend', pDragEnd);
+  });
+
   // ---------- settings ----------
   function parseProxy(raw) {
     try { const u = new URL(raw); let user = '', pass = ''; if (u.username) { user = decodeURIComponent(u.username); pass = u.password ? decodeURIComponent(u.password) : ''; } return { proto: u.protocol.replace(':', '').toUpperCase(), host: u.hostname, port: u.port, user, pass }; }
@@ -1033,8 +1430,10 @@
     try {
       const s = await api('/api/settings'); state.defaultExts = s.defaultExts || state.defaultExts;
       state.globalCron = s.globalCron || '';
+      state.washBytes = s.washBytes || 4096;
       const gc = $('#globalCron'); if (gc) gc.value = state.globalCron;
-      if ($('#quarkCookie')) $('#quarkCookie').value = s.quarkCookie || '';
+      const wb = $('#washBytes'); if (wb) wb.value = state.washBytes;
+      const wsh = $('#washSyncHint'); if (wsh) wsh.textContent = '保存后会同步到所有已启用的传输节点；节点离线时会在下方提示。';
       $('#tmdbApiKey').value = s.tmdbApiKey || '';
       const p = parseProxy(s.metaProxy || '');
       $('#metaProxyProto').value = p.proto || ''; $('#metaProxyHost').value = p.host || ''; $('#metaProxyPort').value = p.port || '';
@@ -1042,12 +1441,26 @@
       $('#transferUrl').value = s.transferUrl || ''; $('#transferToken').value = s.transferToken || '';
     } catch (err) { toast(err.message, true); }
   }
-  on('#saveQuarkBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } }); toast('夸克 Cookie 已保存'); } catch (err) { toast(err.message, true); } });
   on('#saveGlobalCronBtn', 'click', async () => {
     try {
       const v = $('#globalCron').value.trim();
       await api('/api/settings', { method: 'PUT', body: { globalCron: v } });
       toast(v ? '全局 cron 已保存' : '全局 cron 已清空');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#saveWashBtn', 'click', async () => {
+    try {
+      const res = await api('/api/settings', { method: 'PUT', body: { washBytes: Number($('#washBytes').value) || 4096 } });
+      state.washBytes = res.washBytes || 4096;
+      const hint = $('#washSyncHint');
+      if (res.washSyncErrors && res.washSyncErrors.length) {
+        hint.textContent = '已保存，但部分节点同步失败：' + res.washSyncErrors.join('；');
+        toast('洗码设置已保存，部分节点同步失败', true);
+      } else {
+        hint.textContent = '洗码设置已保存并同步到所有已启用节点。';
+        toast('洗码设置已保存');
+      }
       loadSettings();
     } catch (err) { toast(err.message, true); }
   });
@@ -1117,9 +1530,6 @@
       else if (sel.options.length) sel.selectedIndex = 0;
     };
     fill($('#jobNodeFilter'), state.jobNodeFilter, '全部节点');
-    fill($('#accountNodeSelect'), state.accountNodeId || (enabled[0] && enabled[0].id));
-    if (!$('#accountNodeSelect').value && enabled.length) $('#accountNodeSelect').value = String(enabled[0].id);
-    state.accountNodeId = Number($('#accountNodeSelect').value) || state.accountNodeId;
     if ($('#jobNode')) {
       const prev = $('#jobNode').value;
       const jobId = $('#jobId') && $('#jobId').value;
@@ -1167,43 +1577,31 @@
     } catch (err) { toast(err.message, true); }
   });
 
-  // ---------- accounts ----------
+  // ---------- accounts (unified view) ----------
   async function loadAccounts() {
-    const scope = state.accountScope;
-    let url = '/api/accounts?scope=' + scope;
-    if (scope === 'node') {
-      const sel = $('#accountNodeSelect');
-      if (state.nodes.length && sel && sel.value) state.accountNodeId = Number(sel.value);
-      if (!state.accountNodeId && state.nodes.length) state.accountNodeId = state.nodes[0].id;
-      if (!state.accountNodeId) { state.accounts = []; renderAccounts(); return; }
-      url += '&nodeId=' + state.accountNodeId;
-    }
     try {
-      state.accounts = (await api(url)) || [];
+      state.accounts = (await api('/api/accounts')) || [];
       renderAccounts();
-    } catch (err) { state.accounts = []; renderAccounts(); toast(err.message, true); }
+    } catch (err) {
+      state.accounts = [];
+      renderAccounts();
+      toast(err.message, true);
+    }
   }
   function renderAccounts() {
-    const localWrap = $('#localAccountsWrap'), nodeWrap = $('#nodeAccountsWrap');
-    if (!localWrap || !nodeWrap) return;
-    const local = state.accountScope === 'local';
-    localWrap.classList.toggle('hidden', !local);
-    nodeWrap.classList.toggle('hidden', local);
-    $('#accountNodeSelect').classList.toggle('hidden', local);
-    if (local) {
-      const box = $('#localQuarkAccounts');
-      box.innerHTML = state.accounts.length ? state.accounts.map(a => accountCardHtml(a, 'local')).join('') : '<div class="empty-card">还没有本地夸克账号。点击「添加夸克账号」用于分享转存。</div>';
-      return;
-    }
-    const qbox = $('#nodeQuarkAccounts'), tbox = $('#nodeTianyiAccounts');
-    const qa = state.accounts.filter(a => a.provider === 'quark');
+    const qbox = $('#quarkAccounts'), tbox = $('#tianyiAccounts');
+    if (!qbox || !tbox) return;
+    const qa = state.accounts.filter(a => a.provider !== 'tianyi');
     const ta = state.accounts.filter(a => a.provider === 'tianyi');
-    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a, 'node')).join('') : '<div class="empty-card">该节点还没有夸克账号。点击「添加夸克账号」。</div>';
-    tbox.innerHTML = ta.length ? ta.map(a => accountCardHtml(a, 'node')).join('') : '<div class="empty-card">该节点还没有天翼账号。点击「添加天翼账号」。</div>';
+    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有夸克账号。点击「添加夸克账号」选择工作台本地或 VPS 节点。</div>';
+    tbox.innerHTML = ta.length ? ta.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有天翼账号。点击「添加天翼账号」并选择 VPS 节点。</div>';
   }
-  function accountCardHtml(a, scope) {
+  function accountCardHtml(a) {
     const provider = a.provider === 'tianyi' ? 'tianyi' : 'quark';
     const icon = provider === 'tianyi' ? '☁' : '🟦';
+    const scope = a.scope === 'node' ? 'node' : 'local';
+    const nodeId = Number(a.nodeId || 0);
+    const sourceLabel = scope === 'node' ? ('节点：' + (a.nodeName || ('#' + nodeId))) : '工作台本地 · 分享转存';
     let statusText = a.status || '';
     if (provider === 'quark') {
       if (a.status === 'ok') statusText = '正常';
@@ -1217,8 +1615,7 @@
     }
     const badgeCls = provider === 'quark' ? (a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : 'logged_out'))
       : (a.loggedIn ? 'logged_in' : (a.status === 'need_captcha' ? 'need_captcha' : (a.status === 'error' ? 'error' : 'logged_out')));
-    const scopeAttr = scope === 'node' ? ` data-scope="node" data-node-id="${state.accountNodeId}"` : ' data-scope="local"';
-    const act = (action) => `data-acct-act="${action}" data-id="${a.id}"${scopeAttr}`;
+    const act = (action) => `data-acct-act="${action}" data-id="${a.id}" data-scope="${scope}" data-node-id="${nodeId}"`;
     let actions = `<button class="btn small ghost" ${act('test')}>${provider === 'quark' ? '测试连接' : '刷新会话'}</button>`;
     if (provider === 'tianyi') {
       actions += `<button class="btn small primary" ${act('login')}>${a.loggedIn ? '重新登录' : '密码登录'}</button><button class="btn small ghost" ${act('qr')}>扫码登录</button>`;
@@ -1234,31 +1631,45 @@
     }
     if (a.lastError) meta.push(`<span style="color:var(--danger)">最近错误：${esc(a.lastError)}</span>`);
     meta.push(`关联任务：${a.usageCount || 0} 个`);
-    return `<div class="acct-card ${provider}">
+    return `<div class="acct-card ${provider}" data-acct-scope="${scope}" data-acct-node-id="${nodeId}" data-acct-id="${a.id}">
       <div class="acct-card-head"><b title="${esc(a.name)}">${icon} ${esc(a.name)}</b><span class="badge ${badgeCls}">${esc(statusText)}</span></div>
+      <div class="acct-source">${scope === 'node' ? '🖥' : '🏠'} ${esc(sourceLabel)}</div>
       ${a.remark ? `<div class="acct-remark">${esc(a.remark)}</div>` : ''}
       <div class="acct-meta">${meta.join('<br>')}</div>
       <div class="acct-actions">${actions}</div>
     </div>`;
   }
-  on('#accountScope', 'change', () => {
-    state.accountScope = $('#accountScope').value;
-    if (state.accountScope === 'node') {
-      const sel = $('#accountNodeSelect');
-      if (sel && sel.options.length) { sel.classList.remove('hidden'); state.accountNodeId = Number(sel.value); }
-      else { renderAccounts(); return; }
-    }
-    renderAccounts(); loadAccounts();
-  });
-  on('#accountNodeSelect', 'change', () => { state.accountNodeId = Number($('#accountNodeSelect').value) || 0; loadAccounts(); });
+  function nodeTargetOptions(includeLocal) {
+    let html = includeLocal ? '<option value="local">工作台本地（分享转存）</option>' : '';
+    state.nodes.filter(n => n.enabled).forEach(n => {
+      html += `<option value="node:${n.id}">VPS 节点：${esc(n.name)}${n.isDefault ? '（默认）' : ''}</option>`;
+    });
+    return html;
+  }
   function openAccountModal(opts) {
-    const { scope, nodeId, provider, account } = opts;
-    const p = provider || (account ? (account.provider === 'tianyi' ? 'tianyi' : 'quark') : 'quark');
+    const { provider, account } = opts;
+    const p = provider === 'tianyi' || (account && account.provider === 'tianyi') ? 'tianyi' : 'quark';
+    const isEdit = !!account;
+    const scope = account && account.scope === 'node' ? 'node' : 'local';
+    const nodeId = account ? Number(account.nodeId || 0) : 0;
     $('#accountModalTitle').textContent = account ? '编辑账号' : (p === 'tianyi' ? '添加天翼账号' : '添加夸克账号');
     $('#accountId').value = account ? account.id : '';
-    $('#accountScopeKind').value = scope;
-    $('#accountNodeId').value = nodeId || '';
-    $('#accountProvider').value = scope === 'local' ? 'local_quark' : p;
+    $('#accountProvider').value = p;
+    const sel = $('#accountTarget');
+    sel.innerHTML = nodeTargetOptions(p !== 'tianyi');
+    if (isEdit) {
+      sel.value = scope === 'local' ? 'local' : 'node:' + nodeId;
+      sel.disabled = true;
+    } else {
+      sel.disabled = false;
+      if (p !== 'tianyi') {
+        sel.value = 'local';
+      } else {
+        const enabled = state.nodes.filter(n => n.enabled);
+        if (enabled.length) sel.value = 'node:' + (enabled.find(n => n.isDefault) || enabled[0]).id;
+      }
+      if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+    }
     $('#accountName').value = account ? account.name : '';
     $('#accountRemark').value = account ? (account.remark || '') : '';
     $('#accountCookie').value = '';
@@ -1269,16 +1680,23 @@
     $('#accountFormError').textContent = '';
     showModal('accountModal');
   }
-  on('#addLocalQuarkBtn', 'click', () => openAccountModal({ scope: 'local', provider: 'local_quark' }));
-  on('#addNodeQuarkBtn', 'click', () => openAccountModal({ scope: 'node', nodeId: state.accountNodeId, provider: 'quark' }));
-  on('#addNodeTianyiBtn', 'click', () => openAccountModal({ scope: 'node', nodeId: state.accountNodeId, provider: 'tianyi' }));
+  on('#addQuarkAccountBtn', 'click', () => openAccountModal({ provider: 'quark' }));
+  on('#addTianyiAccountBtn', 'click', () => {
+    if (!state.nodes.some(n => n.enabled)) { toast('请先在「设置 → 传输节点管理」添加 VPS 节点', true); return; }
+    openAccountModal({ provider: 'tianyi' });
+  });
   on('#accountForm', 'submit', async e => {
     e.preventDefault();
-    const id = $('#accountId').value, scope = $('#accountScopeKind').value, nodeId = Number($('#accountNodeId').value) || 0;
-    const provider = $('#accountProvider').value;
+    const id = $('#accountId').value;
+    const target = $('#accountTarget').value || 'local';
+    let scope = 'local', nodeId = 0;
+    if (target.startsWith('node:')) { scope = 'node'; nodeId = Number(target.slice(5)) || 0; }
+    if (scope === 'node' && !nodeId) { $('#accountFormError').textContent = '请选择 VPS 节点'; return; }
+    const p = $('#accountProvider').value;
+    const provider = scope === 'local' ? 'local_quark' : p;
     const payload = { provider, name: $('#accountName').value.trim(), remark: $('#accountRemark').value.trim() };
-    if (scope === 'local' || provider === 'quark') payload.cookie = $('#accountCookie').value.trim();
-    if (provider === 'tianyi') { payload.username = $('#accountUsername').value.trim(); payload.password = $('#accountPassword').value; }
+    if (p !== 'tianyi') payload.cookie = $('#accountCookie').value.trim();
+    if (p === 'tianyi') { payload.username = $('#accountUsername').value.trim(); payload.password = $('#accountPassword').value; }
     const query = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
     try {
       if (id) await api(`/api/accounts/${id}${query}`, { method: 'PUT', body: payload });
@@ -1290,10 +1708,10 @@
     const btn = e.target.closest('[data-acct-act]'); if (!btn || e.defaultPrevented) return;
     const id = Number(btn.dataset.id), act = btn.dataset.acctAct;
     const scope = btn.dataset.scope || 'local', nodeId = Number(btn.dataset.nodeId || 0);
-    const a = state.accounts.find(x => x.id === id);
+    const a = state.accounts.find(x => Number(x.id) === id && (x.scope === 'node' ? 'node' : 'local') === scope && Number(x.nodeId || 0) === nodeId);
     const q = scope === 'node' ? `?scope=node&nodeId=${nodeId}` : '?scope=local';
     try {
-      if (act === 'edit') openAccountModal({ scope, nodeId, provider: a && a.provider, account: a });
+      if (act === 'edit') openAccountModal({ provider: a && a.provider, account: a });
       else if (act === 'delete') {
         if (!confirm(`确定删除账号「${a ? a.name : id}」？`)) return;
         await api(`/api/accounts/${id}${q}`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts();
@@ -1426,6 +1844,7 @@
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
             ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
             ${j.externalGate ? '<span>🔒 外部追更门控</span>' : ''}
+            ${j.washEnabled ? '<span>🧼 启用洗码</span>' : ''}
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
           </div>
           ${j.running && live ? `<div class="card-progress" style="margin-top:10px">
@@ -1496,6 +1915,7 @@
     $('#jobCleanupDirs').checked = job ? job.cleanupDirs : true;
     $('#jobExternalGate').checked = job ? job.externalGate : false;
     $('#jobSkipExisting').checked = job ? job.skipExistingCas : true;
+    $('#jobWashEnabled').checked = job ? !!job.washEnabled : true;
     $('#jobFormError').textContent = '';
     toggleJobMode();
     showModal('jobModal');
@@ -1528,6 +1948,7 @@
       cron: $('#jobCron').value.trim(), enabled: $('#jobEnabled').checked,
       deleteSource: $('#jobDeleteSource').checked, cleanupDirs: $('#jobCleanupDirs').checked,
       externalGate: $('#jobExternalGate').checked, skipExistingCas: $('#jobSkipExisting').checked,
+      washEnabled: $('#jobWashEnabled').checked,
     };
     try {
       if (id) await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'PUT', body: payload });

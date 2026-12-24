@@ -49,10 +49,10 @@ func TestMultiAccountSelectionAndIsolation(t *testing.T) {
 	if _, err := e.QuarkForJob(&store.Job{QuarkAccountID: 9999}); err == nil {
 		t.Fatal("missing explicit account must error instead of silently falling back")
 	}
-	// Legacy job id 0 still falls back to default client.
+	// Job with id 0 falls back to the first managed account client.
 	q0, err := e.QuarkForJob(&store.Job{})
-	if err != nil || q0 != e.Quark() {
-		t.Fatalf("legacy fallback = %v err=%v", q0, err)
+	if err != nil || q0 == nil || q0.Cookie() != "__puus=legacy" {
+		t.Fatalf("default account fallback = %v err=%v", q0, err)
 	}
 	// Editing the account's cookie updates the cached account client.
 	if err := st.SetCloudAccountQuarkCookie(id2, "__puus=rotated"); err != nil {

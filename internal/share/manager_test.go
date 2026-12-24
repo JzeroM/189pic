@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/dedupe"
 	"github.com/JzeroM/189pic/internal/logx"
+	"github.com/JzeroM/189pic/internal/media"
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
 )
@@ -636,21 +638,40 @@ func TestIgnoreExtensionUsesRenamedStemAndLargerFile(t *testing.T) {
 	}
 }
 
-func TestIgnoreExtensionOffKeepsBothExtensions(t *testing.T) {
+func TestIgnoreExtensionOffUsesExtensionPriorityAndKeepsOne(t *testing.T) {
 	m, st, fq, _ := newShareTestEnv(t)
 	fq.children["SF"] = nil
-	fq.addShareFile("SF", "A1", "E01.mp4", 100)
-	fq.addShareFile("SF", "A2", "E01.mkv", 300)
-	fq.shareByFID["A1"] = fakeEntry{FID: "A1", Name: "E01.mp4", Size: 100, Token: "t"}
-	fq.shareByFID["A2"] = fakeEntry{FID: "A2", Name: "E01.mkv", Size: 300, Token: "t"}
+	fq.addShareFile("SF", "A1", "E01.mkv", 200)
+	fq.addShareFile("SF", "A2", "E01.mp4", 200)
 	id, _ := st.SaveShareTask(&store.ShareTask{
 		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ign2",
 		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
 		IgnoreExtension: false,
 	})
 	res, err := m.CheckNow(context.Background(), id)
-	if err != nil || res.Saved != 2 {
+	if err != nil || res.Saved != 1 || res.Skipped < 1 {
 		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "E01.mp4" {
+		t.Fatalf("saved = %+v", saved)
+	}
+	// Without ignoring extension, larger size still beats extension priority.
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "B1", "E02.mkv", 500)
+	fq.addShareFile("SF", "B2", "E02.mp4", 100)
+	id2, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集2", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ign3",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: false,
+	})
+	res, err = m.CheckNow(context.Background(), id2)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("res2=%+v err=%v", res, err)
+	}
+	saved, _ = st.ShareSavedList(id2)
+	if len(saved) != 1 || saved[0].FileName != "E02.mkv" {
+		t.Fatalf("saved2 = %+v", saved)
 	}
 }
 
@@ -682,7 +703,7 @@ func TestIgnoreExtensionExtensionPriorityOnEqualSize(t *testing.T) {
 	id, _ := st.SaveShareTask(&store.ShareTask{
 		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ignp",
 		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
-		IgnoreExtension: true,
+		IgnoreExtension: false,
 	})
 	res, err := m.CheckNow(context.Background(), id)
 	if err != nil || res.Saved != 1 || res.Skipped < 1 {
@@ -691,6 +712,129 @@ func TestIgnoreExtensionExtensionPriorityOnEqualSize(t *testing.T) {
 	saved, _ := st.ShareSavedList(id)
 	if len(saved) != 1 || saved[0].FileName != "E02.mp4" || saved[0].SavedName != "E02.mp4" {
 		t.Fatalf("saved = %+v", saved)
+	}
+	// IgnoreExtension=true skips the extension category; equal size/quality ties randomly.
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "Q1", "E03.mkv", 200)
+	fq.addShareFile("SF", "Q2", "E03.mp4", 200)
+	id2, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集3", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ignp2",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: true,
+	})
+	old := candidateRandIntn
+	candidateRandIntn = func(n int) int { return 0 }
+	defer func() { candidateRandIntn = old }()
+	res, err = m.CheckNow(context.Background(), id2)
+	if err != nil || res.Saved != 1 || res.Skipped < 1 {
+		t.Fatalf("res2=%+v err=%v", res, err)
+	}
+	saved, _ = st.ShareSavedList(id2)
+	if len(saved) != 1 || (saved[0].FileName != "E03.mkv" && saved[0].FileName != "E03.mp4") {
+		t.Fatalf("saved2 = %+v", saved)
+	}
+}
+
+func TestGlobalDedupePriorityConfigChangesResult(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "G1", "E04.2160p.mp4", 100)
+	fq.addShareFile("SF", "G2", "E04.1080p.mp4", 500)
+	task := &store.ShareTask{
+		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/cfg1",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: true, IgnoreExtension: true,
+		RenameTemplate: `{title}.S{season:02}E{episode:02}.{ext}`,
+	}
+	id, _ := st.SaveShareTask(task)
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "E04.2160p.mp4" {
+		t.Fatalf("default priority saved=%+v", saved)
+	}
+	// Reorder resolution tags so 1080p wins, use a fresh task/save path and rerun.
+	cfg := dedupe.Default()
+	cfg.Quality.Groups[dedupe.KeyResolution] = []string{"1080p/FHD", "4K/2160p/UHD"}
+	if err := st.UpdateConfig(func(c *store.Config) { c.DedupePriority = &cfg }); err != nil {
+		t.Fatal(err)
+	}
+	task2 := *task
+	task2.ID = 0
+	task2.SavePath = "/cfg2"
+	id2, _ := st.SaveShareTask(&task2)
+	res, err = m.CheckNow(context.Background(), id2)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("res2=%+v err=%v", res, err)
+	}
+	saved, _ = st.ShareSavedList(id2)
+	if len(saved) != 1 || saved[0].FileName != "E04.1080p.mp4" {
+		t.Fatalf("custom priority saved=%+v", saved)
+	}
+}
+
+func TestRenameTitlePriority(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "T1", "Filename.Title.S01E01.mkv", 100)
+	base := store.ShareTask{
+		Name: "任务标题", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/tit1",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: true,
+		RenameTemplate: `{title}.S{season:02}E{episode:02}.{ext}`,
+	}
+	// Task name beats parsed filename title.
+	id, _ := st.SaveShareTask(&base)
+	if res, err := m.CheckNow(context.Background(), id); err != nil || res.Saved != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].SavedName != "任务标题.S01E01.mkv" {
+		t.Fatalf("task-name saved=%+v", saved)
+	}
+	// TMDB title overrides task name.
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "T2", "Filename.Title.S01E01.mkv", 100)
+	tmdbTask := base
+	tmdbTask.SavePath = "/tit2"
+	tmdbTask.TmdbID = 123
+	tmdbTask.TmdbTitle = "TMDB标题"
+	tmdbTask.TmdbOriginalTitle = "TMDB Original"
+	id2, _ := st.SaveShareTask(&tmdbTask)
+	if res, err := m.CheckNow(context.Background(), id2); err != nil || res.Saved != 1 {
+		t.Fatalf("res2=%+v err=%v", res, err)
+	}
+	saved, _ = st.ShareSavedList(id2)
+	if len(saved) != 1 || saved[0].SavedName != "TMDB标题.S01E01.mkv" {
+		t.Fatalf("tmdb saved=%+v", saved)
+	}
+	// Empty task name falls back to parsed filename title.
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "T3", "Filename.Title.S01E01.mkv", 100)
+	fallback := base
+	fallback.Name = ""
+	fallback.SavePath = "/tit3"
+	id3, _ := st.SaveShareTask(&fallback)
+	if res, err := m.CheckNow(context.Background(), id3); err != nil || res.Saved != 1 {
+		t.Fatalf("res3=%+v err=%v", res, err)
+	}
+	saved, _ = st.ShareSavedList(id3)
+	if len(saved) != 1 || saved[0].SavedName != "Filename.Title.S01E01.mkv" {
+		t.Fatalf("fallback saved=%+v", saved)
+	}
+	// TMDB original title is exposed via original_title token.
+	info := media.Info{Title: "Parsed", OriginalTitle: "ParsedOrig"}
+	got := renameInfoForTask(&store.ShareTask{TmdbID: 1, TmdbTitle: "TMDB", TmdbOriginalTitle: "TMDB Orig"}, info)
+	if got.Title != "TMDB" || got.OriginalTitle != "TMDB Orig" {
+		t.Fatalf("tmdb info=%+v", got)
+	}
+	got = renameInfoForTask(&store.ShareTask{Name: "任务"}, info)
+	if got.Title != "任务" || got.OriginalTitle != "ParsedOrig" {
+		t.Fatalf("task info=%+v", got)
+	}
+	got = renameInfoForTask(&store.ShareTask{}, info)
+	if got.Title != "Parsed" || got.OriginalTitle != "ParsedOrig" {
+		t.Fatalf("fallback info=%+v", got)
 	}
 }
 

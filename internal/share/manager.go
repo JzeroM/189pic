@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/JzeroM/189pic/internal/dedupe"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/media"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -319,6 +320,22 @@ type plannedFile struct {
 	desired string
 }
 
+// renameInfoForTask resolves {title}/{original_title}: TMDB title overrides
+// task name; task name overrides parsed title; parsed title is the fallback.
+func renameInfoForTask(t *store.ShareTask, info media.Info) media.Info {
+	out := info
+	if t == nil {
+		return out
+	}
+	if t.TmdbID > 0 && strings.TrimSpace(t.TmdbTitle) != "" {
+		out.Title = strings.TrimSpace(t.TmdbTitle)
+		out.OriginalTitle = strings.TrimSpace(t.TmdbOriginalTitle)
+	} else if strings.TrimSpace(t.Name) != "" {
+		out.Title = strings.TrimSpace(t.Name)
+	}
+	return out
+}
+
 func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error) {
 	var res Result
 	q := m.quarkForTask(t)
@@ -546,23 +563,22 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		return res, err
 	}
 	existingKeys := map[string]bool{}
-	if t.IgnoreExtension {
-		savedList, _ := m.st.ShareSavedList(t.ID)
-		sp := strings.TrimSuffix(t.SavePath, "/")
-		for _, sr := range savedList {
-			rel := strings.TrimPrefix(sr.DstPath, sp)
-			rel = strings.TrimPrefix(rel, "/")
-			dir := path.Dir(rel)
-			if dir == "." {
-				dir = ""
-			}
-			name := sr.SavedName
-			if name == "" {
-				name = sr.FileName
-			}
-			existingKeys[targetDedupeKey(dir, name)] = true
+	savedList, _ := m.st.ShareSavedList(t.ID)
+	sp := strings.TrimSuffix(t.SavePath, "/")
+	for _, sr := range savedList {
+		rel := strings.TrimPrefix(sr.DstPath, sp)
+		rel = strings.TrimPrefix(rel, "/")
+		dir := path.Dir(rel)
+		if dir == "." {
+			dir = ""
 		}
+		name := sr.SavedName
+		if name == "" {
+			name = sr.FileName
+		}
+		existingKeys[targetDedupeKey(dir, name)] = true
 	}
+	priority := dedupe.Resolve(m.st.Config().DedupePriority)
 	var candidates []plannedFile
 	seq := totalSaved
 	seqBySeason := map[int]int{}
@@ -571,7 +587,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		seqBySeason[sf.season]++
 		desired := sf.entry.Name
 		if hasRename {
-			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: sf.info}
+			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info)}
 			newName, matched, aerr := rule.ApplyWithContext(sf.entry.Name, ctxRule)
 			if aerr != nil {
 				m.logs.Warn(0, "分享任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)
@@ -582,17 +598,15 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				desired = newName
 			}
 		}
-		if t.IgnoreExtension {
-			key := targetDedupeKey(sf.targetRelDir, desired)
-			if existingKeys[key] {
-				res.Skipped++
-				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, desired)
-				continue
-			}
+		key := targetDedupeKey(sf.targetRelDir, desired)
+		if existingKeys[key] {
+			res.Skipped++
+			m.logs.Info(0, "分享任务「%s」重复优先级：已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, desired)
+			continue
 		}
 		candidates = append(candidates, plannedFile{sf: sf, desired: desired})
 	}
-	if t.IgnoreExtension && len(candidates) > 1 {
+	if len(candidates) > 1 {
 		groups := map[string][]plannedFile{}
 		var keys []string
 		for _, pf := range candidates {
@@ -605,14 +619,14 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		var chosen []plannedFile
 		for _, key := range keys {
 			grp := groups[key]
-			best := bestCandidateIndex(grp)
+			best := bestCandidateIndex(priority, t.IgnoreExtension, grp)
 			chosen = append(chosen, grp[best])
 			for i, pf := range grp {
 				if i == best {
 					continue
 				}
 				res.Skipped++
-				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后前缀相同，按质量/大小/扩展名优先级保留 %s → %s（%d），跳过 %s → %s（%d）",
+				m.logs.Info(0, "分享任务「%s」重复优先级：前缀相同，保留 %s → %s（%d），跳过 %s → %s（%d）",
 					t.Name, grp[best].sf.entry.Name, grp[best].desired, grp[best].sf.entry.Size, pf.sf.entry.Name, pf.desired, pf.sf.entry.Size)
 			}
 		}

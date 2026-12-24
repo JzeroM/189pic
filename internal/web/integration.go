@@ -395,9 +395,9 @@ func (s *Server) quarkByAccount(accountID int64) (*quark.Client, error) {
 		}
 		return q, nil
 	}
-	q := s.engine.Quark()
+	q := s.engine.DefaultQuark()
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
-		return nil, errors.New("未配置夸克 Cookie")
+		return nil, errors.New("未配置夸克账号")
 	}
 	return q, nil
 }
@@ -417,7 +417,7 @@ func (s *Server) tianyiByAccount(accountID int64) (*cloud189.Client, error) {
 		}
 		return c, nil
 	}
-	c := s.engine.Tianyi()
+	c := s.engine.DefaultTianyi()
 	if c == nil || !c.LoggedIn() {
 		return nil, errors.New("天翼账号未登录")
 	}
@@ -552,4 +552,37 @@ func (s *Server) integrationDeleteProgress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func normalizeWashBytes(n int64) int64 {
+	const minWash, maxWash, defWash int64 = 19, 1 << 20, 4096
+	if n == 0 {
+		return defWash
+	}
+	if n < minWash {
+		return minWash
+	}
+	if n > maxWash {
+		return maxWash
+	}
+	return n
+}
+
+func (s *Server) integrationGetWashSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"washBytes": normalizeWashBytes(s.st.Config().WashBytes)})
+}
+
+func (s *Server) integrationPutWashSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WashBytes int64 `json:"washBytes"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	n := normalizeWashBytes(req.WashBytes)
+	if err := s.st.UpdateConfig(func(c *store.Config) { c.WashBytes = n }); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "washBytes": n})
 }

@@ -38,10 +38,6 @@ type Server struct {
 	secret []byte
 	mux    *http.ServeMux
 
-	authMu  sync.Mutex
-	pwdAuth *passwordAuth
-	qrAuth  *cloud189.Client
-
 	acctMu   sync.Mutex
 	pwdAuths map[int64]*passwordAuth
 	qrAuths  map[int64]*cloud189.Client
@@ -116,16 +112,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.auth(s.getSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.auth(s.saveSettings))
 	s.mux.HandleFunc("POST /api/password", s.auth(s.changePassword))
-	s.mux.HandleFunc("POST /api/quark/test", s.auth(s.testQuark))
-	s.mux.HandleFunc("POST /api/tianyi/login", s.auth(s.loginTianyi))
-	s.mux.HandleFunc("POST /api/tianyi/qr/start", s.auth(s.startTianyiQR))
-	s.mux.HandleFunc("POST /api/tianyi/qr/poll", s.auth(s.pollTianyiQR))
 
 	s.mux.HandleFunc("GET /api/browse", s.auth(s.browse))
 	s.mux.HandleFunc("POST /api/speedtest", s.auth(s.speedTest))
 
 	s.mux.HandleFunc("POST /api/integration/token", s.auth(s.rotateIntegrationToken))
 	s.mux.HandleFunc("GET /api/integration/v1/health", s.integrationAuth(s.integrationHealth))
+	s.mux.HandleFunc("GET /api/integration/v1/settings/wash", s.integrationAuth(s.integrationGetWashSettings))
+	s.mux.HandleFunc("PUT /api/integration/v1/settings/wash", s.integrationAuth(s.integrationPutWashSettings))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs", s.integrationAuth(s.integrationJobs))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs", s.integrationAuth(s.integrationCreateJob))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationGetJob))
@@ -259,9 +253,17 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"recentRuns":      runs,
 		"summary":         map[string]any{"jobs": jobCount, "runs": runCount, "files": okFiles, "bytes": bytes},
 		"defaultPassword": bcrypt.CompareHashAndPassword([]byte(cfg.AdminPasswordHash), []byte("admin")) == nil,
-		"quarkReady":      strings.TrimSpace(cfg.QuarkCookie) != "",
-		"tianyiReady":     s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
+		"quarkReady":      quarkReady(s.engine.DefaultQuark()),
+		"tianyiReady":     tianyiReady(s.engine.DefaultTianyi()),
 	})
+}
+
+func quarkReady(q *quark.Client) bool {
+	return q != nil && strings.TrimSpace(q.Cookie()) != ""
+}
+
+func tianyiReady(c *cloud189.Client) bool {
+	return c != nil && c.LoggedIn()
 }
 
 type capacityView struct {
@@ -280,7 +282,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	qdone := make(chan struct{})
 	go func() {
 		defer close(qdone)
-		if q := s.engine.Quark(); q != nil && q.Cookie() != "" {
+		if q := s.engine.DefaultQuark(); q != nil && q.Cookie() != "" {
 			quarkCap, quarkErr = q.Capacity(ctx)
 		} else {
 			quarkErr = errors.New("未配置夸克 Cookie")
@@ -291,7 +293,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	cdone := make(chan struct{})
 	go func() {
 		defer close(cdone)
-		if c := s.engine.Tianyi(); c != nil && c.LoggedIn() {
+		if c := s.engine.DefaultTianyi(); c != nil && c.LoggedIn() {
 			c189Cap, c189Err = c.Capacity(ctx)
 		} else {
 			c189Err = errors.New("天翼账号未登录")
@@ -374,6 +376,7 @@ type jobInput struct {
 	SkipExistingCAS bool   `json:"skipExistingCas"`
 	CleanupDirs     bool   `json:"cleanupDirs"`
 	ExternalGate    bool   `json:"externalGate"`
+	WashEnabled     bool   `json:"washEnabled"`
 	Threads         int    `json:"threads"`
 }
 
@@ -454,6 +457,7 @@ func (in *jobInput) validate() (store.Job, error) {
 		SkipExistingCAS: in.SkipExistingCAS,
 		CleanupDirs:     in.CleanupDirs,
 		ExternalGate:    in.ExternalGate,
+		WashEnabled:     in.WashEnabled,
 		Threads:         threads,
 	}, nil
 }
@@ -746,9 +750,6 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"quarkCookie":         cfg.QuarkCookie,
-		"tianyiUsername":      cfg.TianyiUsername,
-		"tianyiPassword":      cfg.TianyiPassword,
 		"streamWindow":        cfg.StreamWindow,
 		"memBudgetMB":         cfg.MemBudgetMB,
 		"minFreeMemMB":        cfg.MinFreeMemMB,
@@ -759,10 +760,6 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"failCooldownMinutes": cfg.FailCooldownMinutes,
 		"readConcurrency":     cfg.ReadConcurrency,
 		"integrationToken":    cfg.IntegrationToken,
-		"washEnabled":         cfg.WashEnabled,
-		"washBytes":           cfg.WashBytes,
-		"tianyiLoggedIn":      s.engine.Tianyi() != nil && s.engine.Tianyi().LoggedIn(),
-		"tianyiAccount":       tokenLoginName(cfg.TianyiToken),
 		"defaultExts":         "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
 		"casFormat":           "base64(JSON{name,size,md5,sliceMd5,slice_size,create_time})",
 	})
@@ -777,37 +774,20 @@ func tokenLoginName(t *cloud189.Token) string {
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		QuarkCookie         *string `json:"quarkCookie"`
-		TianyiUsername      *string `json:"tianyiUsername"`
-		TianyiPassword      *string `json:"tianyiPassword"`
-		StreamWindow        *int    `json:"streamWindow"`
-		MemBudgetMB         *int    `json:"memBudgetMB"`
-		MinFreeMemMB        *int    `json:"minFreeMemMB"`
-		MaxConn             *int    `json:"maxConn"`
-		DownLimitKbps       *int    `json:"downLimitKbps"`
-		UpLimitKbps         *int    `json:"upLimitKbps"`
-		FileParallel        *int    `json:"fileParallel"`
-		FailCooldownMinutes *int    `json:"failCooldownMinutes"`
-		ReadConcurrency     *int    `json:"readConcurrency"`
-		WashEnabled         *bool   `json:"washEnabled"`
-		WashBytes           *int64  `json:"washBytes"`
+		StreamWindow        *int `json:"streamWindow"`
+		MemBudgetMB         *int `json:"memBudgetMB"`
+		MinFreeMemMB        *int `json:"minFreeMemMB"`
+		MaxConn             *int `json:"maxConn"`
+		DownLimitKbps       *int `json:"downLimitKbps"`
+		UpLimitKbps         *int `json:"upLimitKbps"`
+		FileParallel        *int `json:"fileParallel"`
+		FailCooldownMinutes *int `json:"failCooldownMinutes"`
+		ReadConcurrency     *int `json:"readConcurrency"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	old := s.st.Config()
 	if err := s.st.UpdateConfig(func(c *store.Config) {
-		if req.QuarkCookie != nil {
-			c.QuarkCookie = strings.TrimSpace(*req.QuarkCookie)
-		}
-		if req.TianyiUsername != nil && strings.TrimSpace(*req.TianyiUsername) != old.TianyiUsername {
-			c.TianyiUsername = strings.TrimSpace(*req.TianyiUsername)
-			c.TianyiToken = nil
-		}
-		if req.TianyiPassword != nil && *req.TianyiPassword != old.TianyiPassword {
-			c.TianyiPassword = *req.TianyiPassword
-			c.TianyiToken = nil
-		}
 		if req.StreamWindow != nil {
 			n := *req.StreamWindow
 			if n < 0 {
@@ -892,32 +872,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			c.ReadConcurrency = n
 		}
-		if req.WashEnabled != nil {
-			c.WashEnabled = *req.WashEnabled
-		}
-		if req.WashBytes != nil {
-			n := *req.WashBytes
-			const (
-				minWashBytes     int64 = 19
-				maxWashBytes     int64 = 1 << 20
-				defaultWashBytes int64 = 4096
-			)
-			switch {
-			case n <= 0:
-				n = defaultWashBytes
-			case n < minWashBytes:
-				n = minWashBytes
-			case n > maxWashBytes:
-				n = maxWashBytes
-			}
-			c.WashBytes = n
-		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.syncLegacyDefaultAccounts(req.QuarkCookie != nil, req.TianyiUsername != nil || req.TianyiPassword != nil)
-	s.engine.ReloadClients()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -950,161 +908,6 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-func (s *Server) testQuark(w http.ResponseWriter, r *http.Request) {
-	q := s.engine.Quark()
-	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
-		writeErr(w, http.StatusBadRequest, "请先填写夸克 Cookie")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	entries, err := q.List(ctx, quark.DriveRoot)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "夸克 Cookie 无效: "+err.Error())
-		return
-	}
-	cap, _ := q.Capacity(ctx)
-	resp := map[string]any{"ok": true, "entries": len(entries)}
-	if cap != nil {
-		resp["total"] = cap.Total
-		resp["used"] = cap.Used
-	}
-	writeJSON(w, resp)
-}
-
-func (s *Server) loginTianyi(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Captcha  string `json:"captcha"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	req.Username = strings.TrimSpace(req.Username)
-	cfg := s.st.Config()
-	if req.Username == "" {
-		req.Username = cfg.TianyiUsername
-	}
-	if req.Password == "" {
-		req.Password = cfg.TianyiPassword
-	}
-	if req.Username == "" || req.Password == "" {
-		writeErr(w, http.StatusBadRequest, "请输入天翼账号和密码")
-		return
-	}
-
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	if s.pwdAuth == nil || s.pwdAuth.username != req.Username || s.pwdAuth.password != req.Password {
-		s.pwdAuth = &passwordAuth{
-			client:   s.newAuthClient(req.Username, req.Password),
-			username: req.Username,
-			password: req.Password,
-		}
-	}
-	client := s.pwdAuth.client
-
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	if err := client.Login(ctx, strings.TrimSpace(req.Captcha)); err != nil {
-		var capErr *cloud189.CaptchaRequired
-		if errors.As(err, &capErr) {
-			// Keep the same login session so the code shown now stays valid.
-			writeJSONStatus(w, http.StatusBadRequest, map[string]any{
-				"error":   "请输入验证码",
-				"captcha": capErr.Image,
-			})
-			return
-		}
-		s.pwdAuth = nil
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.pwdAuth = nil
-	if err := s.st.UpdateConfig(func(c *store.Config) {
-		c.TianyiUsername = req.Username
-		c.TianyiPassword = req.Password
-		if tok := client.Token(); tok != nil {
-			c.TianyiToken = tok
-		}
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.syncLegacyDefaultAccounts(false, true)
-	s.engine.ReloadClients()
-	token := client.Token()
-	name := req.Username
-	if token != nil && token.LoginName != "" {
-		name = token.LoginName
-	}
-	writeJSON(w, map[string]any{"ok": true, "account": name})
-}
-
-func (s *Server) startTianyiQR(w http.ResponseWriter, r *http.Request) {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	client := s.newAuthClient("", "")
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
-	image, err := client.StartQRLogin(ctx)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.qrAuth = client
-	writeJSON(w, map[string]any{"image": image})
-}
-
-func (s *Server) pollTianyiQR(w http.ResponseWriter, r *http.Request) {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	if s.qrAuth == nil {
-		writeErr(w, http.StatusBadRequest, "二维码已失效，请重新获取")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	state, err := s.qrAuth.PollQRLogin(ctx)
-	if err != nil {
-		s.qrAuth = nil
-		writeJSONStatus(w, http.StatusBadRequest, map[string]any{
-			"status":  state.Status,
-			"message": state.Message,
-			"error":   err.Error(),
-		})
-		return
-	}
-	switch state.Status {
-	case "success":
-		account := state.Account
-		if account != "" {
-			_ = s.st.UpdateConfig(func(c *store.Config) {
-				if strings.TrimSpace(c.TianyiUsername) == "" {
-					c.TianyiUsername = account
-				}
-			})
-		}
-		s.qrAuth = nil
-		_ = s.syncLegacyDefaultAccounts(false, true)
-		s.engine.ReloadClients()
-	case "expired":
-		s.qrAuth = nil
-	}
-	writeJSON(w, state)
-}
-
-func (s *Server) newAuthClient(username, password string) *cloud189.Client {
-	return cloud189.New(cloud189.Options{
-		Username: username,
-		Password: password,
-		OnToken: func(t cloud189.Token) {
-			_ = s.st.SetTianyiToken(t)
-		},
-	})
-}
-
 // --- browse ---
 
 func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
@@ -1118,9 +921,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	if path != "" {
 		switch cloud {
 		case "quark":
-			q := s.engine.Quark()
+			q := s.engine.DefaultQuark()
 			if q == nil || q.Cookie() == "" {
-				writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
+				writeErr(w, http.StatusBadRequest, "未配置夸克账号")
 				return
 			}
 			resolved, err := q.ResolvePath(ctx, path)
@@ -1130,7 +933,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 			}
 			fid = resolved
 		case "tianyi":
-			c := s.engine.Tianyi()
+			c := s.engine.DefaultTianyi()
 			if c == nil || !c.LoggedIn() {
 				writeErr(w, http.StatusBadRequest, "天翼账号未登录")
 				return
@@ -1158,9 +961,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		if fid == "" {
 			fid = quark.DriveRoot
 		}
-		q := s.engine.Quark()
+		q := s.engine.DefaultQuark()
 		if q == nil || q.Cookie() == "" {
-			writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
+			writeErr(w, http.StatusBadRequest, "未配置夸克账号")
 			return
 		}
 		entries, err := q.List(ctx, fid)
@@ -1175,7 +978,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		if fid == "" {
 			fid = cloud189.RootID
 		}
-		c := s.engine.Tianyi()
+		c := s.engine.DefaultTianyi()
 		if c == nil || !c.LoggedIn() {
 			writeErr(w, http.StatusBadRequest, "天翼账号未登录")
 			return

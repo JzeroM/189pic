@@ -84,6 +84,8 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, _ := s.st.TransferNode(id)
+	// Push the workbench wash settings to the new node (best effort).
+	_ = s.pushWashBytesToNodes(normalizeWashBytes(s.st.Config().WashBytes))
 	writeJSON(w, map[string]any{"id": id, "node": s.nodeViewOf(*got)})
 }
 

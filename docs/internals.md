@@ -90,7 +90,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 
 - 夸克分享接口：`POST /share/sharepage/token` 换 stoken、`GET /share/sharepage/detail` 分页列目录、`POST /share/sharepage/save` 转存并轮询 `/task` 取 `save_as.save_as_top_fids`；目录自动创建用 `POST /file`（逐级），重命名用 `POST /file/rename`；分享接口使用 `drive-pc.quark.cn`。
 - 转存任务（`internal/share`）：按 `share_tasks` 表配置间隔调度（类似同步任务 watch loop），每次递归遍历分享、按扩展名筛选、用 `share_saved(task_id, src_fid)` 去重；根目录只有一个文件夹时自动展开；目标目录按子目录镜像自动创建，保存后按命名规则重命名并记录实际文件名；已有同名目标文件跳过；支持立即检查、停止、重置记录、失败状态记录。
-- 重命名（`internal/rename`）：`Rule.Apply` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；批量服务先递归列目录生成预览与冲突检测，再执行重命名；`{seq}` 在分享任务中从已转存数量继续递增。
+- 重命名（`internal/rename`）：`Rule.ApplyWithContext` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；`{seq}` 在分享任务中从已转存数量继续递增。分享任务中 `{title}` 优先取 TMDB 标题，其次任务名称，为空时回退文件名/目录/字幕组识别标题；`{original_title}` 优先 TMDB 原名，否则保留识别原名。
 
 
 ## 媒体识别、模板社区与追更快照
@@ -100,9 +100,9 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除任务不删除快照。
-- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。
+- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。传输模块设置页不再配置网盘凭证与洗码，账号统一在工作台「账号管理」维护（`cloud_accounts`）；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。
 
-- 忽略扩展名：先按扩展名过滤并在应用生效模板后得到目标文件名，按「目标相对目录 + 目标文件名主干」分组，只保留一个；优先级为命名质量（分辨率/HDR/位深/片源/帧率/音轨）＞实际字节大小＞扩展名（mp4＞mkv＞ts…），完全相同时随机保留一个；已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
+- 重复优先级（`internal/dedupe`）：全局配置保存于 `Config.DedupePriority`；同目标目录、重命名后同主干文件始终归为一组只保留一个。大类固定 质量＞字节＞扩展名；质量小类 `order` 与各组别名标签（`/` 分隔同义别名共享同一排名）均可拖拽排序，匹配前去除扩展名并按 token/连续别名序列归一化匹配；字节支持 desc/asc；任务勾选 `IgnoreExtension` 时跳过扩展名大类，否则按扩展名标签顺序比较；全部相同随机保留。已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
 - 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；创建启用任务会立即触发首次检查。
 - 重新追更：`reopen_pending=1` 时进度保留但完成态强制为等待新集（黄色 99% 上限），检查到新转存文件后清除；重置转存记录清空 share_saved 并清 manual/reopen 状态，归档快照保留。
 

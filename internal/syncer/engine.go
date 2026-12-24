@@ -350,8 +350,39 @@ func (e *Engine) initTianyiAccounts() {
 	}
 }
 
-// QuarkForJob picks the job's bound Quark account, falling back to the legacy
-// default for old rows whose account id is zero.
+func (e *Engine) defaultCloudAccount(provider string) *store.CloudAccount {
+	list, err := e.st.CloudAccounts(provider)
+	if err != nil || len(list) == 0 {
+		return nil
+	}
+	a := list[0]
+	return &a
+}
+
+// DefaultQuark returns the first managed Quark account client, or the legacy
+// default client when no managed account exists (testing/old databases).
+func (e *Engine) DefaultQuark() *quark.Client {
+	if a := e.defaultCloudAccount("quark"); a != nil {
+		if q := e.QuarkForAccount(a.ID); q != nil {
+			return q
+		}
+	}
+	return e.Quark()
+}
+
+// DefaultTianyi returns the first managed Tianyi account client, or the
+// legacy default client when no managed account exists.
+func (e *Engine) DefaultTianyi() *cloud189.Client {
+	if a := e.defaultCloudAccount("tianyi"); a != nil {
+		if c := e.TianyiForAccount(a.ID); c != nil {
+			return c
+		}
+	}
+	return e.Tianyi()
+}
+
+// QuarkForJob picks the job's bound Quark account, falling back to the first
+// managed account then the legacy client when account id is zero.
 func (e *Engine) QuarkForJob(job *store.Job) (*quark.Client, error) {
 	if job != nil && job.QuarkAccountID > 0 {
 		q := e.QuarkForAccount(job.QuarkAccountID)
@@ -360,10 +391,15 @@ func (e *Engine) QuarkForJob(job *store.Job) (*quark.Client, error) {
 		}
 		return q, nil
 	}
-	return e.Quark(), nil
+	q := e.DefaultQuark()
+	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+		return nil, fmt.Errorf("任务未绑定夸克账号，请在工作台账号管理中绑定后重试")
+	}
+	return q, nil
 }
 
-// TianyiForJob picks the job's bound Tianyi account.
+// TianyiForJob picks the job's bound Tianyi account, falling back to the
+// first managed account then the legacy client when account id is zero.
 func (e *Engine) TianyiForJob(job *store.Job) (*cloud189.Client, error) {
 	if job != nil && job.TianyiAccountID > 0 {
 		c := e.TianyiForAccount(job.TianyiAccountID)
@@ -372,7 +408,11 @@ func (e *Engine) TianyiForJob(job *store.Job) (*cloud189.Client, error) {
 		}
 		return c, nil
 	}
-	return e.Tianyi(), nil
+	c := e.DefaultTianyi()
+	if c == nil {
+		return nil, fmt.Errorf("任务未绑定天翼账号，请在工作台账号管理中绑定后重试")
+	}
+	return c, nil
 }
 
 // CheckDirsForJob validates source/target directories using the job's bound

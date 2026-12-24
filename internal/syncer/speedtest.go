@@ -56,9 +56,7 @@ func (c *countingReaderNet) Read(p []byte) (int, error) {
 
 // SpeedTest probes both cloud directions for ~speedTestWindow each.
 func (e *Engine) SpeedTest(ctx context.Context) (*SpeedReport, error) {
-	e.mu.Lock()
-	q, c := e.quarkCli, e.c189
-	e.mu.Unlock()
+	q, c := e.DefaultQuark(), e.DefaultTianyi()
 	rep := &SpeedReport{}
 	if q == nil || len(q.Cookie()) == 0 {
 		return nil, fmt.Errorf("未配置夸克 Cookie")

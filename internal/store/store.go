@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/dedupe"
 
 	_ "modernc.org/sqlite"
 )
@@ -89,9 +90,12 @@ type Config struct {
 	// tail (Beijing timestamp + filler) is appended to every uploaded video
 	// so the entity, digests and .cas describe the washed file. Off by default.
 	WashEnabled bool `json:"washEnabled"`
-	// WashBytes is the appended tail length used when WashEnabled is true.
+	// WashBytes is the appended tail length used when a job enables washing.
 	// 0/out-of-range values fall back to wash.DefaultTailBytes.
 	WashBytes int64 `json:"washBytes"`
+	// DedupePriority holds the workbench global duplicate priority used by
+	// share tasks. nil means built-in defaults.
+	DedupePriority *dedupe.Config `json:"dedupePriority,omitempty"`
 }
 
 // Job is a sync task.
@@ -130,6 +134,9 @@ type Job struct {
 	// complete through the integration API; then only CAS-completed files are
 	// removed. Disabled = simple deterministic delete-after-CAS behaviour.
 	ExternalGate bool `json:"externalGate"`
+	// WashEnabled turns on in-stream fingerprint washing for this job using
+	// the configured tail length.
+	WashEnabled bool `json:"washEnabled"`
 	// Paused marks a job stopped by the user: automatic triggers stay off
 	// until the user runs it again ("立即运行").
 	Paused    bool      `json:"paused"`
@@ -249,6 +256,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   skip_existing_cas INTEGER NOT NULL DEFAULT 1,
   paused INTEGER NOT NULL DEFAULT 0,
   external_gate INTEGER NOT NULL DEFAULT 0,
+  wash_enabled INTEGER NOT NULL DEFAULT 0,
   threads INTEGER NOT NULL DEFAULT 3,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -298,6 +306,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'quark'`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN tianyi_account_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN wash_enabled INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN rapid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN download_speed INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE run_items ADD COLUMN upload_speed INTEGER NOT NULL DEFAULT 0`)
@@ -520,7 +529,7 @@ func (s *Store) SetTianyiToken(t cloud189.Token) error {
 func (s *Store) Jobs() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT id, name, kind, quark_account_id, tianyi_account_id, enabled, source_path, target_path, exts, include_rules, file_parallel,
 		trigger_mode, cron, interval_minutes,
-		delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at FROM jobs ORDER BY id`)
+		delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, wash_enabled, threads, created_at, updated_at FROM jobs ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -528,11 +537,11 @@ func (s *Store) Jobs() ([]Job, error) {
 	var out []Job
 	for rows.Next() {
 		var j Job
-		var enabled, del, skip, cleanup, paused, extGate int
+		var enabled, del, skip, cleanup, paused, extGate, wash int
 		var created, updated int64
 		if err := rows.Scan(&j.ID, &j.Name, &j.Kind, &j.QuarkAccountID, &j.TianyiAccountID, &enabled, &j.SourcePath, &j.TargetPath, &j.Exts, &j.IncludeRules, &j.FileParallel,
 			&j.TriggerMode, &j.Cron, &j.IntervalMinutes,
-			&del, &skip, &cleanup, &paused, &extGate, &j.Threads, &created, &updated); err != nil {
+			&del, &skip, &cleanup, &paused, &extGate, &wash, &j.Threads, &created, &updated); err != nil {
 			return nil, err
 		}
 		if j.Kind == "" {
@@ -544,6 +553,7 @@ func (s *Store) Jobs() ([]Job, error) {
 		j.CleanupDirs = cleanup == 1
 		j.Paused = paused == 1
 		j.ExternalGate = extGate == 1
+		j.WashEnabled = wash == 1
 		if j.TriggerMode == "" {
 			j.TriggerMode = "cron"
 		}
@@ -574,7 +584,10 @@ func (s *Store) Job(id int64) (*Job, error) {
 // SaveJob inserts or updates a job.
 func (s *Store) SaveJob(j *Job) (int64, error) {
 	now := time.Now().Unix()
-	enabled, del, skip, paused, extGate := 0, 0, 0, 0, 0
+	enabled, del, skip, paused, extGate, wash := 0, 0, 0, 0, 0, 0
+	if j.WashEnabled {
+		wash = 1
+	}
 	if j.Enabled {
 		enabled = 1
 	}
@@ -612,11 +625,11 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	if j.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO jobs(name, kind, quark_account_id, tianyi_account_id, enabled, source_path, target_path, exts, include_rules, file_parallel,
 			trigger_mode, cron, interval_minutes,
-			delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, threads, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			delete_source, skip_existing_cas, cleanup_dirs, paused, external_gate, wash_enabled, threads, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			j.Name, j.Kind, j.QuarkAccountID, j.TianyiAccountID, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 			j.TriggerMode, j.Cron, j.IntervalMinutes,
-			del, skip, cleanup, paused, extGate, j.Threads, now, now)
+			del, skip, cleanup, paused, extGate, wash, j.Threads, now, now)
 		if err != nil {
 			return 0, err
 		}
@@ -624,10 +637,10 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	}
 	_, err := s.db.Exec(`UPDATE jobs SET name=?, kind=?, quark_account_id=?, tianyi_account_id=?, enabled=?, source_path=?, target_path=?, exts=?, include_rules=?, file_parallel=?,
 		trigger_mode=?, cron=?, interval_minutes=?,
-		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, external_gate=?, threads=?, updated_at=? WHERE id=?`,
+		delete_source=?, skip_existing_cas=?, cleanup_dirs=?, paused=?, external_gate=?, wash_enabled=?, threads=?, updated_at=? WHERE id=?`,
 		j.Name, j.Kind, j.QuarkAccountID, j.TianyiAccountID, enabled, j.SourcePath, j.TargetPath, j.Exts, j.IncludeRules, j.FileParallel,
 		j.TriggerMode, j.Cron, j.IntervalMinutes,
-		del, skip, cleanup, paused, extGate, j.Threads, now, j.ID)
+		del, skip, cleanup, paused, extGate, wash, j.Threads, now, j.ID)
 	return j.ID, err
 }
 

@@ -306,10 +306,10 @@ func TestShareModuleUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"189pic 工作台",
-		`data-view="jobs"`, `data-view="shares"`, `data-view="templates"`, `data-view="accounts"`, `data-view="settings"`,
+		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="settings"`,
 		`id="newQuarkJobBtn"`, `id="newBtJobBtn"`, `id="jobsList"`, `id="jobNodeFilter"`,
 		`id="jobModal"`, `id="jobNode"`, `id="jobQuarkAccount"`, `id="jobTianyiAccount"`, `id="jobSource"`, `id="jobTarget"`, `id="jobExternalGate"`, `id="jobFileParallel"`, `id="jobIncludeRules"`,
-		`id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="accountModal"`, `id="tianyiLoginModal"`,
+		`id="quarkAccounts"`, `id="tianyiAccounts"`, `id="addQuarkAccountBtn"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="accountModal"`, `id="tianyiLoginModal"`,
 		`id="nodesList"`, `id="addNodeBtn"`, `id="nodeModal"`, `id="remoteDirModal"`, `id="jobRunsModal"`,
 		`id="sharePickerModal"`, `id="pickerList"`, `id="pickerSelectedList"`, `id="openSharePickerBtn"`, `id="pickerOnlyDirsBtn"`, `id="pickerConfirmBtn"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`,
@@ -317,13 +317,15 @@ func TestShareModuleUI(t *testing.T) {
 		`id="transferUrl"`, `id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
-		`id="shareTriggerMode"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
+		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
+		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
+		`id="dirNameModal"`, `id="dirNameInput"`, `id="dirNameSubmitBtn"`, `id="washBytes"`, `id="saveWashBtn"`, `id="jobWashEnabled"`, `id="shareTitleSourceHint"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`} {
+	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`} {
 		if strings.Contains(string(html), unwanted) {
 			t.Fatalf("workbench index.html must not contain removed batch rename %q", unwanted)
 		}
@@ -342,12 +344,13 @@ func TestShareModuleUI(t *testing.T) {
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
 		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
+		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan"} {
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt("} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}

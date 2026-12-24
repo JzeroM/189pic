@@ -169,23 +169,28 @@ func TestFileQueueUI(t *testing.T) {
 	}
 }
 
-func TestWashSettingsUI(t *testing.T) {
+func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"washEnabled", "washBytes", "saveWashBtn", "洗码（改文件指纹防秒传）", "首次启用洗码或修改尾巴长度后"} {
+	for _, unwanted := range []string{"quarkCookie", "tianyiUsername", "tianyiPassword", "saveWashBtn", "washEnabled", "washBytes", "qrLoginBtn", "loginTianyiBtn", "qrModal"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("transfer index.html must not contain legacy setting %q", unwanted)
+		}
+	}
+	for _, want := range []string{"网盘账号", "工作台", "账号管理"} {
 		if !strings.Contains(string(html), want) {
-			t.Fatalf("index.html missing %q", want)
+			t.Fatalf("transfer index.html missing guidance %q", want)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"washEnabled: $('#washEnabled').checked", "washBytes: Number($('#washBytes').value) || 4096"} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
+	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js must not contain legacy call %q", unwanted)
 		}
 	}
 }

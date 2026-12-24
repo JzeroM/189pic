@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic 工作台</title>
-<link rel="stylesheet" href="/style.css?v=20261224">
+<link rel="stylesheet" href="/style.css?v=20261225">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -24,6 +24,7 @@
     <nav class="tabs">
       <button class="tab active" data-view="jobs">传输任务</button>
       <button class="tab" data-view="shares">分享转存</button>
+      <button class="tab" data-view="priority">重复优先级</button>
       <button class="tab" data-view="templates">模板社区</button>
       <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="settings">设置</button>
@@ -63,6 +64,56 @@
       <div id="sharesList"></div>
     </section>
 
+    <section id="view-priority" class="view">
+      <div class="section-head">
+        <div>
+          <h2>重复优先级</h2>
+          <p class="muted">决定同目标目录、重命名后同主干重复文件保留哪一个。大类顺序固定为 质量 → 字节 → 扩展名；任务勾选「忽略扩展名」时跳过扩展名步骤。越靠前优先级越高。</p>
+        </div>
+        <div class="share-toolbar">
+          <button id="priorityResetBtn" class="btn ghost" type="button">恢复默认</button>
+          <button id="prioritySaveBtn" class="btn primary" type="button">保存配置</button>
+        </div>
+      </div>
+      <div class="priority-flow">
+        <span class="flow-step">① 质量</span><span class="flow-arrow">→</span>
+        <span class="flow-step">② 字节</span><span class="flow-arrow">→</span>
+        <span class="flow-step">③ 扩展名</span>
+        <span class="flow-note muted small">大类顺序固定；质量小类与标签均可拖拽换位</span>
+        <span id="priorityDirty" class="badge partial hidden">有未保存修改</span>
+      </div>
+      <div class="priority-grid">
+        <div class="card span2">
+          <div class="card-head between">
+            <span>① 质量（最高优先级）</span>
+            <button id="priorityResetQualityBtn" class="btn ghost small" type="button">质量恢复默认</button>
+          </div>
+          <p class="muted small">小类可整体拖拽调整顺序；每个小类内标签可拖拽排序。斜杠分隔的多个写法是同一语义的别名，共享同一优先级。</p>
+          <div id="priorityQuality" class="quality-groups"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">② 字节</div>
+          <p class="muted small">质量全部相同后比较实际字节数。</p>
+          <div class="segmented" id="priorityByteOrder">
+            <button type="button" data-byte-order="desc">从大到小</button>
+            <button type="button" data-byte-order="asc">从小到大</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head between">
+            <span>③ 扩展名</span>
+            <button id="priorityResetExtBtn" class="btn ghost small" type="button">恢复默认</button>
+          </div>
+          <p class="muted small">仅未勾选「忽略扩展名」时参与比较；未列入的扩展名排在最后并视为同级。</p>
+          <div id="priorityExtensions" class="priority-tags"></div>
+          <div class="input-row" style="margin-top:10px">
+            <input id="priorityExtInput" placeholder="输入扩展名，如 mp4 / srt">
+            <button id="priorityExtAddBtn" class="btn ghost small" type="button">添加扩展名</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="view-templates" class="view">
       <div class="section-head">
         <div><h2>模板社区</h2><p class="muted">内置常用标准命名模板，可复制后自定义；创建转存任务时可直接选用，临时模板优先级最高。</p></div>
@@ -80,37 +131,21 @@
       <div class="section-head">
         <div>
           <h2>账号管理</h2>
-          <p class="muted">工作台本地夸克账号用于分享转存；VPS 节点上的夸克/天翼账号用于该节点的传输任务。凭证不会回显。</p>
+          <p class="muted">统一展示所有夸克与天翼账号；工作台本地夸克账号用于分享转存，VPS 节点账号用于该节点的传输任务。凭证不会回显。</p>
         </div>
         <div class="share-toolbar">
-          <label class="inline-field"><span>作用域</span>
-            <select id="accountScope" class="input compact">
-              <option value="local">工作台本地</option>
-              <option value="node">VPS 节点</option>
-            </select>
-          </label>
-          <select id="accountNodeSelect" class="input compact hidden"></select>
+          <button id="addQuarkAccountBtn" class="btn primary small" type="button">+ 添加夸克账号</button>
+          <button id="addTianyiAccountBtn" class="btn primary small" type="button">+ 添加天翼账号</button>
         </div>
       </div>
-      <div id="localAccountsWrap">
-        <div class="account-section-head">
-          <div><h3>夸克网盘账号</h3><p class="muted small">用于分享转存、读取分享、转存保存；本地执行，不依赖 VPS 在线。</p></div>
-          <button id="addLocalQuarkBtn" class="btn primary small">+ 添加夸克账号</button>
-        </div>
-        <div id="localQuarkAccounts" class="account-cards"></div>
+      <div class="account-section-head quark-section">
+        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号</h3><p class="muted small">包含工作台本地账号（分享转存）与各 VPS 节点夸克账号（传输任务）。</p></div>
       </div>
-      <div id="nodeAccountsWrap" class="hidden">
-        <div class="account-section-head quark-section">
-          <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号</h3><p class="muted small">用于该 VPS 节点上的夸克传输任务、源目录浏览与清理。</p></div>
-          <button id="addNodeQuarkBtn" class="btn primary small">+ 添加夸克账号</button>
-        </div>
-        <div id="nodeQuarkAccounts" class="account-cards"></div>
-        <div class="account-section-head tianyi-section">
-          <div><h3><span class="cloud-dot tianyi"></span> 天翼云盘账号</h3><p class="muted small">用于该 VPS 节点上的上传、CAS 生成与目标目录浏览。</p></div>
-          <button id="addNodeTianyiBtn" class="btn primary small">+ 添加天翼账号</button>
-        </div>
-        <div id="nodeTianyiAccounts" class="account-cards"></div>
+      <div id="quarkAccounts" class="account-cards"></div>
+      <div class="account-section-head tianyi-section">
+        <div><h3><span class="cloud-dot tianyi"></span> 天翼云盘账号</h3><p class="muted small">仅用于 VPS 传输节点上传、CAS 生成与目标目录浏览。</p></div>
       </div>
+      <div id="tianyiAccounts" class="account-cards"></div>
     </section>
 
     <section id="view-settings" class="view">
@@ -149,6 +184,13 @@
           </details>
         </div>
         <div class="card">
+          <div class="card-head">洗码设置（改文件指纹防秒传）</div>
+          <p class="muted small">传输任务勾选「启用洗码」时，在视频末尾追加固定长度尾巴：开头是北京时间 <code>YYYY-MM-DD HH:MM:SS</code>，其余由文件信息确定性填充。上传与 <b>.cas</b> 均针对洗码后的文件；修改尾巴长度后旧 .cas 指纹会失效，请先清空任务记录并删除旧 .cas。</p>
+          <label class="field"><span>尾巴长度（字节，19 ~ 1048576，默认 4096）</span><input id="washBytes" type="number" min="19" max="1048576" step="1" inputmode="numeric" placeholder="4096"></label>
+          <div class="row"><button id="saveWashBtn" class="btn primary" type="button">保存洗码设置</button></div>
+          <p class="muted small" id="washSyncHint"></p>
+        </div>
+        <div class="card">
           <div class="card-head">修改管理密码</div>
           <label class="field"><span>当前密码</span><input id="pwdCurrent" type="password"></label>
           <label class="field"><span>新密码</span><input id="pwdNew" type="password" placeholder="至少 4 位"></label>
@@ -168,10 +210,30 @@
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
         <label class="field"><span>工作台本地夸克账号</span><select id="shareQuarkAccount"><option value="0">默认账号</option></select></label>
-        <label class="field"><span>运行方式（同传输模块）</span><select id="shareTriggerMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option><option value="global">跟随全局 cron 定时</option></select><span class="muted small" id="shareGlobalHint"></span></label>
+      </div>
+      <div class="card tmdb-card" style="margin-top:12px">
+        <div class="card-head">TMDB 匹配（可选，建议先选）</div>
+        <p class="muted small">选中后用于追更进度，并直接覆盖任务名称作为重命名 <code>{title}</code> 标题来源；未选时使用任务名称。</p>
+        <div id="tmdbSearchArea">
+          <div class="input-row"><input id="tmdbQuery" placeholder="输入剧名/电影名搜索"><input id="tmdbYear" placeholder="年份（可选）" style="max-width:110px"><button type="button" id="tmdbSearchBtn" class="btn ghost small">搜索 TMDB</button><button type="button" id="tmdbClearBtn" class="btn ghost small">清除选择</button></div>
+          <div id="tmdbResults" class="tmdb-results"></div>
+        </div>
+        <div id="tmdbSelected" class="tmdb-selected hidden"></div>
+        <p class="muted small" id="shareTitleSourceHint"></p>
+      </div>
+      <div class="form-grid" style="margin-top:10px">
+        <div class="field span2"><span>运行方式（同传输模块）</span>
+          <div class="segmented" id="shareModeSeg">
+            <button type="button" data-share-mode="interval">间隔调用</button>
+            <button type="button" data-share-mode="cron">定时（cron 表达式）</button>
+            <button type="button" data-share-mode="global">跟随全局 cron 定时</button>
+          </div>
+          <select id="shareTriggerMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option><option value="global">跟随全局 cron 定时</option></select>
+          <span class="muted small" id="shareGlobalHint"></span>
+        </div>
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
-        <div class="field hidden" id="shareCronField">
-          <span>定时表达式（可手动填写；预设仅用于快速填充）</span>
+        <div class="field span2 hidden" id="shareCronField">
+          <span>定时表达式（选择「定时（cron 表达式）」后可填写；预设仅用于快速填充）</span>
           <div class="input-row">
             <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 0 3 * * *">
             <select id="shareCronPreset"><option value="__custom">自定义</option><option value="0 * * * *">每小时</option><option value="0 */6 * * *">每 6 小时</option><option value="0 0 3 * * *">每天 03:00（6段）</option><option value="0 30 2 * * *">每天 02:30（6段）</option></select>
@@ -191,21 +253,14 @@
       <div class="form-grid" style="margin-top:10px">
         <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
         <label class="field"><span>转存扩展名（逗号分隔，* 全部）</span><input id="shareExtensions" required placeholder="mp4,mkv,avi"></label>
-        <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span>忽略扩展名（同目标目录下，重命名后文件名主干相同的不同扩展名文件只转存一个；依次按命名质量（分辨率/HDR/位深/片源/帧率/音轨）＞实际大小＞扩展名优先级 mp4＞mkv＞ts…筛选，仍相同则随机保留一个）</span></label>
+        <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span id="shareIgnoreLabel">忽略扩展名（同目标目录、重命名后主干相同的文件只转存一个；勾选后跳过扩展名步骤，仅按质量→字节筛选；未勾选则按质量→字节→扩展名筛选；全部相同随机保留一个）</span></label>
+        <div class="span2 muted small" id="shareIgnoreHint"></div>
         <label class="field"><span>选择模板社区模板（可选）</span><select id="shareTemplateId"><option value="0">不使用模板</option></select></label>
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>
         <div class="field span2"><div id="shareTempTags" class="share-chips"></div></div>
         <label class="field"><span>关联传输任务（跨 VPS 聚合，追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
         <label class="check"><input id="shareEnabled" type="checkbox" checked><span>启用定时追更</span></label>
-      </div>
-      <div class="field" style="margin-top:12px">
-        <span>TMDB 匹配（可选，用于追更进度；选中剧集后自动记录全部季，按目录编号匹配季）</span>
-        <div id="tmdbSearchArea">
-          <div class="input-row"><input id="tmdbQuery" placeholder="输入剧名/电影名搜索"><input id="tmdbYear" placeholder="年份（可选）" style="max-width:110px"><button type="button" id="tmdbSearchBtn" class="btn ghost small">搜索 TMDB</button><button type="button" id="tmdbClearBtn" class="btn ghost small">清除选择</button></div>
-          <div id="tmdbResults" class="tmdb-results"></div>
-        </div>
-        <div id="tmdbSelected" class="tmdb-selected hidden"></div>
       </div>
       <p id="shareFormError" class="error-text"></p>
     </div>
@@ -287,6 +342,23 @@
   </div>
 </div>
 
+<!-- 文件夹名称弹窗（新建/重命名目录） -->
+<div id="dirNameModal" class="modal hidden dir-name-modal">
+  <div class="modal-card small">
+    <div class="modal-head"><h3 id="dirNameTitle">新建文件夹</h3><button type="button" class="icon-btn" data-close="dirNameModal">×</button></div>
+    <div class="modal-body">
+      <div class="dir-name-location"><span class="muted small">所在目录</span><div id="dirNamePath" class="dir-name-path mono">/</div></div>
+      <label class="field"><span>文件夹名称</span><input id="dirNameInput" autocomplete="off" placeholder="请输入文件夹名称"></label>
+      <p class="muted small">不能包含 / \ : * ? " &lt; &gt; |，不能为 . 或 ..</p>
+      <p id="dirNameError" class="error-text"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" data-close="dirNameModal">取消</button>
+      <button type="button" class="btn primary" id="dirNameSubmitBtn">创建文件夹</button>
+    </div>
+  </div>
+</div>
+
 <!-- 目录选择器 -->
 <div id="dirModal" class="modal hidden">
   <div class="modal-card">
@@ -334,6 +406,7 @@
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
         <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（源根目录不删）</span></label>
         <label class="check span2"><input id="jobExternalGate" type="checkbox"><span>外部追更门控：追更完成后才删除已有 CAS 的源文件与空目录</span></label>
+        <label class="check span2"><input id="jobWashEnabled" type="checkbox" checked><span>启用洗码（改文件指纹防秒传；尾巴长度跟随工作台「设置 → 洗码设置」）</span></label>
         <label class="check span2"><input id="jobSkipExisting" type="checkbox" checked><span>目标目录已有同名 .cas 时跳过</span></label>
       </div>
       <p id="jobFormError" class="error-text"></p>
@@ -369,6 +442,7 @@
       <input type="hidden" id="accountScopeKind">
       <input type="hidden" id="accountNodeId">
       <input type="hidden" id="accountProvider">
+      <label class="field" id="accountTargetField"><span>归属</span><select id="accountTarget"></select></label>
       <label class="field"><span>账号名称</span><input id="accountName" required placeholder="例如：主号 / 备用"></label>
       <label class="field"><span>备注（可选）</span><input id="accountRemark" placeholder="用途说明"></label>
       <label class="field" id="accountCookieField"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea></label>
@@ -426,7 +500,22 @@
   </div>
 </div>
 
+<!-- 重复优先级：标签编辑 -->
+<div id="priorityTagModal" class="modal hidden">
+  <form id="priorityTagForm" class="modal-card small">
+    <div class="modal-head"><h3 id="priorityTagTitle">编辑标签</h3><button type="button" class="icon-btn" data-close="priorityTagModal">×</button></div>
+    <div class="modal-body">
+      <input type="hidden" id="priorityTagKind">
+      <input type="hidden" id="priorityTagKey">
+      <input type="hidden" id="priorityTagIndex">
+      <label class="field"><span>标签文本（同义别名用 / 分隔，如 4K/2160p/UHD）</span><input id="priorityTagInput" autocomplete="off" required></label>
+      <p id="priorityTagError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="priorityTagModal">取消</button><button type="submit" class="btn primary">保存标签</button></div>
+  </form>
+</div>
+
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261224"></script>
+<script src="/app.js?v=20261225"></script>
 </body>
 </html>

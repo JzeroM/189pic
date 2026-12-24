@@ -392,12 +392,12 @@ func TestBuildCASInfoWashed(t *testing.T) {
 func TestWashPlanForConfig(t *testing.T) {
 	now := time.Date(2026, 12, 22, 7, 30, 45, 0, time.UTC)
 	// Disabled by default.
-	p, err := washPlanFor(store.Config{}, "movie.mkv", 5000, 1, now)
+	p, err := washPlanFor(store.Config{}, nil, "movie.mkv", 5000, 1, now)
 	if err != nil || p != nil {
 		t.Fatalf("disabled plan = %+v err=%v", p, err)
 	}
 	// Enabled with a custom tail length.
-	p, err = washPlanFor(store.Config{WashEnabled: true, WashBytes: 1024}, "movie.mkv", 5000, 1, now)
+	p, err = washPlanFor(store.Config{WashBytes: 1024}, &store.Job{WashEnabled: true}, "movie.mkv", 5000, 1, now)
 	if err != nil || p == nil {
 		t.Fatalf("enabled plan: %+v err=%v", p, err)
 	}
@@ -406,7 +406,7 @@ func TestWashPlanForConfig(t *testing.T) {
 	}
 	// Invalid/zero length falls back to the 4096 default.
 	for _, n := range []int64{0, -5, 3, wash.MaxTailBytes + 1} {
-		p, err = washPlanFor(store.Config{WashEnabled: true, WashBytes: n}, "movie.mkv", 5000, 1, now)
+		p, err = washPlanFor(store.Config{WashBytes: n}, &store.Job{WashEnabled: true}, "movie.mkv", 5000, 1, now)
 		if err != nil || p == nil || len(p.Tail) != int(wash.DefaultTailBytes) {
 			t.Fatalf("tail %d fallback = %+v err=%v", n, p, err)
 		}

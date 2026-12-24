@@ -202,6 +202,9 @@ func (s *Server) templatePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	rule := rename.Rule{Pattern: strings.TrimSpace(req.Pattern), Template: req.Template}
 	info := media.Recognize(sample, req.SamplePath, "", req.TaskName)
+	if strings.TrimSpace(req.TaskName) != "" {
+		info.Title = strings.TrimSpace(req.TaskName)
+	}
 	if err := rule.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

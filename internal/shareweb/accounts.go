@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/quark"
@@ -30,6 +31,8 @@ type accountView struct {
 	HasToken    bool   `json:"hasToken"`
 	LoggedIn    bool   `json:"loggedIn"`
 	Scope       string `json:"scope"`
+	NodeID      int64  `json:"nodeId,omitempty"`
+	NodeName    string `json:"nodeName,omitempty"`
 }
 
 func maskAccountUsername(s string) string {
@@ -80,6 +83,10 @@ func (s *Server) accountScopeRequest(r *http.Request) (string, int64, error) {
 func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
 	nodeID := parseInt64(r.URL.Query().Get("nodeId"))
+	if scope == "" && nodeID == 0 {
+		s.listAllAccounts(w, r)
+		return
+	}
 	if scope == "" && nodeID > 0 {
 		scope = "node"
 	}
@@ -95,6 +102,56 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	out := make([]accountView, 0, len(list))
 	for _, a := range list {
 		out = append(out, s.localAccountView(a))
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) listAllAccounts(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.CloudAccounts("local_quark")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]accountView, 0, len(list)+8)
+	for _, a := range list {
+		out = append(out, s.localAccountView(a))
+	}
+	nodes, _ := s.st.TransferNodes()
+	type nodeResult struct {
+		idx   int
+		accts []accountView
+		node  store.TransferNode
+	}
+	results := make([]nodeResult, len(nodes))
+	var wg sync.WaitGroup
+	for i := range nodes {
+		if !nodes[i].Enabled {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, n store.TransferNode) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			status, raw, err := callNodeRaw(ctx, &n, http.MethodGet, "/api/integration/v1/accounts", nil)
+			if err != nil || status != http.StatusOK {
+				return
+			}
+			var accts []accountView
+			if json.Unmarshal(raw, &accts) != nil {
+				return
+			}
+			for j := range accts {
+				accts[j].Scope = "node"
+				accts[j].NodeID = n.ID
+				accts[j].NodeName = n.Name
+			}
+			results[idx] = nodeResult{idx: idx, accts: accts, node: n}
+		}(i, nodes[i])
+	}
+	wg.Wait()
+	for _, res := range results {
+		out = append(out, res.accts...)
 	}
 	writeJSON(w, out)
 }

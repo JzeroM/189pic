@@ -500,7 +500,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	// default in the global settings.
 	var washPlan *wash.Plan
 	if e.st != nil {
-		p, werr := washPlanFor(e.st.Config(), f.entry.Name, f.entry.Size, f.entry.Modified.UnixMilli(), time.Now())
+		p, werr := washPlanFor(e.st.Config(), st.job, f.entry.Name, f.entry.Size, f.entry.Modified.UnixMilli(), time.Now())
 		if werr != nil {
 			return fail("生成洗码计划失败: " + werr.Error())
 		}
@@ -633,11 +633,12 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	return "success"
 }
 
-// washPlanFor builds the per-file wash plan from the global settings. It
-// returns (nil, nil) when washing is disabled. Out-of-range tail sizes fall
-// back to the default length.
-func washPlanFor(cfg store.Config, name string, size, mtime int64, now time.Time) (*wash.Plan, error) {
-	if !cfg.WashEnabled {
+// washPlanFor builds the per-file wash plan when the job enables washing.
+// It returns (nil, nil) when washing is disabled for the job. Tail length
+// comes from the node's wash settings; out-of-range values fall back to the
+// default length.
+func washPlanFor(cfg store.Config, job *store.Job, name string, size, mtime int64, now time.Time) (*wash.Plan, error) {
+	if job == nil || !job.WashEnabled {
 		return nil, nil
 	}
 	tail := cfg.WashBytes
