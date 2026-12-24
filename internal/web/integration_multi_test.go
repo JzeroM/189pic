@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JzeroM/189pic/internal/store"
 )
@@ -164,6 +165,19 @@ func TestIntegrationJobsCRUDRunStopAndBTPlaceholder(t *testing.T) {
 	// Browse without configured accounts is an explicit error, not a panic.
 	if r := auth("GET", "/api/integration/v1/browse?cloud=quark&accountId=9999", ""); r.Code != http.StatusBadRequest || !strings.Contains(r.Body, "账号不存在") {
 		t.Fatalf("browse missing account = %d %s", r.Code, r.Body)
+	}
+	// Wait for the background run to finish before deleting the job (delete
+	// is rejected while a job is still running).
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r = auth("GET", "/api/integration/v1/jobs/"+itoa(id)+"/runs", "")
+		if r.Code == http.StatusOK && r.Body != "" && !strings.Contains(r.Body, `"status":"running"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish: %s", r.Body)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// Delete.
 	if r := auth("DELETE", "/api/integration/v1/jobs/"+itoa(id), ""); r.Code != http.StatusOK {
