@@ -605,19 +605,14 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		var chosen []plannedFile
 		for _, key := range keys {
 			grp := groups[key]
-			best := 0
-			for i := 1; i < len(grp); i++ {
-				if betterCandidate(grp[i], grp[best]) {
-					best = i
-				}
-			}
+			best := bestCandidateIndex(grp)
 			chosen = append(chosen, grp[best])
 			for i, pf := range grp {
 				if i == best {
 					continue
 				}
 				res.Skipped++
-				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后前缀相同，保留较大文件 %s → %s（%d），跳过 %s → %s（%d）",
+				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后前缀相同，按质量/大小/扩展名优先级保留 %s → %s（%d），跳过 %s → %s（%d）",
 					t.Name, grp[best].sf.entry.Name, grp[best].desired, grp[best].sf.entry.Size, pf.sf.entry.Name, pf.desired, pf.sf.entry.Size)
 			}
 		}
@@ -749,13 +744,6 @@ func targetDedupeKey(relDir, filename string) string {
 	ext := filepath.Ext(filename)
 	stem := strings.TrimSuffix(filename, ext)
 	return strings.ToLower(path.Join(relDir, stem))
-}
-
-func betterCandidate(a, b plannedFile) bool {
-	if a.sf.entry.Size != b.sf.entry.Size {
-		return a.sf.entry.Size > b.sf.entry.Size
-	}
-	return a.desired < b.desired
 }
 
 func sortShareFiles(files []shareFile) {

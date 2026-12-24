@@ -191,7 +191,7 @@
       <div class="form-grid" style="margin-top:10px">
         <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
         <label class="field"><span>转存扩展名（逗号分隔，* 全部）</span><input id="shareExtensions" required placeholder="mp4,mkv,avi"></label>
-        <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span>忽略扩展名（同目标目录下，重命名后文件名主干相同的不同扩展名文件只转存一个，优先转存更大的文件）</span></label>
+        <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span>忽略扩展名（同目标目录下，重命名后文件名主干相同的不同扩展名文件只转存一个；依次按命名质量（分辨率/HDR/位深/片源/帧率/音轨）＞实际大小＞扩展名优先级 mp4＞mkv＞ts…筛选，仍相同则随机保留一个）</span></label>
         <label class="field"><span>选择模板社区模板（可选）</span><select id="shareTemplateId"><option value="0">不使用模板</option></select></label>
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>

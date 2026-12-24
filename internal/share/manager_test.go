@@ -654,6 +654,46 @@ func TestIgnoreExtensionOffKeepsBothExtensions(t *testing.T) {
 	}
 }
 
+func TestIgnoreExtensionPrefersQualityOverSize(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "Q1", "E01.1080p.mp4", 500)
+	fq.addShareFile("SF", "Q2", "E01.2160p.mp4", 100)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ignq",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: true, RenameTemplate: `{title}.S{season:02}E{episode:02}.{ext}`,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 || res.Skipped < 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "E01.2160p.mp4" || saved[0].SavedName != "剧集.S01E01.mp4" {
+		t.Fatalf("saved = %+v", saved)
+	}
+}
+
+func TestIgnoreExtensionExtensionPriorityOnEqualSize(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "P1", "E02.mkv", 200)
+	fq.addShareFile("SF", "P2", "E02.mp4", 200)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ignp",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: true,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 || res.Skipped < 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "E02.mp4" || saved[0].SavedName != "E02.mp4" {
+		t.Fatalf("saved = %+v", saved)
+	}
+}
+
 func TestCronNormalize(t *testing.T) {
 	cases := []struct {
 		in, want string
