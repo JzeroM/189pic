@@ -52,6 +52,11 @@ type ActiveRun struct {
 	// request can rebuild it exactly (FID, size, mtime).
 	resumeCh    chan string
 	pausedFiles map[string]sourceFile
+	// retryCh notifies the scheduler that a running file entered retry
+	// backoff, so its parallel slot can be given to the next queued file.
+	retryCh    chan string
+	attemptSem chan struct{} // bounds real transfer pipelines during retry overlap
+	jobReadN   int           // effective per-file read concurrency for this run
 }
 
 // FileProgress is the live progress of one file inside a running job.
@@ -784,7 +789,7 @@ func (a *ActiveRun) Snapshot() Snapshot {
 		c := *fp
 		// Per-file stall hint: a running file with no recent update. Terminal
 		// states are never flagged (they are finished, not wedged).
-		c.Stalled = c.Status == "running" && c.UpdatedAt > 0 &&
+		c.Stalled = c.Status == "running" && c.Phase != "retry" && c.UpdatedAt > 0 &&
 			nowMs-c.UpdatedAt > stallHintTimeout.Milliseconds()
 		files = append(files, c)
 		if fp.Status == "running" {
@@ -987,7 +992,7 @@ func (a *ActiveRun) requestFileStop(rel string) bool {
 	defer a.mu.Unlock()
 	fp := a.files[rel]
 	cancel := a.fileCancels[rel]
-	if fp == nil || fp.Status != "running" || cancel == nil {
+	if fp == nil || (fp.Status != "running" && fp.Status != "retrying") || cancel == nil {
 		return false
 	}
 	fp.Detail = "正在停止…"
@@ -1057,6 +1062,107 @@ func (a *ActiveRun) setFileProgress(rel string, p int) {
 	}
 	a.aggregateLocked()
 	a.mu.Unlock()
+}
+
+// setFileRetrying marks a file as waiting in the retry backoff; it is no
+// longer an active transfer, so it must not show the stall badge.
+func (a *ActiveRun) setFileRetrying(rel string, attempt int, delay time.Duration, reason string) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Status = "retrying"
+		fp.Phase = "retry"
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+		fp.ETA = -1
+		fp.Stalled = false
+		msg := fmt.Sprintf("等待重试（第 %d 次，%s 后重试）", attempt, delay.Round(time.Second))
+		if reason != "" {
+			msg += "：" + reason
+		}
+		fp.Detail = msg
+		touchLocked(fp)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// setFileRunning marks a retrying file as actively transferring again.
+func (a *ActiveRun) setFileRunning(rel string) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		if fp.Status == "retrying" || fp.Status == "queued" {
+			fp.Status = "running"
+			fp.Phase = "stream"
+			fp.Stalled = false
+		}
+		touchLocked(fp)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) setRetryCh(ch chan string) {
+	a.mu.Lock()
+	a.retryCh = ch
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) notifyRetryWait(ctx context.Context, rel string) {
+	a.mu.Lock()
+	ch := a.retryCh
+	a.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- rel:
+	case <-ctx.Done():
+	}
+}
+
+func (a *ActiveRun) setAttemptSem(sem chan struct{}) {
+	a.mu.Lock()
+	a.attemptSem = sem
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) acquireAttemptSlot(ctx context.Context) error {
+	a.mu.Lock()
+	sem := a.attemptSem
+	a.mu.Unlock()
+	if sem == nil {
+		return nil
+	}
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *ActiveRun) releaseAttemptSlot() {
+	a.mu.Lock()
+	sem := a.attemptSem
+	a.mu.Unlock()
+	if sem == nil {
+		return
+	}
+	select {
+	case <-sem:
+	default:
+	}
+}
+
+func (a *ActiveRun) setJobReadN(n int) {
+	a.mu.Lock()
+	a.jobReadN = n
+	a.mu.Unlock()
+}
+
+func (a *ActiveRun) getJobReadN() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.jobReadN
 }
 
 // finishFile marks a file's terminal status (keeps it visible in the list).

@@ -35,6 +35,11 @@ func newTestShareServer(t *testing.T) (*Server, *store.Store, http.Handler, *htt
 		t.Fatal(err)
 	}
 	t.Cleanup(logs.Close)
+	// Test fixture: workbench no longer auto-creates a default local account,
+	// so tests that create share tasks provision one explicitly.
+	if _, err := st.SaveCloudAccount(&store.CloudAccount{Provider: "local_quark", Name: "测试本地夸克", Cookie: "fixture-cookie"}); err != nil {
+		t.Fatal(err)
+	}
 	srv := New(st, logs)
 	handler := srv.Handler()
 	rec, _ := doJSONTest(t, handler, "POST", "/api/login", `{"password":"admin"}`, nil)
@@ -378,7 +383,7 @@ func TestShareModuleUI(t *testing.T) {
 		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
-		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "默认账号（尚未配置本地夸克账号）",
+		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "尚未添加工作台本地夸克账号",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)

@@ -65,3 +65,38 @@ func TestCloudAccountDefaultLifecycle(t *testing.T) {
 		t.Fatal("missing account must fail")
 	}
 }
+
+func TestLocalQuarkNoAutoPlaceholderAndCleanup(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// No local account is auto-created.
+	if id, err := st.EnsureDefaultLocalQuarkAccount(); err != nil || id != 0 {
+		t.Fatalf("empty store default local id = %d err=%v", id, err)
+	}
+	if list, _ := st.CloudAccounts("local_quark"); len(list) != 0 {
+		t.Fatalf("placeholder auto-created: %+v", list)
+	}
+	// Legacy empty placeholder is cleaned; a real account is kept.
+	ph, _ := st.SaveCloudAccount(&CloudAccount{Provider: "local_quark", Name: "本地默认夸克账号"})
+	real, _ := st.SaveCloudAccount(&CloudAccount{Provider: "local_quark", Name: "真实账号", Cookie: "__puus=x"})
+	st.CleanupLegacyLocalPlaceholder()
+	got, _ := st.CloudAccount(ph)
+	if got != nil {
+		t.Fatalf("empty placeholder was not cleaned: %+v", got)
+	}
+	if g, _ := st.CloudAccount(real); g == nil || g.Cookie != "__puus=x" {
+		t.Fatalf("real account lost: %+v", g)
+	}
+	// Referenced placeholder is preserved.
+	ph2, _ := st.SaveCloudAccount(&CloudAccount{Provider: "local_quark", Name: "本地默认夸克账号"})
+	if _, err := st.SaveShareTask(&ShareTask{Name: "t", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/a", Extensions: "mp4", QuarkAccountID: ph2}); err != nil {
+		t.Fatal(err)
+	}
+	st.CleanupLegacyLocalPlaceholder()
+	if g, _ := st.CloudAccount(ph2); g == nil {
+		t.Fatalf("referenced placeholder must be kept")
+	}
+}

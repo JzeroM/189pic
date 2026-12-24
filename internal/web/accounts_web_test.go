@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestTransferTianyiAccountCreatedWithoutCredentials(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+	rec, body := doJSON(t, handler, "POST", "/api/accounts", `{"provider":"tianyi","name":"扫码天翼","remark":"仅扫码"}`, ck)
+	if rec.Code != http.StatusOK || body["id"] == nil {
+		t.Fatalf("create tianyi without creds = %d %s", rec.Code, rec.Body.String())
+	}
+	acct := body["account"].(map[string]any)
+	if acct["loggedIn"] != false || acct["hasPassword"] != false || acct["status"] != "logged_out" {
+		t.Fatalf("new tianyi account = %v", acct)
+	}
+	if stringContains(rec.Body.String(), `"password"`) || stringContains(rec.Body.String(), `"username"`) {
+		t.Fatalf("empty credentials must not be echoed: %s", rec.Body.String())
+	}
+}
+
 func TestTransferWebAccountCRUDAndDefault(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	handler := srv.Handler()

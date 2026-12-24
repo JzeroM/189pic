@@ -188,7 +188,8 @@ func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 		"控制台接口", "工作台（控制台）通过该 Token 连接本传输模块", "管理本传输模块使用的夸克和天翼账号",
 		"用于本节点传输任务的源目录浏览、下载和源文件清理；支持添加多个账号。",
 		"用于本节点传输任务的上传、CAS 生成和目标目录浏览；每个账号独立登录，支持添加多个账号。",
-		"Cookie 不会回显", "登录态仅保存在本传输模块",
+		"Cookie 不会回显", "登录态仅保存在本传输模块", "添加后使用天翼云盘 App 扫码登录", "请使用天翼云盘 App 扫码登录",
+		`id="tianyiQRRefreshBtn"`, `id="tianyiQRBox"`, `id="accountTianyiHint"`,
 		"账号管理", `id="addQuarkAccountBtn"`, `id="addTianyiAccountBtn"`, `id="quarkAccounts"`, `id="tianyiAccounts"`, `id="accountModal"`, `id="tianyiLoginModal"`, `id="confirmModal"`,
 	} {
 		if !strings.Contains(string(html), want) {
@@ -199,7 +200,7 @@ func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn", "saveGeneralBtn", "confirm(", "prompt(", "alert("} {
+	for _, unwanted := range []string{"/api/quark/test", "/api/tianyi/login", "/api/tianyi/qr/", "saveQuarkBtn", "loginTianyiBtn", "saveWashBtn", "saveGeneralBtn", "confirm(", "prompt(", "alert(", "accountUsername", "accountPassword", "tianyiCaptcha", "tianyiLoginUsername", "tianyiLoginPassword"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("transfer app.js must not contain legacy call %q", unwanted)
 		}
@@ -350,5 +351,17 @@ func TestTransferIntegrationUI(t *testing.T) {
 	}
 	if strings.Contains(string(js), "/api/shares") || strings.Contains(string(js), "/api/rename/preview") {
 		t.Fatal("transfer UI must not embed the standalone share module")
+	}
+}
+
+func TestRetryStateUI(t *testing.T) {
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"retrying: '等待重试'", "f.status === 'retrying'", "statuses: ['running', 'paused', 'retrying']"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("retry state UI missing %q", want)
+		}
 	}
 }

@@ -406,31 +406,40 @@ func (s *Store) EnsureDefaultAccounts() error {
 	return nil
 }
 
-// EnsureDefaultLocalQuarkAccount seeds a local_quark account from legacy Cookie.
+// EnsureDefaultLocalQuarkAccount returns the current default local_quark
+// account id (or the first existing one), without auto-creating a placeholder.
+// A zero id means the user has not added any local Quark account yet.
 func (s *Store) EnsureDefaultLocalQuarkAccount() (int64, error) {
-	if list, _ := s.CloudAccounts("local_quark"); len(list) > 0 {
-		id := list[0].ID
-		for _, a := range list {
-			if a.IsDefault {
-				id = a.ID
-				break
-			}
-		}
-		if !list[0].IsDefault && allAccountsNotDefault(list) {
-			_ = s.SetDefaultCloudAccount(id)
-		}
-		_, _ = s.db.Exec(`UPDATE share_tasks SET quark_account_id=? WHERE quark_account_id=0`, id)
-		return id, nil
-	}
-	cfg := s.Config()
-	now := time.Now().Unix()
-	res, err := s.db.Exec(`INSERT INTO cloud_accounts(provider, name, remark, cookie, status, is_default, created_at, updated_at) VALUES('local_quark','本地默认夸克账号','',?,'',1,?,?)`, cfg.QuarkCookie, now, now)
-	if err != nil {
+	list, err := s.CloudAccounts("local_quark")
+	if err != nil || len(list) == 0 {
 		return 0, err
 	}
-	id, _ := res.LastInsertId()
-	_, _ = s.db.Exec(`UPDATE share_tasks SET quark_account_id=? WHERE quark_account_id=0`, id)
+	id := list[0].ID
+	for _, a := range list {
+		if a.IsDefault {
+			id = a.ID
+			break
+		}
+	}
+	if !list[0].IsDefault && allAccountsNotDefault(list) {
+		_ = s.SetDefaultCloudAccount(id)
+	}
 	return id, nil
+}
+
+// CleanupLegacyLocalPlaceholder removes the old auto-seeded empty
+// "本地默认夸克账号" card left by earlier versions, but only when it has no
+// credential and is not referenced by any share task.
+func (s *Store) CleanupLegacyLocalPlaceholder() {
+	list, _ := s.CloudAccounts("local_quark")
+	for _, a := range list {
+		if a.Name != "本地默认夸克账号" || strings.TrimSpace(a.Cookie) != "" {
+			continue
+		}
+		if n, _ := s.CloudAccountUsageCount(a.ID); n == 0 {
+			_ = s.DeleteCloudAccount(a.ID)
+		}
+	}
 }
 
 // EnsureDefaultTransferNode migrates legacy TransferURL/Token into a node.

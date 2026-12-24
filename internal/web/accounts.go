@@ -123,12 +123,10 @@ func (s *Server) integrationCreateAccount(w http.ResponseWriter, r *http.Request
 			return
 		}
 	case "tianyi":
+		// Tianyi accounts are added by name/remark only and authenticated via
+		// QR scan; username/password are filled from the scanned session.
 		a.Username = strings.TrimSpace(in.Username)
 		a.Password = in.Password
-		if a.Username == "" {
-			writeErr(w, http.StatusBadRequest, "天翼账号不能为空")
-			return
-		}
 		a.Status = "logged_out"
 	}
 	id, err := s.st.SaveCloudAccount(&a)
@@ -431,6 +429,9 @@ func (s *Server) integrationTianyiQRPoll(w http.ResponseWriter, r *http.Request)
 				a.Username = state.Account
 			}
 			if tok := client.Token(); tok != nil {
+				if a.Username == "" && tok.LoginName != "" {
+					a.Username = tok.LoginName
+				}
 				a.Token = tok
 			}
 			a.Status = "logged_in"

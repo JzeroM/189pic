@@ -204,7 +204,7 @@
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
-        <label class="field"><span>工作台本地夸克账号（分享转存）</span><select id="shareQuarkAccount"><option value="0">默认账号</option></select></label>
+        <label class="field"><span>工作台本地夸克账号（分享转存）</span><select id="shareQuarkAccount" required><option value="0">尚未添加工作台本地夸克账号</option></select><span class="muted small" id="shareQuarkAccountHint"></span></label>
       </div>
       <div class="card tmdb-card" style="margin-top:12px">
         <div class="card-head">TMDB 匹配（可选，建议先选）</div>
@@ -524,6 +524,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261227"></script>
+<script src="/app.js?v=20261228"></script>
 </body>
 </html>

@@ -100,7 +100,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除任务不删除快照。
-- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。账号分开管理：工作台「账号管理」只维护 `local_quark`（分享转存），各传输模块自带「账号管理」页维护本节点 `quark`/`tianyi` 多账号；`cloud_accounts.is_default` 标记每类默认账号，`SetDefaultCloudAccount` 事务切换、删除默认自动提升；工作台创建传输任务时只读代理节点账号列表并选择节点账号。传输模块设置页不再配置网盘凭证、洗码与传输性能；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。传输与性能在各节点独立配置，工作台通过 `/api/nodes/{id}/transfer-settings` 代理节点集成接口 `/api/integration/v1/settings/transfer`；传输任务自身 cron 优先于全局 cron。
+- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。账号分开管理：工作台「账号管理」只维护 `local_quark`（分享转存，不再自动生成空的本地默认占位账号；分享任务只列实际账号并保存具体 ID），各传输模块自带「账号管理」页维护本节点 `quark`/`tianyi` 多账号（天翼添加仅需名称/备注，认证通过扫码登录完成）；`cloud_accounts.is_default` 标记每类默认账号，`SetDefaultCloudAccount` 事务切换、删除默认自动提升；工作台创建传输任务时只读代理节点账号列表并选择节点账号。传输模块设置页不再配置网盘凭证、洗码与传输性能；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。传输与性能在各节点独立配置，工作台通过 `/api/nodes/{id}/transfer-settings` 代理节点集成接口 `/api/integration/v1/settings/transfer`；传输任务自身 cron 优先于全局 cron。
 
 - 重复优先级（`internal/dedupe`）：全局配置保存于 `Config.DedupePriority`；同目标目录、重命名后同主干文件始终归为一组只保留一个。大类固定 质量＞字节＞扩展名；质量小类 `order` 与各组别名标签（`/` 分隔同义别名共享同一排名）均可拖拽排序，匹配前去除扩展名并按 token/连续别名序列归一化匹配；字节支持 desc/asc；任务勾选 `IgnoreExtension` 时跳过扩展名大类，否则按扩展名标签顺序比较；全部相同随机保留。已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
 - 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；创建启用任务会立即触发首次检查。
@@ -108,3 +108,5 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 
 - 全局 cron：转存模块配置 `GlobalCron`，仅作低优先级兜底（旧任务 `trigger_mode=global` 或任务自身 cron 为空时使用，否则回退间隔模式）；新建/更新任务只接受 `interval`/`cron`；`NormalizeCron` 支持 5/6 段、`?`→`*`、`@descriptor`、7 段年份为 `*`/`?` 时忽略；非法表达式接口/输入框内提示。
 - 重新追更 `ReopenTask`：核对 Quark `savePath` 与每条 `share_saved` 的 DstPath/SavedName；目录缺失重建并清空记录，文件缺失删除对应记录，保留仍存在的文件记录；设置 `reopen_pending=1` 后立即检查只补缺失文件并重新转存；普通检查也会在保存根目录缺失时重建并清空失效记录。
+
+- 传输调度与停滞：任务自身 cron 优先于全局 cron；文件失败进入退避等待时释放并行文件槽并标记 `retrying`（UI 显示「等待重试」而不显示停滞徽标），退避结束后通过 attempt 信号量重新进入实际传输；`并行文件数 × 读并发 > maxConn` 时自动收敛读并发，避免单任务内连接超额导致部分文件长期零速；真实传输阶段 30s 无进度显示停滞提示、60s 无字节移动触发停滞重试。

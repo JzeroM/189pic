@@ -124,7 +124,7 @@
   function statusLabel(s) {
     return ({
       running: '运行中', paused: '已停止', success: '成功', partial: '部分失败', failed: '失败',
-      canceled: '已停止', skipped: '跳过', queued: '等待中',
+      canceled: '已停止', skipped: '跳过', queued: '等待中', retrying: '等待重试',
     }[s] || s || '—');
   }
 
@@ -272,7 +272,7 @@
   // renderFiles renders the per-file live progress rows of a running job, so
   // parallel transfers show every file instead of only the last one updated.
   function renderFiles(files) {
-    const list = (files || []).filter(f => f.status === 'running' || f.status === 'failed');
+    const list = (files || []).filter(f => f.status === 'running' || f.status === 'retrying' || f.status === 'failed');
     if (list.length < 2) return '';
     return `<div class="file-rows">` + list.map(f => {
       const pct = Math.max(0, Math.min(100, f.progress || 0));
@@ -281,7 +281,7 @@
       if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
       const state = f.status === 'failed'
         ? '<span class="speed-badge rapid">失败</span>'
-        : phaseLabel(f.phase);
+        : (f.status === 'retrying' ? '⏳ 等待重试' : phaseLabel(f.phase));
       const stall = f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : '';
       return `<div class="file-row${f.status === 'failed' ? ' bad' : ''}">
         <div class="file-row-head">
@@ -428,7 +428,7 @@
 
   const FILE_QUEUE_TABS = [
     // paused: stopped in place — keeps its row here so 续传 is one click away.
-    { key: 'running', label: '进行中', statuses: ['running', 'paused'] },
+    { key: 'running', label: '进行中', statuses: ['running', 'paused', 'retrying'] },
     { key: 'queued', label: '等待中', statuses: ['queued'] },
     { key: 'success', label: '成功', statuses: ['success'] },
     { key: 'failed', label: '失败', statuses: ['failed'] },
@@ -487,23 +487,24 @@
     if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
     const group = fileQueueTab(f.status);
     const paused = f.status === 'paused';
+    const retrying = f.status === 'retrying';
     const stateText = group === 'running'
-      ? (paused ? '已停止' : (phaseLabel(f.phase) || '传输中'))
+      ? (paused ? '已停止' : (retrying ? '⏳ 等待重试' : (phaseLabel(f.phase) || '传输中')))
       : statusLabel(f.status);
     const path = f.path || f.name;
     const key = job.id + '|' + path;
     const stopping = !!state.stoppingFiles[key];
     const resuming = !!state.resumingFiles[key];
     const stopBtn = '';
-    const badgeClass = group === 'running' ? (paused ? 'paused' : 'running')
+    const badgeClass = group === 'running' ? ((paused || retrying) ? 'paused' : 'running')
       : group === 'success' ? 'success'
         : group === 'failed' ? 'failed'
           : (f.status === 'canceled' ? 'canceled' : 'skipped');
-    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}">
+    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}${retrying ? ' retrying' : ''}">
       <div class="file-row-head">
         <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
         <span class="file-row-actions">
-          <span class="badge ${badgeClass}">${esc(paused ? '已停止' : statusLabel(f.status))}</span>
+          <span class="badge ${badgeClass}">${esc(paused ? '已停止' : (retrying ? '等待重试' : statusLabel(f.status)))}</span>
           <span class="file-pct">${pct}%</span>
           ${stopBtn}
         </span>
@@ -933,7 +934,7 @@
     let actions = `<button class="btn small ghost" ${act('test')}>${provider === 'quark' ? '测试连接' : '刷新会话'}</button>`;
     if (!a.isDefault) actions += `<button class="btn small ghost" ${act('default')}>设为默认</button>`;
     if (provider === 'tianyi') {
-      actions += `<button class="btn small primary" ${act('login')}>${a.loggedIn ? '重新登录' : '密码登录'}</button><button class="btn small ghost" ${act('qr')}>扫码登录</button>`;
+      actions += `<button class="btn small primary" ${act('qr')}>${a.loggedIn ? '重新扫码' : '扫码登录'}</button>`;
     }
     actions += `<button class="btn small ghost" ${act('edit')}>编辑</button><button class="btn small danger" ${act('delete')}>删除</button>`;
     const meta = [];
@@ -963,10 +964,8 @@
     $('#accountName').value = account ? account.name : '';
     $('#accountRemark').value = account ? (account.remark || '') : '';
     $('#accountCookie').value = '';
-    $('#accountUsername').value = '';
-    $('#accountPassword').value = '';
     $('#accountCookieField').classList.toggle('hidden', p === 'tianyi');
-    $('#accountTianyiCreds').classList.toggle('hidden', p !== 'tianyi');
+    $('#accountTianyiHint').classList.toggle('hidden', p !== 'tianyi');
     $('#accountFormError').textContent = '';
     showModal('accountModal');
   }
@@ -977,11 +976,17 @@
     const id = $('#accountId').value, provider = $('#accountProvider').value || 'quark';
     const payload = { provider, name: $('#accountName').value.trim(), remark: $('#accountRemark').value.trim() };
     if (provider === 'quark') payload.cookie = $('#accountCookie').value.trim();
-    else { payload.username = $('#accountUsername').value.trim(); payload.password = $('#accountPassword').value; }
     try {
+      let savedId = Number(id) || 0;
       if (id) await api(`/api/accounts/${id}`, { method: 'PUT', body: payload });
-      else await api('/api/accounts', { method: 'POST', body: payload });
-      hideModal('accountModal'); toast('账号已保存'); await loadAccounts();
+      else { const res = await api('/api/accounts', { method: 'POST', body: payload }); savedId = Number(res && res.id) || 0; }
+      hideModal('accountModal');
+      toast(provider === 'tianyi' ? '天翼账号已保存，请扫码登录' : '账号已保存');
+      await loadAccounts();
+      if (provider === 'tianyi' && savedId) {
+        const acct = state.accounts.find(x => Number(x.id) === savedId);
+        if (acct) openTianyiLogin(acct);
+      }
     } catch (err) { $('#accountFormError').textContent = err.message; }
   });
   document.addEventListener('click', async e => {
@@ -1001,24 +1006,18 @@
       } else if (act === 'test') {
         toast('正在测试连接…');
         await api(`/api/accounts/${id}/test`, { method: 'POST', body: {} }); toast('账号连接正常'); await loadAccounts();
-      } else if (act === 'login') openTianyiLogin(a, false);
-      else if (act === 'qr') openTianyiLogin(a, true);
+      } else if (act === 'qr') openTianyiLogin(a);
     } catch (err) { toast(err.message, true); await loadAccounts(); }
   });
-  function openTianyiLogin(a, qr) {
+  function openTianyiLogin(a) {
     if (!a) return;
     state.tianyiAccount = { id: a.id, name: a.name };
-    $('#tianyiLoginTitle').textContent = '天翼账号登录 · ' + (a.name || '');
+    $('#tianyiLoginTitle').textContent = '天翼账号扫码登录 · ' + (a.name || '');
     $('#tianyiLoginAccountId').value = a.id;
-    $('#tianyiLoginUsername').value = '';
-    $('#tianyiLoginPassword').value = '';
-    $('#tianyiCaptcha').value = '';
-    $('#tianyiCaptchaWrap').classList.add('hidden');
-    $('#tianyiQRBox').classList.add('hidden');
     $('#tianyiLoginError').textContent = '';
     stopTianyiTimer();
     showModal('tianyiLoginModal');
-    if (qr) startTianyiQR();
+    startTianyiQR();
   }
   function stopTianyiTimer() { if (state.qrTimer) clearInterval(state.qrTimer); state.qrTimer = null; }
   async function rawJSON(url, opts = {}) {
@@ -1028,49 +1027,32 @@
     let data = null; try { data = await res.json(); } catch (_) {}
     return { ok: res.ok, status: res.status, data };
   }
-  on('#tianyiLoginBtn', 'click', async () => {
-    const a = state.tianyiAccount; if (!a) return;
-    const payload = { username: $('#tianyiLoginUsername').value.trim(), password: $('#tianyiLoginPassword').value, captcha: $('#tianyiCaptcha').value.trim() };
-    try {
-      const r = await rawJSON(`/api/accounts/${a.id}/tianyi/login`, { method: 'POST', body: payload });
-      if (!r.ok) {
-        if (r.data && r.data.captcha) {
-          $('#tianyiCaptchaWrap').classList.remove('hidden');
-          const img = $('#tianyiCaptchaImg'); img.src = r.data.captcha; img.classList.remove('hidden');
-          $('#tianyiLoginError').textContent = r.data.error || '请输入图片验证码';
-          return;
-        }
-        throw new Error((r.data && r.data.error) || `登录失败 (${r.status})`);
-      }
-      toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
-    } catch (err) { $('#tianyiLoginError').textContent = err.message; }
-  });
   async function startTianyiQR() {
     const a = state.tianyiAccount; if (!a) return;
     stopTianyiTimer();
     $('#tianyiLoginError').textContent = '';
-    $('#tianyiQRBox').classList.remove('hidden');
     $('#tianyiQRImg').removeAttribute('src');
-    $('#tianyiQRStatus').textContent = '正在获取二维码…';
-    $('#tianyiQRStatus').classList.remove('error');
+    const stEl = $('#tianyiQRStatus');
+    stEl.textContent = '正在获取二维码…';
+    stEl.classList.remove('error', 'done');
     try {
       const r = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/start`, { method: 'POST', body: {} });
       if (!r.ok) throw new Error((r.data && r.data.error) || `获取二维码失败 (${r.status})`);
       $('#tianyiQRImg').src = r.data.image;
-      $('#tianyiQRStatus').textContent = '请使用天翼云盘 App 扫码登录';
+      stEl.textContent = '请使用天翼云盘 App 扫码登录';
       state.qrTimer = setInterval(async () => {
         try {
           const p = await rawJSON(`/api/accounts/${a.id}/tianyi/qr/poll`, { method: 'POST', body: {} });
           const st = p.data || {};
-          $('#tianyiQRStatus').textContent = st.message || (st.status === 'success' ? '登录成功' : (st.status === 'expired' ? '二维码已过期，请刷新' : '等待扫码…'));
+          stEl.textContent = st.message || (st.status === 'success' ? '登录成功' : (st.status === 'expired' ? '二维码已过期，请刷新' : '等待扫码…'));
           if (st.status === 'success') {
-            stopTianyiTimer(); toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
+            stopTianyiTimer(); stEl.classList.add('done'); toast('天翼账号登录成功'); hideModal('tianyiLoginModal'); await loadAccounts();
           } else if (st.status === 'expired' || !p.ok) stopTianyiTimer();
         } catch (_) {}
       }, 2000);
-    } catch (err) { $('#tianyiQRStatus').textContent = err.message; $('#tianyiQRStatus').classList.add('error'); }
+    } catch (err) { stEl.textContent = err.message; stEl.classList.add('error'); }
   }
-  on('#tianyiQRBtn', 'click', startTianyiQR);
+  on('#tianyiQRRefreshBtn', 'click', startTianyiQR);
   on('#tianyiLoginCloseBtn', 'click', stopTianyiTimer);
 
   // ---------- modal plumbing ----------

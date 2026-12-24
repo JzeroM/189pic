@@ -243,3 +243,37 @@ func TestLocalDefaultFollowsDefaultSwitchInShareTask(t *testing.T) {
 		t.Fatalf("explicit account changed after default switch: %+v", got)
 	}
 }
+
+func TestWorkbenchNoAutoLocalPlaceholderAndShareRequiresAccount(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	// Remove the test fixture account to simulate a fresh workbench.
+	rec, _ := doJSONTest(t, handler, "DELETE", "/api/accounts/1?scope=local", ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete fixture = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, body := doJSONTest(t, handler, "GET", "/api/accounts?scope=local", ``, ck)
+	if rec.Code != http.StatusOK || len(body) != 0 {
+		t.Fatalf("empty accounts = %d %v", rec.Code, body)
+	}
+	acctReq, _ := http.NewRequest("GET", "/api/accounts?scope=local", nil)
+	acctReq.AddCookie(ck)
+	acctRec := httptest.NewRecorder()
+	handler.ServeHTTP(acctRec, acctReq)
+	if strings.TrimSpace(acctRec.Body.String()) != "[]" {
+		t.Fatalf("no placeholder should be auto-created: %s", acctRec.Body.String())
+	}
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"无账号分享","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"triggerMode":"interval","intervalMinutes":30,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "添加本地夸克账号") {
+		t.Fatalf("share without local account = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"不存在账号","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"triggerMode":"interval","intervalMinutes":30,"enabled":false,"quarkAccountId":999
+	}`, ck)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
+		t.Fatalf("share bad account = %d %s", rec.Code, rec.Body.String())
+	}
+}

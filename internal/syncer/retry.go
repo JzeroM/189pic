@@ -42,6 +42,9 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 	if e.st != nil {
 		readN = readConcurrency(e.st.Config().ReadConcurrency)
 	}
+	if n := ar.getJobReadN(); n > 0 {
+		readN = n
+	}
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
@@ -51,22 +54,30 @@ func (e *Engine) streamFileWithRetry(ctx context.Context, ar *ActiveRun, q *quar
 			delay := backoffDelays[attempt-1]
 			e.logs.Warn(ar.RunID, "%s 第 %d 次失败（%s），%s 后重试并重新获取下载直链",
 				f.entry.Name, attempt, shortErr(lastErr), delay)
-			ar.setFileDetail(rel, fmt.Sprintf("第 %d 次失败（%s），%s 后重试",
-				attempt, shortErr(lastErr), delay), "retry")
+			ar.setFileRetrying(rel, attempt, delay, shortErr(lastErr))
+			// Release the parallel slot while sleeping so other queued files
+			// can keep transferring instead of waiting behind a retry.
+			ar.notifyRetryWait(ctx, rel)
+			ar.setSpeed(0, 0)
+			ar.setStalled(false)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(delay):
 			}
-			ar.setSpeed(0, 0)
-			ar.setStalled(false)
+			ar.setFileDetail(rel, "等待空闲连接继续重试…", "retry")
 		}
+		if err := ar.acquireAttemptSlot(ctx); err != nil {
+			return nil, err
+		}
+		ar.setFileRunning(rel)
 		// Drop pooled connections before each attempt: a stalled/aborted
 		// request can leave a half-dead HTTP/2 stream that would make every
 		// subsequent request hang until the response-header timeout.
 		q.CloseIdleConnections()
 
 		res, err := e.streamTransferOrdered(ctx, ar, q, c, f, parentID, sliceSize, threads, readN, washPlan, onProgress)
+		ar.releaseAttemptSlot()
 		if err == nil {
 			return res, nil
 		}

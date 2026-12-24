@@ -62,7 +62,7 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 		st: st, logs: logs, secret: secret, mux: http.NewServeMux(),
 		tokens: map[string]shareToken{}, qclients: map[int64]*quark.Client{},
 	}
-	_, _ = st.EnsureDefaultLocalQuarkAccount()
+	st.CleanupLegacyLocalPlaceholder()
 	_, _ = st.EnsureDefaultTransferNode()
 	s.ReloadQuark()
 	_ = st.EnsureBuiltinTemplates()
@@ -75,24 +75,21 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 // ReloadQuark rebuilds the default local Quark client from the account table
 // (its cookie mirrors the legacy QuarkCookie setting at migration).
 func (s *Server) ReloadQuark() {
-	cfg := s.st.Config()
 	defaultID, _ := s.st.EnsureDefaultLocalQuarkAccount()
-	cookie := cfg.QuarkCookie
-	if a, err := s.st.CloudAccount(defaultID); err == nil && a != nil {
-		if strings.TrimSpace(a.Cookie) != "" {
+	cookie := ""
+	if defaultID > 0 {
+		if a, err := s.st.CloudAccount(defaultID); err == nil && a != nil {
 			cookie = a.Cookie
 		}
 	}
 	q := quark.New(quark.Options{
 		Cookie: cookie,
 		OnCookie: func(c string) {
-			_ = s.st.SetQuarkCookie(c)
 			if defaultID > 0 {
 				_ = s.st.SetCloudAccountQuarkCookie(defaultID, c)
 			}
 		},
 	})
-	_ = s.st.UpdateConfig(func(c *store.Config) { c.QuarkCookie = cookie })
 	s.qmu.Lock()
 	s.quark = q
 	s.localDefaultID = defaultID

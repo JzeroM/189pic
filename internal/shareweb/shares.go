@@ -251,15 +251,15 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 			return store.ShareTask{}, errors.New("所选模板不存在")
 		}
 	}
-	if in.QuarkAccountID > 0 {
-		a, err := s.st.CloudAccount(in.QuarkAccountID)
-		if err != nil || a.Provider != "local_quark" {
-			return store.ShareTask{}, errors.New("所选工作台夸克账号不存在")
+	if in.QuarkAccountID <= 0 {
+		id, _ := s.st.EnsureDefaultLocalQuarkAccount()
+		if id <= 0 {
+			return store.ShareTask{}, errors.New("请先在工作台「账号管理」添加本地夸克账号")
 		}
-	} else {
-		if id, err := s.st.EnsureDefaultLocalQuarkAccount(); err == nil {
-			in.QuarkAccountID = id
-		}
+		in.QuarkAccountID = id
+	}
+	if a, err := s.st.CloudAccount(in.QuarkAccountID); err != nil || a.Provider != "local_quark" {
+		return store.ShareTask{}, errors.New("所选工作台本地夸克账号不存在")
 	}
 	if in.TransferNodeID > 0 {
 		if n, err := s.st.TransferNode(in.TransferNodeID); err != nil || n == nil {

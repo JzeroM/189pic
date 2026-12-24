@@ -232,10 +232,8 @@
         <label class="field"><span>夸克 Cookie（需包含 __puus；编辑时留空保持不变）</span><textarea id="accountCookie" rows="5"></textarea></label>
         <p class="muted small">Cookie 不会回显；过期后重新粘贴保存并测试连接。</p>
       </div>
-      <div id="accountTianyiCreds" class="hidden">
-        <label class="field"><span>天翼账号（手机号 / 邮箱；编辑时留空保持不变）</span><input id="accountUsername" autocomplete="off"></label>
-        <label class="field"><span>密码（编辑时留空保持不变）</span><input id="accountPassword" type="password" autocomplete="new-password"></label>
-        <p class="muted small">保存后可在账号卡片上点击「密码登录」或「扫码登录」，登录态仅保存在本传输模块。</p>
+      <div id="accountTianyiHint" class="hidden">
+        <p class="muted small">添加后使用天翼云盘 App 扫码登录，登录态仅保存在本传输模块。</p>
       </div>
       <p id="accountFormError" class="error-text"></p>
     </div>
@@ -249,18 +247,11 @@
     <div class="modal-head"><h3 id="tianyiLoginTitle">天翼账号登录</h3><button type="button" class="icon-btn" data-close="tianyiLoginModal" id="tianyiLoginCloseBtn">×</button></div>
     <div class="modal-body">
       <input type="hidden" id="tianyiLoginAccountId">
-      <p class="muted small">账号和密码留空时使用卡片保存的凭证；登录态仅保存在本传输模块。</p>
-      <label class="field"><span>天翼账号</span><input id="tianyiLoginUsername" placeholder="手机号 / 邮箱（留空使用已保存账号）"></label>
-      <label class="field"><span>密码</span><input id="tianyiLoginPassword" type="password" placeholder="留空使用已保存密码"></label>
-      <div id="tianyiCaptchaWrap" class="captcha-wrap hidden">
-        <img id="tianyiCaptchaImg" alt="验证码" class="hidden">
-        <div class="captcha-side"><div class="captcha-hint">请输入图片验证码</div><input id="tianyiCaptcha" placeholder="图片验证码" autocomplete="off"></div>
-      </div>
-      <div class="row"><button id="tianyiLoginBtn" class="btn primary" type="button">密码登录</button><button id="tianyiQRBtn" class="btn ghost" type="button">扫码登录</button></div>
-      <div id="tianyiQRBox" class="qr-body hidden"><img id="tianyiQRImg" alt="登录二维码"><p id="tianyiQRStatus" class="qr-status"></p></div>
+      <p class="muted small">请使用天翼云盘 App 扫码登录，登录态仅保存在本传输模块。</p>
+      <div id="tianyiQRBox" class="qr-body"><img id="tianyiQRImg" alt="登录二维码"><p id="tianyiQRStatus" class="qr-status">正在获取二维码…</p></div>
       <p id="tianyiLoginError" class="error-text"></p>
     </div>
-    <div class="modal-foot"><button type="button" class="btn ghost" data-close="tianyiLoginModal">关闭</button></div>
+    <div class="modal-foot"><button type="button" class="btn ghost" id="tianyiQRRefreshBtn">刷新二维码</button><button type="button" class="btn primary" data-close="tianyiLoginModal">关闭</button></div>
   </div>
 </div>
 

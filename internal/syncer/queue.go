@@ -130,6 +130,27 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 	if e.logs != nil {
 		e.logs.Info(ar.RunID, "本任务并行文件数：%d", parallel)
 	}
+	// Avoid oversubscribing the node connection budget within this job: if
+	// parallel × readN exceeds maxConn, converge readN automatically so every
+	// active file keeps a fair share of connections.
+	if budget := currentMaxConn(); budget > 0 && parallel*readN > budget {
+		clamped := budget / parallel
+		if clamped < 1 {
+			clamped = 1
+		}
+		if clamped < readN {
+			if e.logs != nil {
+				e.logs.Warn(ar.RunID, "并行 %d × 读并发 %d 超过连接上限 %d，读并发自动收敛为 %d",
+					parallel, readN, budget, clamped)
+			}
+			readN = clamped
+		}
+	}
+	ar.setJobReadN(readN)
+	defer ar.setJobReadN(0)
+	attemptSem := make(chan struct{}, parallel)
+	ar.setAttemptSem(attemptSem)
+	defer ar.setAttemptSem(nil)
 	// Connection budget: real in-flight requests are bounded by
 	// parallel × readN, so register the demand for an oversubscription
 	// warning and release it when the queue drains.
@@ -150,7 +171,12 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 	resumeCh := make(chan string, buf)
 	ar.setResumeChan(resumeCh)
 	defer ar.setResumeChan(nil)
-	running := 0
+	retryCh := make(chan string, buf)
+	ar.setRetryCh(retryCh)
+	defer ar.setRetryCh(nil)
+	running := 0  // parallel slots held by files currently allowed to run
+	inflight := 0 // goroutines still alive (includes files waiting to retry)
+	held := map[string]bool{}
 	// paused holds the files stopped in place, keyed by rel, so a resume
 	// request can be matched back to its sourceFile.
 	paused := map[string]sourceFile{}
@@ -161,6 +187,8 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 		ar.setFileCancel(rel, cancel)
 		ar.beginFile(rel, f.entry.Name, f.entry.Size)
 		running++
+		inflight++
+		held[rel] = true
 		go func(f sourceFile, rel string, fctx context.Context, cancel context.CancelCauseFunc) {
 			defer cancel(nil)
 			status := process(fctx, st, f)
@@ -181,19 +209,20 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 			queue = queue[1:]
 			startFile(f)
 		}
-		if running == 0 && len(paused) == 0 {
+		if inflight == 0 && len(paused) == 0 {
 			break
 		}
 		select {
 		case out := <-doneCh:
 			res := out.res
-			running--
+			inflight--
+			if held[res.rel] {
+				delete(held, res.rel)
+				running--
+			}
 			ar.clearFileCancel(res.rel)
 			if out.paused && ctx.Err() == nil {
-				// Keep the slot (running count already decremented, so give it
-				// back by re-adding the file to `paused` only — the file does
-				// not consume a concurrency slot while paused, which lets other
-				// waiting files proceed; the row stays in the running tab).
+				// The slot is already released; keep only the paused row.
 				paused[res.rel] = res.f
 				ar.pauseFile(res.rel, res.f, e.checkpointAccepted(res.f))
 				if e.logs != nil {
@@ -213,6 +242,14 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 			if e.st != nil {
 				_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
 			}
+		case rel := <-retryCh:
+			// Retry backoff releases the parallel slot for queued files; the
+			// retrying goroutine stays alive and re-enters through the
+			// attempt semaphore when its delay expires.
+			if held[rel] {
+				delete(held, rel)
+				running--
+			}
 		case rel := <-resumeCh:
 			f, ok := paused[rel]
 			if !ok || ctx.Err() != nil {
@@ -228,14 +265,22 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 				ar.pausedFilesForget(rel)
 				ar.finishFile(rel, "canceled")
 			}
-			// Wait for the in-flight attempts to return their results so no
-			// goroutine is left writing into doneCh.
-			for running > 0 {
-				out := <-doneCh
-				running--
-				ar.clearFileCancel(out.res.rel)
-				ar.finishFile(out.res.rel, "canceled")
+			// Wait for every in-flight goroutine (including retrying ones) to
+			// return so no goroutine is left writing into doneCh.
+			for inflight > 0 {
+				select {
+				case out := <-doneCh:
+					inflight--
+					if held[out.res.rel] {
+						delete(held, out.res.rel)
+						running--
+					}
+					ar.clearFileCancel(out.res.rel)
+					ar.finishFile(out.res.rel, "canceled")
+				case <-retryCh:
+				}
 			}
+			running = 0
 		}
 	}
 	if ctx.Err() != nil {

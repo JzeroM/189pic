@@ -1050,14 +1050,22 @@
 
   async function fillShareQuarkAccounts(selectedId) {
     const sel = $('#shareQuarkAccount'); if (!sel) return;
+    const hint = $('#shareQuarkAccountHint');
     let list = [];
     try { list = (await api('/api/accounts?scope=local')) || []; } catch (_) {}
-    const def = list.find(a => a.isDefault) || list[0];
-    const defLabel = def ? `默认账号（${def.name}）` : '默认账号（尚未配置本地夸克账号）';
-    sel.innerHTML = `<option value="0">${esc(defLabel)}</option>`;
-    list.forEach(a => { sel.innerHTML += `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`; });
-    sel.value = String(selectedId || 0);
-    if (sel.value !== String(selectedId || 0)) sel.value = '0';
+    if (!list.length) {
+      sel.innerHTML = '<option value="0">尚未添加工作台本地夸克账号</option>';
+      sel.value = '0'; sel.disabled = true;
+      if (hint) hint.textContent = '请先到「账号管理」添加本地夸克账号后再创建分享任务。';
+      return;
+    }
+    sel.disabled = false;
+    if (hint) hint.textContent = '默认账号带 ⭐ 标记；保存后任务绑定所选账号，切换默认不影响已有任务。';
+    sel.innerHTML = list.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ 默认 · ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`).join('');
+    const fallback = (list.find(a => a.isDefault) || list[0]).id;
+    const want = Number(selectedId) > 0 ? Number(selectedId) : fallback;
+    sel.value = String(want);
+    if (sel.value !== String(want)) sel.value = String(fallback);
   }
   async function openShareModal(t) {
     $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
@@ -1117,6 +1125,8 @@
       const dup = nums.find((n, i) => nums.indexOf(n) !== i);
       if (dup !== undefined) { $('#shareFormError').textContent = `目录编号 ${dup} 重复（编号目录会平铺到同一层，必须全局唯一）`; return; }
     }
+    const quarkAccountId = Number($('#shareQuarkAccount').value) || 0;
+    if (!quarkAccountId) { $('#shareFormError').textContent = '请先在工作台「账号管理」添加本地夸克账号'; return; }
     const triggerMode = $('#shareTriggerMode').value;
     const cronVal = triggerMode === 'cron' ? $('#shareCron').value.trim() : '';
     if (triggerMode === 'cron' && !cronVal) {
@@ -1134,7 +1144,7 @@
       ignoreExtension: $('#shareIgnoreExtension').checked,
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
-      quarkAccountId: Number($('#shareQuarkAccount').value) || 0,
+      quarkAccountId: quarkAccountId,
       transferJobId: 0, transferNodeId: 0,
     };
     const tj = $('#shareTransferJob');

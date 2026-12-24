@@ -51,7 +51,7 @@ func TestIntegrationAccountCRUDAndSecretsHidden(t *testing.T) {
 	// Empty credentials rejected.
 	for _, bad := range []string{
 		`{"provider":"quark","name":"x"}`,
-		`{"provider":"tianyi","name":"x"}`,
+		`{"provider":"tianyi","name":""}`,
 		`{"provider":"bad","name":"x","cookie":"a=b"}`,
 	} {
 		if r := auth("POST", "/api/integration/v1/accounts", bad); r.Code != http.StatusBadRequest {
