@@ -209,6 +209,23 @@ func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 		} else {
 			p.Label = fmt.Sprintf("已转存 %d 个文件", len(saved))
 		}
+		if t.ReopenPending && !t.ManualComplete {
+			if p.Complete || p.Total > 0 {
+				p.Complete = false
+				if p.Percent >= 100 {
+					p.Percent = 99
+				}
+				if p.Total > 0 {
+					if p.Have >= p.Total {
+						p.Label = fmt.Sprintf("已追更 %d / %d 集 · 等待新集", p.Have, p.Total)
+					} else {
+						p.Label = fmt.Sprintf("%s · 等待新集", p.Label)
+					}
+				} else {
+					p.Label = fmt.Sprintf("已转存 %d 个文件 · 等待新集", len(saved))
+				}
+			}
+		}
 		if t.ManualComplete {
 			p.Complete = true
 			p.Percent = 100
@@ -258,8 +275,15 @@ func (m *Manager) SetManualComplete(ctx context.Context, id int64, complete bool
 		return err
 	}
 	t.ManualComplete = complete
-	if complete && !before.Complete {
-		m.saveSnapshot(t, "manual")
+	if complete {
+		_ = m.st.SetShareTaskReopenPending(id, false)
+		t.ReopenPending = false
+		if !before.Complete {
+			m.saveSnapshot(t, "manual")
+		}
+	} else {
+		_ = m.st.SetShareTaskReopenPending(id, true)
+		t.ReopenPending = true
 	}
 	if err := m.reportProgress(ctx, id); err != nil {
 		m.logs.Warn(0, "分享任务「%s」上报追更状态失败：%v", t.Name, err)

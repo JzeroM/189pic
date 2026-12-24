@@ -606,3 +606,50 @@ func TestCrossBranchNumberingAndAutoSnapshot(t *testing.T) {
 		t.Fatal("snapshot must survive task deletion")
 	}
 }
+
+func TestIgnoreExtensionUsesRenamedStemAndLargerFile(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	// Two different original names rename to the same target stem after template.
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "A1", "E01.mp4", 100)
+	fq.addShareFile("SF", "A2", "第1集.mkv", 300)
+	fq.shareByFID["A1"] = fakeEntry{FID: "A1", Name: "E01.mp4", Size: 100, Token: "t"}
+	fq.shareByFID["A2"] = fakeEntry{FID: "A2", Name: "第1集.mkv", Size: 300, Token: "t"}
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ign",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: true, RenameTemplate: `{title}.S{season:02}E{episode:02}.{ext}`,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 || res.Skipped < 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 || saved[0].FileName != "第1集.mkv" || saved[0].SavedName != "剧集.S01E01.mkv" {
+		t.Fatalf("saved = %+v", saved)
+	}
+	// Next check: the smaller duplicate has no saved record, but renamed-stem
+	// dedupe must still skip it.
+	res, err = m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 0 {
+		t.Fatalf("second check res=%+v err=%v", res, err)
+	}
+}
+
+func TestIgnoreExtensionOffKeepsBothExtensions(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "A1", "E01.mp4", 100)
+	fq.addShareFile("SF", "A2", "E01.mkv", 300)
+	fq.shareByFID["A1"] = fakeEntry{FID: "A1", Name: "E01.mp4", Size: 100, Token: "t"}
+	fq.shareByFID["A2"] = fakeEntry{FID: "A2", Name: "E01.mkv", Size: 300, Token: "t"}
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "剧集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/ign2",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: true,
+		IgnoreExtension: false,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}

@@ -620,3 +620,13 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
   .picker-side { max-height:34vh; overflow:auto; }
   .picker-list-head .pl-size, .pr-size { font-size:11px; }
 }
+
+/* card progress + schedule/ignore */
+.card-progress { margin:4px 0 2px; }
+.card-progress .progress-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; }
+.card-progress .progress-pct { font-size:13px; }
+.progress-pct.following { color:#b07a00; }
+.progress-pct.complete { color:#1f8f4c; }
+.progress.season.big { height:12px; }
+[data-theme="dark"] .progress-pct.following { color:#f0c451; }
+[data-theme="dark"] .progress-pct.complete { color:#6fe39c; }

@@ -17,6 +17,7 @@ import (
 	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/rename"
 	"github.com/JzeroM/189pic/internal/store"
+	"github.com/robfig/cron/v3"
 )
 
 // QuarkFunc returns the current Quark client (rebuilt when settings change).
@@ -40,6 +41,7 @@ type Manager struct {
 	mu      sync.Mutex
 	running map[int64]context.CancelFunc
 	sched   map[int64]context.CancelFunc
+	cron    *cron.Cron
 }
 
 // New creates a manager and loads the current schedules.
@@ -79,6 +81,16 @@ func (m *Manager) ReloadScheduler() {
 		cancel()
 		delete(m.sched, id)
 	}
+	oldCron := m.cron
+	m.cron = nil
+	m.mu.Unlock()
+	if oldCron != nil {
+		oldCron.Stop()
+	}
+	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	c := cron.New(cron.WithParser(parser), cron.WithLocation(time.Local))
+	m.mu.Lock()
+	m.cron = c
 	m.mu.Unlock()
 	for _, t := range tasks {
 		if !t.Enabled {
@@ -86,6 +98,27 @@ func (m *Manager) ReloadScheduler() {
 		}
 		id := t.ID
 		name := t.Name
+		mode := t.TriggerMode
+		if mode == "" {
+			mode = "interval"
+		}
+		if mode == "cron" {
+			if strings.TrimSpace(t.Cron) == "" {
+				continue
+			}
+			if _, err := c.AddFunc(t.Cron, func() {
+				if !m.IsRunning(id) {
+					if err := m.StartAsync(id); err != nil && !strings.Contains(err.Error(), "正在检查") {
+						m.logs.Warn(0, "分享任务「%s」未启动: %v", name, err)
+					}
+				}
+			}); err != nil {
+				m.logs.Warn(0, "分享任务「%s」定时表达式无效: %v", name, err)
+				continue
+			}
+			m.logs.Info(0, "分享任务「%s」已启用，定时：%s", name, t.Cron)
+			continue
+		}
 		interval := time.Duration(t.IntervalMinutes) * time.Minute
 		if interval < time.Minute {
 			interval = time.Minute
@@ -112,6 +145,7 @@ func (m *Manager) ReloadScheduler() {
 		}()
 		m.logs.Info(0, "分享任务「%s」已启用，每 %d 分钟检查一次", name, t.IntervalMinutes)
 	}
+	c.Start()
 }
 
 // IsRunning reports whether a share task is checking right now.
@@ -202,6 +236,10 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 	m.logs.Info(0, "分享任务「%s」检查完成：%s", t.Name, msg)
 	// Completion snapshot on the following -> complete transition.
 	if fresh, ferr := m.st.ShareTask(t.ID); ferr == nil {
+		if fresh.ReopenPending && res.Saved > 0 {
+			_ = m.st.SetShareTaskReopenPending(t.ID, false)
+			fresh.ReopenPending = false
+		}
 		afterSaved, _ := m.st.ShareSavedList(t.ID)
 		after := ComputeProgress(fresh, afterSaved)
 		if !before.Complete && after.Complete {
@@ -449,8 +487,25 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	if err != nil {
 		return res, err
 	}
-	byDir := map[string][]plannedFile{}
-	var dirOrder []string
+	existingKeys := map[string]bool{}
+	if t.IgnoreExtension {
+		savedList, _ := m.st.ShareSavedList(t.ID)
+		sp := strings.TrimSuffix(t.SavePath, "/")
+		for _, sr := range savedList {
+			rel := strings.TrimPrefix(sr.DstPath, sp)
+			rel = strings.TrimPrefix(rel, "/")
+			dir := path.Dir(rel)
+			if dir == "." {
+				dir = ""
+			}
+			name := sr.SavedName
+			if name == "" {
+				name = sr.FileName
+			}
+			existingKeys[targetDedupeKey(dir, name)] = true
+		}
+	}
+	var candidates []plannedFile
 	seq := totalSaved
 	seqBySeason := map[int]int{}
 	for _, sf := range files {
@@ -469,10 +524,58 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				desired = newName
 			}
 		}
-		if _, ok := byDir[sf.targetRelDir]; !ok {
-			dirOrder = append(dirOrder, sf.targetRelDir)
+		if t.IgnoreExtension {
+			key := targetDedupeKey(sf.targetRelDir, desired)
+			if existingKeys[key] {
+				res.Skipped++
+				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, desired)
+				continue
+			}
 		}
-		byDir[sf.targetRelDir] = append(byDir[sf.targetRelDir], plannedFile{sf: sf, desired: desired})
+		candidates = append(candidates, plannedFile{sf: sf, desired: desired})
+	}
+	if t.IgnoreExtension && len(candidates) > 1 {
+		groups := map[string][]plannedFile{}
+		var keys []string
+		for _, pf := range candidates {
+			key := targetDedupeKey(pf.sf.targetRelDir, pf.desired)
+			if _, ok := groups[key]; !ok {
+				keys = append(keys, key)
+			}
+			groups[key] = append(groups[key], pf)
+		}
+		var chosen []plannedFile
+		for _, key := range keys {
+			grp := groups[key]
+			best := 0
+			for i := 1; i < len(grp); i++ {
+				if betterCandidate(grp[i], grp[best]) {
+					best = i
+				}
+			}
+			chosen = append(chosen, grp[best])
+			for i, pf := range grp {
+				if i == best {
+					continue
+				}
+				res.Skipped++
+				m.logs.Info(0, "分享任务「%s」忽略扩展名：重命名后前缀相同，保留较大文件 %s → %s（%d），跳过 %s → %s（%d）",
+					t.Name, grp[best].sf.entry.Name, grp[best].desired, grp[best].sf.entry.Size, pf.sf.entry.Name, pf.desired, pf.sf.entry.Size)
+			}
+		}
+		candidates = chosen
+	}
+	res.NewFiles = len(candidates)
+	byDir := map[string][]plannedFile{}
+	var dirOrder []string
+	for _, pf := range candidates {
+		if _, ok := byDir[pf.sf.targetRelDir]; !ok {
+			dirOrder = append(dirOrder, pf.sf.targetRelDir)
+		}
+		byDir[pf.sf.targetRelDir] = append(byDir[pf.sf.targetRelDir], pf)
+	}
+	if len(candidates) == 0 {
+		return res, nil
 	}
 
 	dirFID := map[string]string{}
@@ -578,6 +681,23 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 func metaParse(name string) int {
 	info := media.Recognize(name, "", "", "")
 	return info.Episode
+}
+
+func targetDedupeKey(relDir, filename string) string {
+	relDir = strings.Trim(relDir, "/")
+	if relDir == "." {
+		relDir = ""
+	}
+	ext := filepath.Ext(filename)
+	stem := strings.TrimSuffix(filename, ext)
+	return strings.ToLower(path.Join(relDir, stem))
+}
+
+func betterCandidate(a, b plannedFile) bool {
+	if a.sf.entry.Size != b.sf.entry.Size {
+		return a.sf.entry.Size > b.sf.entry.Size
+	}
+	return a.desired < b.desired
 }
 
 func sortShareFiles(files []shareFile) {

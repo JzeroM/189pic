@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,9 @@ type ShareTask struct {
 	SavePath          string         `json:"savePath"`
 	Extensions        string         `json:"extensions"`
 	IntervalMinutes   int            `json:"intervalMinutes"`
+	TriggerMode       string         `json:"triggerMode"`
+	Cron              string         `json:"cron,omitempty"`
+	IgnoreExtension   bool           `json:"ignoreExtension"`
 	Enabled           bool           `json:"enabled"`
 	RenamePattern     string         `json:"renamePattern,omitempty"`
 	RenameTemplate    string         `json:"renameTemplate,omitempty"`
@@ -51,6 +55,7 @@ type ShareTask struct {
 	TemplateID        int64          `json:"templateId"`
 	TransferJobID     int64          `json:"transferJobId"`
 	ManualComplete    bool           `json:"manualComplete"`
+	ReopenPending     bool           `json:"reopenPending"`
 	LastCheckAt       int64          `json:"lastCheckAt"`
 	LastStatus        string         `json:"lastStatus"`
 	LastMessage       string         `json:"lastMessage"`
@@ -75,9 +80,9 @@ type ShareSaved struct {
 // ShareTasks returns all share tasks ordered by id.
 func (s *Store) ShareTasks() ([]ShareTask, error) {
 	rows, err := s.db.Query(`SELECT id, name, share_url, passcode, save_path, extensions, interval_minutes,
-		enabled, rename_pattern, rename_template, selected_items,
+		trigger_mode, cron, ignore_extension, enabled, rename_pattern, rename_template, selected_items,
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete,
+		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete, reopen_pending,
 		last_check_at, last_status, last_message, created_at, updated_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
@@ -87,18 +92,23 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	out := make([]ShareTask, 0, 8)
 	for rows.Next() {
 		var t ShareTask
-		var enabled, manual int
+		var enabled, ignoreExt, manual, reopen int
 		var selRaw, seasonsRaw string
 		var created, updated int64
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
-			&enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
+			&t.TriggerMode, &t.Cron, &ignoreExt, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
-			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.TransferJobID, &manual,
+			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.TransferJobID, &manual, &reopen,
 			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
 			return nil, err
 		}
+		if t.TriggerMode == "" {
+			t.TriggerMode = "interval"
+		}
+		t.IgnoreExtension = ignoreExt == 1
 		t.Enabled = enabled == 1
 		t.ManualComplete = manual == 1
+		t.ReopenPending = reopen == 1
 		if selRaw != "" {
 			_ = json.Unmarshal([]byte(selRaw), &t.SelectedItems)
 		}
@@ -129,16 +139,26 @@ func (s *Store) ShareTask(id int64) (*ShareTask, error) {
 // SaveShareTask inserts or updates a share task (config + metadata snapshot).
 func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	now := time.Now().Unix()
-	enabled, manual := 0, 0
+	enabled, ignoreExt, manual, reopen := 0, 0, 0, 0
 	if t.Enabled {
 		enabled = 1
+	}
+	if t.IgnoreExtension {
+		ignoreExt = 1
 	}
 	if t.ManualComplete {
 		manual = 1
 	}
+	if t.ReopenPending {
+		reopen = 1
+	}
+	if t.TriggerMode == "" {
+		t.TriggerMode = "interval"
+	}
 	if t.IntervalMinutes < 1 {
 		t.IntervalMinutes = 30
 	}
+	t.Cron = strings.TrimSpace(t.Cron)
 	sel := ""
 	if len(t.SelectedItems) > 0 {
 		raw, err := json.Marshal(t.SelectedItems)
@@ -155,16 +175,16 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	}
 	if t.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO share_tasks
-			(name, share_url, passcode, save_path, extensions, interval_minutes, enabled,
+			(name, share_url, passcode, save_path, extensions, interval_minutes, trigger_mode, cron, ignore_extension, enabled,
 			 rename_pattern, rename_template, selected_items,
 			 tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
-			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete,
+			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, transfer_job_id, manual_complete, reopen_pending,
 			 created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, enabled,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 			t.RenamePattern, t.RenameTemplate, sel,
 			t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual,
+			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, reopen,
 			now, now)
 		if err != nil {
 			return 0, err
@@ -172,13 +192,13 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 		return res.LastInsertId()
 	}
 	_, err := s.db.Exec(`UPDATE share_tasks SET name=?, share_url=?, passcode=?, save_path=?, extensions=?,
-		interval_minutes=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
+		interval_minutes=?, trigger_mode=?, cron=?, ignore_extension=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
 		tmdb_id=?, tmdb_media_type=?, tmdb_title=?, tmdb_original_title=?, tmdb_year=?, tmdb_poster_path=?,
-		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, transfer_job_id=?, manual_complete=?, updated_at=? WHERE id=?`,
-		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, enabled,
+		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, transfer_job_id=?, manual_complete=?, reopen_pending=?, updated_at=? WHERE id=?`,
+		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 		t.RenamePattern, t.RenameTemplate, sel,
 		t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, now, t.ID)
+		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.TransferJobID, manual, reopen, now, t.ID)
 	return t.ID, err
 }
 
@@ -282,5 +302,21 @@ func (s *Store) AddShareSaved(rec ShareSaved) error {
 // ClearShareSaved forgets a task's saved-file records.
 func (s *Store) ClearShareSaved(taskID int64) error {
 	_, err := s.db.Exec(`DELETE FROM share_saved WHERE task_id=?`, taskID)
+	return err
+}
+
+// SetShareTaskReopenPending updates the awaiting-new-episode flag.
+func (s *Store) SetShareTaskReopenPending(id int64, pending bool) error {
+	v := 0
+	if pending {
+		v = 1
+	}
+	_, err := s.db.Exec(`UPDATE share_tasks SET reopen_pending=?, updated_at=? WHERE id=?`, v, time.Now().Unix(), id)
+	return err
+}
+
+// ResetShareTaskState clears manual-complete/reopen-pending flags together with saved progress.
+func (s *Store) ResetShareTaskState(id int64) error {
+	_, err := s.db.Exec(`UPDATE share_tasks SET manual_complete=0, reopen_pending=0, updated_at=? WHERE id=?`, time.Now().Unix(), id)
 	return err
 }

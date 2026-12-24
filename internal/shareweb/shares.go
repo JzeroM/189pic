@@ -12,6 +12,7 @@ import (
 	"github.com/JzeroM/189pic/internal/rename"
 	"github.com/JzeroM/189pic/internal/share"
 	"github.com/JzeroM/189pic/internal/store"
+	"github.com/robfig/cron/v3"
 )
 
 func (s *Server) shareToken(ctx context.Context, pwdID, passcode string) (string, error) {
@@ -106,6 +107,9 @@ type shareTaskInput struct {
 	SavePath        string               `json:"savePath"`
 	Extensions      string               `json:"extensions"`
 	IntervalMinutes int                  `json:"intervalMinutes"`
+	TriggerMode     string               `json:"triggerMode"`
+	Cron            string               `json:"cron"`
+	IgnoreExtension *bool                `json:"ignoreExtension"`
 	Enabled         bool                 `json:"enabled"`
 	RenamePattern   string               `json:"renamePattern"`
 	RenameTemplate  string               `json:"renameTemplate"`
@@ -143,8 +147,30 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	if savePath == "/" {
 		return store.ShareTask{}, errors.New("保存目录不能是根目录")
 	}
-	if in.IntervalMinutes < 1 {
-		return store.ShareTask{}, errors.New("检查间隔至少 1 分钟")
+	mode := strings.TrimSpace(in.TriggerMode)
+	if mode == "" {
+		mode = "interval"
+	}
+	cronExpr := strings.TrimSpace(in.Cron)
+	switch mode {
+	case "interval":
+		if in.IntervalMinutes < 1 {
+			return store.ShareTask{}, errors.New("检查间隔至少 1 分钟")
+		}
+	case "cron":
+		if cronExpr == "" {
+			return store.ShareTask{}, errors.New("请填写定时表达式")
+		}
+		parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+		if _, err := parser.Parse(cronExpr); err != nil {
+			return store.ShareTask{}, fmt.Errorf("定时表达式无效: %w", err)
+		}
+	default:
+		return store.ShareTask{}, errors.New("运行方式仅支持 interval / cron")
+	}
+	ignoreExt := true
+	if in.IgnoreExtension != nil {
+		ignoreExt = *in.IgnoreExtension
 	}
 	exts := strings.TrimSpace(in.Extensions)
 	if exts == "" {
@@ -204,7 +230,8 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	}
 	t := store.ShareTask{
 		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
-		Extensions: exts, IntervalMinutes: in.IntervalMinutes, Enabled: in.Enabled,
+		Extensions: exts, IntervalMinutes: in.IntervalMinutes,
+		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, Enabled: in.Enabled,
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
 		TemplateID: in.TemplateID, TransferJobID: in.TransferJobID,
 	}
@@ -258,6 +285,11 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.manager.ReloadScheduler()
+	if t.Enabled {
+		if err := s.manager.StartAsync(id); err != nil {
+			s.logs.Warn(0, "分享任务「%s」首次检查未启动: %v", t.Name, err)
+		}
+	}
 	writeJSON(w, map[string]any{"id": id})
 }
 
@@ -286,6 +318,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	t.ID = id
 	t.ManualComplete = existing.ManualComplete
+	t.ReopenPending = existing.ReopenPending
 	if _, err := s.st.SaveShareTask(&t); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -357,6 +390,10 @@ func (s *Server) resetShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.st.ResetShareTaskState(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true, "cleared": n})
 }
 
@@ -381,6 +418,10 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"ok": true, "warning": "已更新本地状态，但上报传输模块失败: " + err.Error()})
 		return
+	}
+	if !req.Complete {
+		// Reopen immediately checks once (and refreshes TMDB metadata if configured).
+		_ = s.manager.StartAsync(id)
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }

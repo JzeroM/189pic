@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/store"
@@ -311,6 +312,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="transferUrl"`, `id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
+		`id="shareTriggerMode"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareIgnoreExtension"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
@@ -326,6 +328,7 @@ func TestShareModuleUI(t *testing.T) {
 		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster", "openSharePickerModal", "loadPickerChildren", "handleSelNumberChange",
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
+		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
@@ -495,9 +498,147 @@ func TestShareMobileCSS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px"} {
+	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px", ".progress.season.big"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("share style.css missing %q", want)
 		}
+	}
+}
+
+func TestShareScheduleAndIgnoreExtensionAPI(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	// invalid cron rejected
+	rec, _ := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"cron坏","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"triggerMode":"cron","cron":"not cron","enabled":false
+	}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad cron = %d", rec.Code)
+	}
+	// valid cron, ignoreExtension omitted => default true; disabled => no immediate run
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"定时任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"triggerMode":"cron","cron":"0 */6 * * *","enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create cron = %d %v", rec.Code, body)
+	}
+	id := int64(body["id"].(float64))
+	req, _ := http.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	var list []map[string]any
+	_ = json.Unmarshal(r.Body.Bytes(), &list)
+	if list[0]["triggerMode"] != "cron" || list[0]["cron"] != "0 */6 * * *" || list[0]["ignoreExtension"] != true {
+		t.Fatalf("task = %v", list[0])
+	}
+	if list[0]["lastCheckAt"].(float64) != 0 {
+		t.Fatalf("disabled task should not auto-run: %v", list[0])
+	}
+	// explicit false accepted
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
+		"name":"定时任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"triggerMode":"interval","ignoreExtension":false,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update = %d", rec.Code)
+	}
+	// create enabled triggers immediate check (will fail with no quark cookie but records status)
+	rec, body = doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"首次运行","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"enabled":true
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create enabled = %d %v", rec.Code, body)
+	}
+	newID := int64(body["id"].(float64))
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		req, _ = http.NewRequest("GET", "/api/shares", nil)
+		req.AddCookie(ck)
+		r = httptest.NewRecorder()
+		handler.ServeHTTP(r, req)
+		_ = json.Unmarshal(r.Body.Bytes(), &list)
+		for _, tsk := range list {
+			if int64(tsk["id"].(float64)) == newID && tsk["lastCheckAt"].(float64) > 0 {
+				goto done
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("new enabled task did not auto-run immediately")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+done:
+}
+
+func TestReopenPendingAndResetRecordSemantics(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"重新追更","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,"enabled":false,
+		"tmdbId":1,"tmdbMediaType":"tv","tmdbTitle":"剧","tmdbSeasons":[{"seasonNumber":1,"episodeCount":1}]
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+	// complete manually -> snapshot and complete
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares/"+fmt.Sprint(id)+"/complete", `{"complete":true}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete = %d", rec.Code)
+	}
+	listShares := func() map[string]any {
+		req, _ := http.NewRequest("GET", "/api/shares", nil)
+		req.AddCookie(ck)
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, req)
+		var list []map[string]any
+		_ = json.Unmarshal(r.Body.Bytes(), &list)
+		return list[0]
+	}
+	tsk := listShares()
+	if tsk["progress"].(map[string]any)["complete"] != true || tsk["reopenPending"] != false {
+		t.Fatalf("after complete = %v", tsk)
+	}
+	// reopen -> pending, yellow waiting, not complete
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares/"+fmt.Sprint(id)+"/complete", `{"complete":false}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reopen = %d", rec.Code)
+	}
+	tsk = listShares()
+	prog := tsk["progress"].(map[string]any)
+	if tsk["reopenPending"] != true || prog["complete"] != false || !strings.Contains(fmt.Sprint(prog["label"]), "等待新集") {
+		t.Fatalf("after reopen = %v", tsk)
+	}
+	// wait for the immediate check triggered by reopen to finish
+	deadline := time.Now().Add(3 * time.Second)
+	for listShares()["running"] == true {
+		if time.Now().After(deadline) {
+			t.Fatal("reopen check did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tsk = listShares()
+	if tsk["reopenPending"] != true || tsk["progress"].(map[string]any)["complete"] != false {
+		t.Fatalf("after reopen check = %v", tsk)
+	}
+	// reset clears records + manual/reopen state, but archive snapshot stays
+	rec, body = doJSONTest(t, handler, "POST", "/api/shares/"+fmt.Sprint(id)+"/reset", ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d", rec.Code)
+	}
+	tsk = listShares()
+	if tsk["reopenPending"] != false || tsk["manualComplete"] != false || tsk["progress"].(map[string]any)["complete"] != false {
+		t.Fatalf("after reset = %v", tsk)
+	}
+	req, _ := http.NewRequest("GET", "/api/snapshots", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	var snaps []any
+	_ = json.Unmarshal(r.Body.Bytes(), &snaps)
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots after reset = %d, want 1", len(snaps))
 	}
 }

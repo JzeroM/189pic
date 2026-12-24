@@ -86,15 +86,25 @@
     if (p) return `<img class="share-poster" loading="lazy" src="${posterUrl(p)}" alt="封面">`;
     return `<div class="share-poster">${mediaType === 'movie' ? '🎬' : '📺'}</div>`;
   }
-  function progressHtml(t) {
+  function progressHtml(t, big = false) {
     const p = t.progress || {};
-    if (p.mode === 'files' || !p.total) {
-      return `<div class="progress-label">${esc(p.label || '已转存 0 个文件')}</div>`;
-    }
     const cls = p.complete ? 'complete' : 'following';
+    if (p.mode === 'files' || !p.total) {
+      return `<div class="card-progress"><div class="progress-label">${esc(p.label || '已转存 0 个文件')}</div></div>`;
+    }
     const pct = Math.max(0, Math.min(100, p.percent || 0));
+    if (big) {
+      return `<div class="card-progress">
+        <div class="progress-row"><span class="progress-label ${cls}">${esc(p.label || '')}</span><b class="progress-pct ${cls}">${Math.round(pct)}%</b></div>
+        <div class="progress season big ${cls}"><i style="width:${pct}%"></i></div>
+      </div>`;
+    }
     return `<div class="progress-label ${cls}">${esc(p.label || '')}</div>
       <div class="progress season ${cls}"><i style="width:${pct}%"></i></div>`;
+  }
+  function scheduleLabel(t) {
+    if ((t.triggerMode || 'interval') === 'cron') return 'cron: ' + (t.cron || '—');
+    return '每 ' + (t.intervalMinutes || 30) + ' 分钟';
   }
   function shareActions(t) {
     const runBtn = t.running
@@ -105,7 +115,7 @@
       : `<button class="btn small ghost" data-share-action="complete" data-id="${t.id}">标记完成</button>`;
     return `${runBtn}${completeBtn}
       <button class="btn small ghost" data-share-action="edit" data-id="${t.id}" ${t.running ? 'disabled' : ''}>编辑</button>
-      <button class="btn small ghost" data-share-action="reset" data-id="${t.id}" ${t.running ? 'disabled' : ''}>重置记录</button>
+      <button class="btn small ghost" data-share-action="reset" data-id="${t.id}" title="清空已转存记录、进度归零以便重新转存（保留归档快照与任务配置）" ${t.running ? 'disabled' : ''}>重置转存记录</button>
       <button class="btn small danger" data-share-action="delete" data-id="${t.id}" ${t.running ? 'disabled' : ''}>删除</button>`;
   }
   function selectedSummary(t) {
@@ -127,14 +137,13 @@
     if (!box) return;
     if (!state.shares.length) { box.innerHTML = '<div class="card empty-state">还没有分享任务。点击「新建分享任务」，粘贴分享链接并选择要转存的目录。</div>'; return; }
     if (state.shareView === 'list') {
-      box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>目标目录</th><th>已选内容</th><th>追更进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
+      box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
         <tr>
           <td>${t.tmdbPosterPath ? `<img src="${posterUrl(t.tmdbPosterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : (t.tmdbMediaType === 'movie' ? '🎬' : '📺')}</td>
-          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small hide-sm">${esc(t.shareUrl)}</span></td>
-          <td>${esc(t.savePath)}</td>
-          <td>${selectedSummary(t)}</td>
-          <td style="min-width:140px">${progressHtml(t)}</td>
-          <td>${badge(t.running ? 'running' : (t.lastStatus || ''))}<br><span class="muted small">${esc(t.lastMessage || '尚未检查')}</span></td>
+          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small">${esc(scheduleLabel(t))}</span></td>
+          <td style="min-width:150px">${progressHtml(t, false)}</td>
+          <td>${badge(t.running ? 'running' : (t.lastStatus || ''))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</td>
+          <td><span class="muted small">${t.lastCheckAt ? fmtTime(t.lastCheckAt) + '<br>' + esc(t.lastMessage || '') : '尚未检查'}</span></td>
           <td><div class="row">${shareActions(t)}</div></td>
         </tr>`).join('')}</tbody></table></div>`;
       return;
@@ -143,11 +152,10 @@
       <div class="card share-card">
         ${posterCard(t.tmdbPosterPath, t.tmdbMediaType)}
         <div class="share-card-body">
-          <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.lastStatus || ''))}</div>
+          <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.lastStatus || ''))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</div>
           <div class="muted small">${esc(tmdbSummary(t))}</div>
-          ${progressHtml(t)}
-          <div class="muted small">📁 ${esc(t.savePath)}<br>🎞 ${esc(t.extensions)} · ⏱ 每 ${t.intervalMinutes} 分钟<br>📦 已转存 ${t.savedCount || 0} 个${t.enabled ? ' · 自动追更' : ' · 手动'}${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}</div>
-          <div class="share-chips">${selectedSummary(t)}</div>
+          ${progressHtml(t, true)}
+          <div class="muted small">⏱ ${esc(scheduleLabel(t))} · 🎞 ${esc(t.extensions)} · 📦 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 🔁 忽略扩展名' : ''}</div>
           <div class="muted small">${t.lastCheckAt ? '上次：' + fmtTime(t.lastCheckAt) + ' · ' + esc(t.lastMessage || '') : '尚未检查'}</div>
         </div>
         <div class="share-card-actions">${shareActions(t)}</div>
@@ -199,11 +207,11 @@
       else if (act === 'stop') { await api(`/api/shares/${id}/stop`, { method: 'POST' }); toast('已发送停止信号'); loadShares(); }
       else if (act === 'complete' || act === 'reopen') {
         const res = await api(`/api/shares/${id}/complete`, { method: 'POST', body: { complete: act === 'complete' } });
-        toast(res.warning || (act === 'complete' ? '已标记追更完成并归档快照' : '已重新打开追更'));
+        toast(res.warning || (act === 'complete' ? '已标记追更完成并归档快照' : '已重新追更：保留记录，进入等待新集并立即检查'));
         loadShares();
       } else if (act === 'reset') {
-        if (!confirm('清空该任务的已转存记录？下次检查会重新扫描已选内容（归档快照仍会保留）。')) return;
-        const res = await api(`/api/shares/${id}/reset`, { method: 'POST' }); toast(`已清空 ${res.cleared || 0} 条记录`); loadShares();
+        if (!confirm('重置转存记录：将清空已转存记录，追更进度归零，下次检查重新判断（保留任务配置、目录编号和归档快照）。确定？')) return;
+        const res = await api(`/api/shares/${id}/reset`, { method: 'POST' }); toast(`已重置转存记录（清除 ${res.cleared || 0} 条）`); loadShares();
       } else if (act === 'delete') {
         if (!confirm(`确定删除分享任务「${t ? t.name : id}」？已完成追更的历史快照会保留在归档中。`)) return;
         await api(`/api/shares/${id}`, { method: 'DELETE' }); toast('已删除（归档快照保留）'); loadShares();
@@ -823,6 +831,14 @@
   });
   on('#tmdbClearBtn', 'click', resetTmdb);
 
+  function toggleShareMode() {
+    const cron = $('#shareTriggerMode').value === 'cron';
+    $('#shareIntervalField').classList.toggle('hidden', cron);
+    $('#shareCronField').classList.toggle('hidden', !cron);
+  }
+  on('#shareTriggerMode', 'change', toggleShareMode);
+  on('#shareCronPreset', 'change', e => { if (e.target.value) $('#shareCron').value = e.target.value; });
+
   async function openShareModal(t) {
     $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
     $('#shareId').value = t ? t.id : '';
@@ -831,6 +847,10 @@
     $('#shareUrl').value = t ? t.shareUrl : '';
     $('#sharePasscode').value = t ? (t.passcode || '') : '';
     $('#shareInterval').value = t ? t.intervalMinutes : 30;
+    $('#shareTriggerMode').value = t && t.triggerMode ? t.triggerMode : 'interval';
+    $('#shareCron').value = t ? (t.cron || '') : '0 */6 * * *';
+    toggleShareMode();
+    $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
     $('#shareSavePath').value = t ? t.savePath : '';
     $('#shareExtensions').value = t ? t.extensions : state.defaultExts;
     $('#shareRenamePattern').value = t ? (t.renamePattern || '') : '';
@@ -868,6 +888,9 @@
       name: $('#shareName').value, shareUrl: $('#shareUrl').value, passcode: $('#sharePasscode').value,
       savePath: $('#shareSavePath').value, extensions: $('#shareExtensions').value,
       intervalMinutes: Math.max(1, Math.floor(Number($('#shareInterval').value)) || 30),
+      triggerMode: $('#shareTriggerMode').value,
+      cron: $('#shareTriggerMode').value === 'cron' ? $('#shareCron').value.trim() : '',
+      ignoreExtension: $('#shareIgnoreExtension').checked,
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
       transferJobId: Number($('#shareTransferJob').value) || 0,
@@ -881,7 +904,7 @@
     try {
       if (id) await api(`/api/shares/${id}`, { method: 'PUT', body: payload });
       else await api('/api/shares', { method: 'POST', body: payload });
-      hideModal('shareModal'); toast('分享任务已保存'); loadShares();
+      hideModal('shareModal'); toast($('#shareEnabled').checked ? '分享任务已保存，首次检查已自动开始' : '分享任务已保存'); loadShares();
     } catch (err) { $('#shareFormError').textContent = err.message; }
   });
 

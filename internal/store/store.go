@@ -307,6 +307,10 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN template_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN tmdb_seasons TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_saved ADD COLUMN season INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'interval'`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN cron TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN ignore_extension INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN reopen_pending INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -335,6 +339,9 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   save_path TEXT NOT NULL,
   extensions TEXT NOT NULL DEFAULT '',
   interval_minutes INTEGER NOT NULL DEFAULT 30,
+  trigger_mode TEXT NOT NULL DEFAULT 'interval',
+  cron TEXT NOT NULL DEFAULT '',
+  ignore_extension INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
   rename_pattern TEXT NOT NULL DEFAULT '',
   rename_template TEXT NOT NULL DEFAULT '',
@@ -352,6 +359,7 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   template_id INTEGER NOT NULL DEFAULT 0,
   transfer_job_id INTEGER NOT NULL DEFAULT 0,
   manual_complete INTEGER NOT NULL DEFAULT 0,
+  reopen_pending INTEGER NOT NULL DEFAULT 0,
   last_check_at INTEGER NOT NULL DEFAULT 0,
   last_status TEXT NOT NULL DEFAULT '',
   last_message TEXT NOT NULL DEFAULT '',

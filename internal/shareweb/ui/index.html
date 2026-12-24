@@ -120,7 +120,9 @@
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
-        <label class="field"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
+        <label class="field"><span>运行方式（同传输模块）</span><select id="shareTriggerMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select></label>
+        <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
+        <label class="field hidden" id="shareCronField"><span>定时表达式（5/6 段 cron）</span><div class="input-row"><input id="shareCron" placeholder="0 */6 * * *"><select id="shareCronPreset"><option value="">常用预设</option><option value="0 * * * *">每小时</option><option value="0 */6 * * *">每 6 小时</option><option value="0 3 * * *">每天 03:00</option><option value="30 2 * * *">每天 02:30</option></select></div></label>
         <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
       </div>
       <div class="field span2" style="margin-top:10px">
@@ -133,6 +135,7 @@
       <div class="form-grid" style="margin-top:10px">
         <label class="field span2"><span>转存目标目录（可在选择器里新建/重命名目录）</span><div class="input-row"><input id="shareSavePath" required placeholder="/追更/某剧"><button type="button" class="btn ghost small" data-dirpick="shareSavePath">选择目录</button></div></label>
         <label class="field"><span>转存扩展名（逗号分隔，* 全部）</span><input id="shareExtensions" required placeholder="mp4,mkv,avi"></label>
+        <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span>忽略扩展名（同目标目录下，重命名后文件名主干相同的不同扩展名文件只转存一个，优先转存更大的文件）</span></label>
         <label class="field"><span>选择模板社区模板（可选）</span><select id="shareTemplateId"><option value="0">不使用模板</option></select></label>
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>

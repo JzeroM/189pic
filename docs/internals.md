@@ -101,3 +101,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除任务不删除快照。
 - 本地运行：`go run ./cmd/189pic-share`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。
+
+- 忽略扩展名：先按扩展名过滤并在应用生效模板后得到目标文件名，按「目标相对目录 + 目标文件名主干」分组，只保留 Size 最大者；已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
+- 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；创建启用任务会立即触发首次检查。
+- 重新追更：`reopen_pending=1` 时进度保留但完成态强制为等待新集（黄色 99% 上限），检查到新转存文件后清除；重置转存记录清空 share_saved 并清 manual/reopen 状态，归档快照保留。
