@@ -653,3 +653,152 @@ func TestIgnoreExtensionOffKeepsBothExtensions(t *testing.T) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
+
+func TestCronNormalize(t *testing.T) {
+	cases := []struct {
+		in, want string
+		err      bool
+	}{
+		{"0 3 * * *", "0 3 * * *", false},
+		{"0 0 3 * * ?", "0 0 3 * * *", false},
+		{"*/30 * * * *", "*/30 * * * *", false},
+		{"@daily", "@daily", false},
+		{"0 0 3 * * * *", "0 0 3 * * *", false},
+		{"0 0 3 * * * 2025", "", true},
+		{"bad cron", "", true},
+		{"", "", true},
+	}
+	for _, c := range cases {
+		got, err := NormalizeCron(c.in)
+		if c.err {
+			if err == nil {
+				t.Errorf("NormalizeCron(%q) expected error, got %q", c.in, got)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("NormalizeCron(%q) = %q err=%v, want %q", c.in, got, err, c.want)
+		}
+	}
+}
+
+func TestReopenRecreatesDeletedTargetAndRetransfers(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "重转", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/reopen",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("initial res=%+v err=%v", res, err)
+	}
+	// Manually delete /reopen from own drive.
+	fid := fq.findPath("/reopen")
+	if fid == "" {
+		t.Fatal("target dir not created")
+	}
+	fq.mu.Lock()
+	var root []fakeEntry
+	for _, e := range fq.own["0"] {
+		if e.FID != fid {
+			root = append(root, e)
+		}
+	}
+	fq.own["0"] = root
+	fq.mu.Unlock()
+	// Reopen detects deleted directory, recreates it and clears records.
+	rr, err := m.ReopenTask(context.Background(), id)
+	if err != nil || !rr.Recreated || rr.ClearedRecords != 2 {
+		t.Fatalf("reopen = %+v err=%v", rr, err)
+	}
+	if fq.findPath("/reopen") == "" {
+		t.Fatal("reopen must recreate target dir")
+	}
+	// Immediate check re-saves both files.
+	res, err = m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("recheck res=%+v err=%v", res, err)
+	}
+	if fq.findPath("/reopen") == "" {
+		t.Fatal("target dir missing after recheck")
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 2 {
+		t.Fatalf("saved records = %d", len(saved))
+	}
+}
+
+func TestReopenRestoresOnlyMissingTargetFiles(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "部分重转", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/part",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	if res, err := m.CheckNow(context.Background(), id); err != nil || res.Saved != 2 {
+		t.Fatalf("initial res=%+v err=%v", res, err)
+	}
+	// Delete one target file.
+	dirFID := fq.findPath("/part")
+	saved, _ := st.ShareSavedList(id)
+	var victim string
+	if len(saved) > 0 {
+		victim = saved[0].SavedName
+	}
+	fq.mu.Lock()
+	var kept []fakeEntry
+	for _, e := range fq.own[dirFID] {
+		if e.Name != victim {
+			kept = append(kept, e)
+		}
+	}
+	fq.own[dirFID] = kept
+	fq.mu.Unlock()
+	rr, err := m.ReopenTask(context.Background(), id)
+	if err != nil || rr.Recreated || rr.ClearedRecords != 1 {
+		t.Fatalf("reopen = %+v err=%v", rr, err)
+	}
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("recheck should restore only 1 missing file: %+v err=%v", res, err)
+	}
+	if n, _ := st.ShareSavedCount(id); n != 2 {
+		t.Fatalf("saved count = %d, want 2", n)
+	}
+	// With all files present, reopen clears nothing and check saves nothing.
+	rr, err = m.ReopenTask(context.Background(), id)
+	if err != nil || rr.ClearedRecords != 0 {
+		t.Fatalf("reopen with all files = %+v err=%v", rr, err)
+	}
+	res, err = m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 0 {
+		t.Fatalf("check with all files present = %+v err=%v", res, err)
+	}
+}
+
+func TestNormalCheckRecreatesDeletedSaveRoot(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "兜底", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/guard",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	if res, err := m.CheckNow(context.Background(), id); err != nil || res.Saved != 2 {
+		t.Fatalf("initial res=%+v err=%v", res, err)
+	}
+	fid := fq.findPath("/guard")
+	fq.mu.Lock()
+	var root []fakeEntry
+	for _, e := range fq.own["0"] {
+		if e.FID != fid {
+			root = append(root, e)
+		}
+	}
+	fq.own["0"] = root
+	fq.mu.Unlock()
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("guard check res=%+v err=%v", res, err)
+	}
+	if fq.findPath("/guard") == "" {
+		t.Fatal("save root not recreated")
+	}
+}

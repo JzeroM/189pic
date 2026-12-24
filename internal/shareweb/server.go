@@ -295,6 +295,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"metaProxy":     cfg.MetaProxy,
 		"transferUrl":   cfg.TransferURL,
 		"transferToken": cfg.TransferToken,
+		"globalCron":    cfg.GlobalCron,
 		"defaultExts":   "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
 	})
 }
@@ -306,11 +307,26 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		MetaProxy     *string `json:"metaProxy"`
 		TransferURL   *string `json:"transferUrl"`
 		TransferToken *string `json:"transferToken"`
+		GlobalCron    *string `json:"globalCron"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	old := s.st.Config()
+	globalCronChanged := false
+	if req.GlobalCron != nil {
+		expr := strings.TrimSpace(*req.GlobalCron)
+		if expr != "" {
+			norm, err := share.NormalizeCron(expr)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "全局定时表达式无效: "+err.Error())
+				return
+			}
+			expr = norm
+		}
+		*req.GlobalCron = expr
+		globalCronChanged = expr != old.GlobalCron
+	}
 	if err := s.st.UpdateConfig(func(c *store.Config) {
 		if req.QuarkCookie != nil {
 			c.QuarkCookie = strings.TrimSpace(*req.QuarkCookie)
@@ -327,12 +343,18 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		if req.TransferToken != nil {
 			c.TransferToken = strings.TrimSpace(*req.TransferToken)
 		}
+		if req.GlobalCron != nil {
+			c.GlobalCron = *req.GlobalCron
+		}
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if req.QuarkCookie != nil && strings.TrimSpace(*req.QuarkCookie) != old.QuarkCookie {
 		s.ReloadQuark()
+	}
+	if globalCronChanged || (req.GlobalCron != nil) {
+		s.manager.ReloadScheduler()
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }

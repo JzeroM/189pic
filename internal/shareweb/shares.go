@@ -12,7 +12,6 @@ import (
 	"github.com/JzeroM/189pic/internal/rename"
 	"github.com/JzeroM/189pic/internal/share"
 	"github.com/JzeroM/189pic/internal/store"
-	"github.com/robfig/cron/v3"
 )
 
 func (s *Server) shareToken(ctx context.Context, pwdID, passcode string) (string, error) {
@@ -161,12 +160,15 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 		if cronExpr == "" {
 			return store.ShareTask{}, errors.New("请填写定时表达式")
 		}
-		parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-		if _, err := parser.Parse(cronExpr); err != nil {
+		norm, err := share.NormalizeCron(cronExpr)
+		if err != nil {
 			return store.ShareTask{}, fmt.Errorf("定时表达式无效: %w", err)
 		}
+		cronExpr = norm
+	case "global":
+		cronExpr = ""
 	default:
-		return store.ShareTask{}, errors.New("运行方式仅支持 interval / cron")
+		return store.ShareTask{}, errors.New("运行方式仅支持 interval / cron / global")
 	}
 	ignoreExt := true
 	if in.IgnoreExtension != nil {
@@ -408,9 +410,27 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	err := s.manager.SetManualComplete(ctx, id, req.Complete)
+	if !req.Complete {
+		res, err := s.manager.ReopenTask(ctx, id)
+		if err != nil {
+			if _, terr := s.st.ShareTask(id); terr != nil {
+				writeErr(w, http.StatusNotFound, "分享任务不存在")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		_ = s.manager.StartAsync(id)
+		out := map[string]any{"ok": true, "recreated": res.Recreated, "clearedRecords": res.ClearedRecords, "missingFiles": res.MissingFiles}
+		if res.Warning != "" {
+			out["warning"] = res.Warning
+		}
+		writeJSON(w, out)
+		return
+	}
+	err := s.manager.SetManualComplete(ctx, id, true)
 	if err != nil {
 		if _, terr := s.st.ShareTask(id); terr != nil {
 			writeErr(w, http.StatusNotFound, "分享任务不存在")
@@ -418,10 +438,6 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"ok": true, "warning": "已更新本地状态，但上报传输模块失败: " + err.Error()})
 		return
-	}
-	if !req.Complete {
-		// Reopen immediately checks once (and refreshes TMDB metadata if configured).
-		_ = s.manager.StartAsync(id)
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }

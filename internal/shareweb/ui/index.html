@@ -96,6 +96,13 @@
           <div class="row"><button id="saveTmdbBtn" class="btn primary">保存</button><button id="testTmdbBtn" class="btn ghost">测试 TMDB</button></div>
         </div>
         <div class="card">
+          <div class="card-head">全局定时（cron）</div>
+          <p class="muted small">供分享任务「跟随全局 cron 定时」模式使用；留空保存表示清空。支持 5 段（分 时 日 月 周）/ 6 段（秒 分 时 日 月 周），<code>?</code> 视为 <code>*</code>，支持 @daily 等描述符。</p>
+          <label class="field"><span>全局 cron 表达式</span><input id="globalCron" placeholder="例如：0 */6 * * *"></label>
+          <div class="row"><button id="saveGlobalCronBtn" class="btn primary" type="button">保存全局定时</button></div>
+        </div>
+
+        <div class="card">
           <div class="card-head">传输模块连接（跨设备）</div>
           <label class="field"><span>传输模块地址</span><input id="transferUrl" placeholder="http://192.168.1.10:9696"></label>
           <label class="field"><span>集成 Token</span><input id="transferToken" type="password" autocomplete="off" placeholder="在传输模块设置页生成"></label>
@@ -120,9 +127,17 @@
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
-        <label class="field"><span>运行方式（同传输模块）</span><select id="shareTriggerMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select></label>
+        <label class="field"><span>运行方式（同传输模块）</span><select id="shareTriggerMode"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option><option value="global">跟随全局 cron 定时</option></select><span class="muted small" id="shareGlobalHint"></span></label>
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
-        <label class="field hidden" id="shareCronField"><span>定时表达式（5/6 段 cron）</span><div class="input-row"><input id="shareCron" placeholder="0 */6 * * *"><select id="shareCronPreset"><option value="">常用预设</option><option value="0 * * * *">每小时</option><option value="0 */6 * * *">每 6 小时</option><option value="0 3 * * *">每天 03:00</option><option value="30 2 * * *">每天 02:30</option></select></div></label>
+        <div class="field hidden" id="shareCronField">
+          <span>定时表达式（可手动填写；预设仅用于快速填充）</span>
+          <div class="input-row">
+            <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 0 3 * * *">
+            <select id="shareCronPreset"><option value="__custom">自定义</option><option value="0 * * * *">每小时</option><option value="0 */6 * * *">每 6 小时</option><option value="0 0 3 * * *">每天 03:00（6段）</option><option value="0 30 2 * * *">每天 02:30（6段）</option></select>
+          </div>
+          <span class="muted small">支持 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周）；<code>?</code> 等同 <code>*</code>；支持 @hourly/@daily。</span>
+          <p id="shareCronErr" class="error-text"></p>
+        </div>
         <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
       </div>
       <div class="field span2" style="margin-top:10px">

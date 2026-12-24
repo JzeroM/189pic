@@ -312,7 +312,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="transferUrl"`, `id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
-		`id="shareTriggerMode"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareIgnoreExtension"`,
+		`id="shareTriggerMode"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
@@ -329,6 +329,7 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
+		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
@@ -640,5 +641,54 @@ func TestReopenPendingAndResetRecordSemantics(t *testing.T) {
 	_ = json.Unmarshal(r.Body.Bytes(), &snaps)
 	if len(snaps) != 1 {
 		t.Fatalf("snapshots after reset = %d, want 1", len(snaps))
+	}
+}
+
+func TestGlobalCronSettingAndTaskModes(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	// invalid cron rejected
+	rec, _ := doJSONTest(t, handler, "PUT", "/api/settings", `{"globalCron":"bad cron"}`, ck)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad global cron = %d", rec.Code)
+	}
+	// Quartz '?' normalized and saved
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"globalCron":"0 0 3 * * ?"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save global cron = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, body := doJSONTest(t, handler, "GET", "/api/settings", ``, ck)
+	if rec.Code != http.StatusOK || body["globalCron"] != "0 0 3 * * *" {
+		t.Fatalf("settings globalCron = %v", body["globalCron"])
+	}
+	// Task with global mode accepted and persisted
+	rec, body = doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"全局任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"triggerMode":"global","enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create global task = %d %v", rec.Code, body)
+	}
+	id := int64(body["id"].(float64))
+	req, _ := http.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	var list []map[string]any
+	_ = json.Unmarshal(r.Body.Bytes(), &list)
+	if list[0]["triggerMode"] != "global" {
+		t.Fatalf("task triggerMode = %v", list[0]["triggerMode"])
+	}
+	// cron with ? accepted on task too
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
+		"name":"问号cron","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"triggerMode":"cron","cron":"0 0 3 * * ?","enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update quartz cron = %d %s", rec.Code, rec.Body.String())
+	}
+	// Clearing global cron allowed
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"globalCron":""}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear global cron = %d", rec.Code)
 	}
 }

@@ -6,7 +6,7 @@
     shareView: localStorage.getItem('q2s-share-view') || 'card',
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     picker: null, tmdb: null, dir: null, renamePlan: null,
-    snapshot: null, templatePreviewTimer: null, nameSuggested: '',
+    snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -27,7 +27,7 @@
     return data;
   }
   function showLogin() { $('#loginPage').classList.remove('hidden'); $('#app').classList.add('hidden'); }
-  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadShares(); }
+  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadShares(); loadSettings(); }
   on('#loginForm', 'submit', async e => {
     e.preventDefault(); $('#loginError').textContent = '';
     try { await api('/api/login', { method: 'POST', body: { password: $('#loginPassword').value } }); showApp(); } catch (err) { $('#loginError').textContent = err.message; }
@@ -103,7 +103,9 @@
       <div class="progress season ${cls}"><i style="width:${pct}%"></i></div>`;
   }
   function scheduleLabel(t) {
-    if ((t.triggerMode || 'interval') === 'cron') return 'cron: ' + (t.cron || '—');
+    const mode = t.triggerMode || 'interval';
+    if (mode === 'cron') return 'cron: ' + (t.cron || '—');
+    if (mode === 'global') return '全局 cron: ' + (state.globalCron || '未配置（回退间隔）');
     return '每 ' + (t.intervalMinutes || 30) + ' 分钟';
   }
   function shareActions(t) {
@@ -206,8 +208,20 @@
       else if (act === 'check') { await api(`/api/shares/${id}/check`, { method: 'POST' }); toast('已开始检查'); loadShares(); }
       else if (act === 'stop') { await api(`/api/shares/${id}/stop`, { method: 'POST' }); toast('已发送停止信号'); loadShares(); }
       else if (act === 'complete' || act === 'reopen') {
+        if (act === 'reopen') {
+          if (!confirm('重新追更会检查夸克目标目录；若目录/文件已被删除会自动重建并重新转存缺失文件，已有文件不重复转存。继续？')) return;
+        }
         const res = await api(`/api/shares/${id}/complete`, { method: 'POST', body: { complete: act === 'complete' } });
-        toast(res.warning || (act === 'complete' ? '已标记追更完成并归档快照' : '已重新追更：保留记录，进入等待新集并立即检查'));
+        if (act === 'complete') {
+          toast(res.warning || '已标记追更完成并归档快照');
+        } else {
+          let msg = '已重新追更';
+          if (res.recreated) msg += '：目标目录已重建';
+          else if (res.clearedRecords) msg += `：清理 ${res.clearedRecords} 条失效记录`;
+          else msg += '：目标文件均存在，进入等待新集';
+          if (res.warning) msg += '（' + res.warning + '）';
+          toast(msg);
+        }
         loadShares();
       } else if (act === 'reset') {
         if (!confirm('重置转存记录：将清空已转存记录，追更进度归零，下次检查重新判断（保留任务配置、目录编号和归档快照）。确定？')) return;
@@ -832,12 +846,33 @@
   on('#tmdbClearBtn', 'click', resetTmdb);
 
   function toggleShareMode() {
-    const cron = $('#shareTriggerMode').value === 'cron';
-    $('#shareIntervalField').classList.toggle('hidden', cron);
+    const mode = $('#shareTriggerMode').value;
+    const cron = mode === 'cron';
+    const global = mode === 'global';
+    $('#shareIntervalField').classList.toggle('hidden', cron || global);
     $('#shareCronField').classList.toggle('hidden', !cron);
+    const hint = $('#shareGlobalHint');
+    if (hint) hint.textContent = global ? (state.globalCron ? '当前全局 cron：' + state.globalCron : '尚未配置全局 cron（请在设置页填写；未配置时回退间隔）') : '';
+    if (cron) setTimeout(() => { const el = $('#shareCron'); if (el) el.focus(); }, 0);
   }
   on('#shareTriggerMode', 'change', toggleShareMode);
-  on('#shareCronPreset', 'change', e => { if (e.target.value) $('#shareCron').value = e.target.value; });
+  on('#shareCronPreset', 'change', e => {
+    const v = e.target.value;
+    if (v && v !== '__custom') {
+      const inp = $('#shareCron');
+      inp.value = v; $('#shareCronErr').textContent = '';
+      inp.focus();
+    } else if (v === '__custom') {
+      $('#shareCron').focus();
+    }
+  });
+  on('#shareCron', 'input', e => {
+    const val = e.target.value.trim();
+    const preset = $('#shareCronPreset');
+    const match = $$('#shareCronPreset option').some(o => o.value !== '__custom' && o.value === val);
+    preset.value = match ? val : '__custom';
+    $('#shareCronErr').textContent = '';
+  });
 
   async function openShareModal(t) {
     $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
@@ -847,8 +882,10 @@
     $('#shareUrl').value = t ? t.shareUrl : '';
     $('#sharePasscode').value = t ? (t.passcode || '') : '';
     $('#shareInterval').value = t ? t.intervalMinutes : 30;
-    $('#shareTriggerMode').value = t && t.triggerMode ? t.triggerMode : 'interval';
+    $('#shareTriggerMode').value = t && t.triggerMode ? t.triggerMode : (state.globalCron ? 'global' : 'interval');
     $('#shareCron').value = t ? (t.cron || '') : '0 */6 * * *';
+    $('#shareCronPreset').value = '__custom';
+    $('#shareCronErr').textContent = '';
     toggleShareMode();
     $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
     $('#shareSavePath').value = t ? t.savePath : '';
@@ -884,12 +921,20 @@
       const dup = nums.find((n, i) => nums.indexOf(n) !== i);
       if (dup !== undefined) { $('#shareFormError').textContent = `目录编号 ${dup} 重复（编号目录会平铺到同一层，必须全局唯一）`; return; }
     }
+    const triggerMode = $('#shareTriggerMode').value;
+    const cronVal = triggerMode === 'cron' ? $('#shareCron').value.trim() : '';
+    if (triggerMode === 'cron' && !cronVal) {
+      $('#shareCronErr').textContent = '请填写定时表达式';
+      $('#shareFormError').textContent = '请填写定时表达式';
+      return;
+    }
+    $('#shareCronErr').textContent = '';
     const payload = {
       name: $('#shareName').value, shareUrl: $('#shareUrl').value, passcode: $('#sharePasscode').value,
       savePath: $('#shareSavePath').value, extensions: $('#shareExtensions').value,
       intervalMinutes: Math.max(1, Math.floor(Number($('#shareInterval').value)) || 30),
-      triggerMode: $('#shareTriggerMode').value,
-      cron: $('#shareTriggerMode').value === 'cron' ? $('#shareCron').value.trim() : '',
+      triggerMode: triggerMode,
+      cron: cronVal,
       ignoreExtension: $('#shareIgnoreExtension').checked,
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
@@ -905,7 +950,10 @@
       if (id) await api(`/api/shares/${id}`, { method: 'PUT', body: payload });
       else await api('/api/shares', { method: 'POST', body: payload });
       hideModal('shareModal'); toast($('#shareEnabled').checked ? '分享任务已保存，首次检查已自动开始' : '分享任务已保存'); loadShares();
-    } catch (err) { $('#shareFormError').textContent = err.message; }
+    } catch (err) {
+      $('#shareFormError').textContent = err.message;
+      if (/cron|定时/i.test(err.message || '')) $('#shareCronErr').textContent = err.message;
+    }
   });
 
   // ---------- snapshots ----------
@@ -976,6 +1024,8 @@
   async function loadSettings() {
     try {
       const s = await api('/api/settings'); state.defaultExts = s.defaultExts || state.defaultExts;
+      state.globalCron = s.globalCron || '';
+      const gc = $('#globalCron'); if (gc) gc.value = state.globalCron;
       $('#quarkCookie').value = s.quarkCookie || '';
       $('#tmdbApiKey').value = s.tmdbApiKey || '';
       const p = parseProxy(s.metaProxy || '');
@@ -985,6 +1035,14 @@
     } catch (err) { toast(err.message, true); }
   }
   on('#saveQuarkBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { quarkCookie: $('#quarkCookie').value } }); toast('夸克 Cookie 已保存'); } catch (err) { toast(err.message, true); } });
+  on('#saveGlobalCronBtn', 'click', async () => {
+    try {
+      const v = $('#globalCron').value.trim();
+      await api('/api/settings', { method: 'PUT', body: { globalCron: v } });
+      toast(v ? '全局 cron 已保存' : '全局 cron 已清空');
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
   on('#saveTmdbBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { tmdbApiKey: $('#tmdbApiKey').value, metaProxy: buildProxy() } }); toast('TMDB 配置已保存'); } catch (err) { toast(err.message, true); } });
   on('#testTmdbBtn', 'click', async () => {
     try {

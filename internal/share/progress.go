@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -446,4 +448,111 @@ func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 
 		return 0
 	}
 	return id
+}
+
+// ReopenResult reports what ReopenTask did while reconciling the target.
+type ReopenResult struct {
+	Recreated      bool   `json:"recreated"`
+	ClearedRecords int    `json:"clearedRecords"`
+	MissingFiles   int    `json:"missingFiles"`
+	Warning        string `json:"warning,omitempty"`
+}
+
+// ReopenTask reopens a completed follow task. It checks the Quark target
+// directory/files; if the target directory was deleted it recreates it and
+// clears stale saved records so the next check re-transfers them. Existing
+// target files keep their records and are not transferred again.
+func (m *Manager) ReopenTask(ctx context.Context, id int64) (ReopenResult, error) {
+	var out ReopenResult
+	t, err := m.st.ShareTask(id)
+	if err != nil {
+		return out, fmt.Errorf("分享任务不存在")
+	}
+	saved, err := m.st.ShareSavedList(id)
+	if err != nil {
+		return out, err
+	}
+	if len(saved) > 0 {
+		q := m.quark()
+		if q == nil || strings.TrimSpace(q.Cookie()) == "" {
+			return out, errors.New("未配置夸克 Cookie，无法检查目标目录")
+		}
+		if _, rerr := q.ResolvePath(ctx, t.SavePath); rerr != nil {
+			if strings.Contains(rerr.Error(), "不存在") {
+				if _, eerr := q.EnsureDir(ctx, t.SavePath); eerr != nil {
+					return out, fmt.Errorf("重建保存目录失败: %w", eerr)
+				}
+				if err := m.st.ClearShareSaved(id); err != nil {
+					return out, err
+				}
+				out.Recreated = true
+				out.ClearedRecords = len(saved)
+				out.MissingFiles = len(saved)
+				saved = nil
+			} else {
+				return out, fmt.Errorf("检查保存目录失败: %w", rerr)
+			}
+		}
+		if len(saved) > 0 {
+			var missingFIDs []string
+			dirCache := map[string]map[string]bool{}
+			for _, sr := range saved {
+				dir := path.Dir(sr.DstPath)
+				names, ok := dirCache[dir]
+				if !ok {
+					fid, derr := q.ResolvePath(ctx, dir)
+					if derr != nil {
+						if strings.Contains(derr.Error(), "不存在") {
+							dirCache[dir] = nil
+							names = nil
+						} else {
+							continue // transient error: keep record for safety
+						}
+					} else {
+						entries, lerr := q.List(ctx, fid)
+						if lerr != nil {
+							continue
+						}
+						names = map[string]bool{}
+						for _, e := range entries {
+							names[e.Name] = true
+						}
+						dirCache[dir] = names
+					}
+				}
+				if names == nil {
+					missingFIDs = append(missingFIDs, sr.SrcFID)
+					continue
+				}
+				name := sr.SavedName
+				if name == "" {
+					name = sr.FileName
+				}
+				if !names[name] {
+					missingFIDs = append(missingFIDs, sr.SrcFID)
+				}
+			}
+			if len(missingFIDs) > 0 {
+				if err := m.st.DeleteShareSavedRecords(id, missingFIDs); err != nil {
+					return out, err
+				}
+				out.ClearedRecords = len(missingFIDs)
+				out.MissingFiles = len(missingFIDs)
+			}
+		}
+	}
+	if err := m.st.SetShareTaskManualComplete(id, false); err != nil {
+		return out, err
+	}
+	if err := m.st.SetShareTaskReopenPending(id, true); err != nil {
+		return out, err
+	}
+	t.ManualComplete = false
+	t.ReopenPending = true
+	if err := m.reportProgress(ctx, id); err != nil {
+		out.Warning = "已更新本地状态，但上报传输模块失败: " + err.Error()
+		m.logs.Warn(0, "分享任务「%s」上报追更状态失败：%v", t.Name, err)
+	}
+	m.logs.Info(0, "分享任务「%s」重新追更：重试重建=%v，清除失效记录=%d", t.Name, out.Recreated, out.ClearedRecords)
+	return out, nil
 }

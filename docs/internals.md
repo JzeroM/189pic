@@ -105,3 +105,6 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 忽略扩展名：先按扩展名过滤并在应用生效模板后得到目标文件名，按「目标相对目录 + 目标文件名主干」分组，只保留 Size 最大者；已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
 - 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；创建启用任务会立即触发首次检查。
 - 重新追更：`reopen_pending=1` 时进度保留但完成态强制为等待新集（黄色 99% 上限），检查到新转存文件后清除；重置转存记录清空 share_saved 并清 manual/reopen 状态，归档快照保留。
+
+- 全局 cron：转存模块配置 `GlobalCron`，任务 `trigger_mode=global` 使用它调度；`NormalizeCron` 支持 5/6 段、`?`→`*`、`@descriptor`、7 段年份为 `*`/`?` 时忽略；非法表达式接口/输入框内提示。
+- 重新追更 `ReopenTask`：核对 Quark `savePath` 与每条 `share_saved` 的 DstPath/SavedName；目录缺失重建并清空记录，文件缺失删除对应记录，保留仍存在的文件记录；设置 `reopen_pending=1` 后立即检查只补缺失文件并重新转存；普通检查也会在保存根目录缺失时重建并清空失效记录。

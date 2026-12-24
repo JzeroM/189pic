@@ -87,8 +87,9 @@ func (m *Manager) ReloadScheduler() {
 	if oldCron != nil {
 		oldCron.Stop()
 	}
-	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	parser := cronParser()
 	c := cron.New(cron.WithParser(parser), cron.WithLocation(time.Local))
+	globalCron := strings.TrimSpace(m.st.Config().GlobalCron)
 	m.mu.Lock()
 	m.cron = c
 	m.mu.Unlock()
@@ -102,22 +103,38 @@ func (m *Manager) ReloadScheduler() {
 		if mode == "" {
 			mode = "interval"
 		}
-		if mode == "cron" {
-			if strings.TrimSpace(t.Cron) == "" {
-				continue
-			}
-			if _, err := c.AddFunc(t.Cron, func() {
-				if !m.IsRunning(id) {
-					if err := m.StartAsync(id); err != nil && !strings.Contains(err.Error(), "正在检查") {
-						m.logs.Warn(0, "分享任务「%s」未启动: %v", name, err)
-					}
+		if mode == "cron" || mode == "global" {
+			expr := strings.TrimSpace(t.Cron)
+			if mode == "global" {
+				expr = globalCron
+				if expr == "" {
+					m.logs.Warn(0, "分享任务「%s」使用全局 cron 但尚未配置，回退间隔模式", name)
+					mode = "interval"
+				} else if norm, err := NormalizeCron(expr); err == nil {
+					expr = norm
 				}
-			}); err != nil {
-				m.logs.Warn(0, "分享任务「%s」定时表达式无效: %v", name, err)
+			}
+			if mode != "interval" {
+				if expr == "" {
+					continue
+				}
+				if _, err := c.AddFunc(expr, func() {
+					if !m.IsRunning(id) {
+						if err := m.StartAsync(id); err != nil && !strings.Contains(err.Error(), "正在检查") {
+							m.logs.Warn(0, "分享任务「%s」未启动: %v", name, err)
+						}
+					}
+				}); err != nil {
+					m.logs.Warn(0, "分享任务「%s」定时表达式无效: %v", name, err)
+					continue
+				}
+				if mode == "global" {
+					m.logs.Info(0, "分享任务「%s」已启用，跟随全局 cron：%s", name, expr)
+				} else {
+					m.logs.Info(0, "分享任务「%s」已启用，定时：%s", name, expr)
+				}
 				continue
 			}
-			m.logs.Info(0, "分享任务「%s」已启用，定时：%s", name, t.Cron)
-			continue
 		}
 		interval := time.Duration(t.IntervalMinutes) * time.Minute
 		if interval < time.Minute {
@@ -293,6 +310,22 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	stoken, err := q.ShareToken(ctx, link.PwdID, link.Passcode)
 	if err != nil {
 		return res, fmt.Errorf("获取分享凭证失败: %w", err)
+	}
+	// Safeguard: if the save directory was deleted manually, recreate it and
+	// clear stale saved-file records so the share content is transferred again.
+	if _, rerr := q.ResolvePath(ctx, t.SavePath); rerr != nil {
+		if strings.Contains(rerr.Error(), "不存在") {
+			n, _ := m.st.ShareSavedCount(t.ID)
+			if n > 0 {
+				_ = m.st.ClearShareSaved(t.ID)
+				m.logs.Info(0, "分享任务「%s」保存目录不存在，已重建并清除 %d 条旧转存记录", t.Name, n)
+			}
+			if _, eerr := q.EnsureDir(ctx, t.SavePath); eerr != nil {
+				return res, fmt.Errorf("重建保存目录失败: %w", eerr)
+			}
+		} else {
+			return res, fmt.Errorf("检查保存目录失败: %w", rerr)
+		}
 	}
 	entries, err := q.ListShare(ctx, link.PwdID, stoken, link.PdirFID)
 	if err != nil {

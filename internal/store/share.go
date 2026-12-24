@@ -320,3 +320,22 @@ func (s *Store) ResetShareTaskState(id int64) error {
 	_, err := s.db.Exec(`UPDATE share_tasks SET manual_complete=0, reopen_pending=0, updated_at=? WHERE id=?`, time.Now().Unix(), id)
 	return err
 }
+
+// DeleteShareSavedRecords removes specific saved-file records (used when
+// their target files were manually deleted from Quark).
+func (s *Store) DeleteShareSavedRecords(taskID int64, srcFIDs []string) error {
+	if len(srcFIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, fid := range srcFIDs {
+		if _, err := tx.Exec(`DELETE FROM share_saved WHERE task_id=? AND src_fid=?`, taskID, fid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

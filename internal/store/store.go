@@ -82,6 +82,9 @@ type Config struct {
 	IntegrationToken string `json:"integrationToken"`
 	TransferURL      string `json:"transferURL"`
 	TransferToken    string `json:"transferToken"`
+	// GlobalCron is the share module's optional global cron schedule used by
+	// share tasks whose trigger mode is "global".
+	GlobalCron string `json:"globalCron"`
 	// WashEnabled turns on in-stream fingerprint washing: a deterministic
 	// tail (Beijing timestamp + filler) is appended to every uploaded video
 	// so the entity, digests and .cas describe the washed file. Off by default.
