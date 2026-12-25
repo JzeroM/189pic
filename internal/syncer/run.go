@@ -80,15 +80,18 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 				status = "failed"
 			}
 		}
+		// Remove the active entry before writing the terminal run status so
+		// pollers that see a finished run cannot race a 409 "still running"
+		// on immediate delete/restart.
+		e.mu.Lock()
+		delete(e.active, job.ID)
+		e.mu.Unlock()
 		_ = e.st.FinishRun(ar.RunID, status, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes, errMsg)
 		e.saveTransferSnapshot(ar, job, status, errMsg)
 		ar.mu.Lock()
 		ar.done = true
 		ar.progress = 100
 		ar.mu.Unlock()
-		e.mu.Lock()
-		delete(e.active, job.ID)
-		e.mu.Unlock()
 		switch status {
 		case "success":
 			e.logs.Info(ar.RunID, "任务「%s」完成：成功 %d，跳过 %d，失败 %d，流量 %s",

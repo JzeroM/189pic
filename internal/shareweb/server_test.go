@@ -41,6 +41,13 @@ func newTestShareServer(t *testing.T) (*Server, *store.Store, http.Handler, *htt
 		t.Fatal(err)
 	}
 	srv := New(st, logs)
+	// Never let share checks in tests hit the real Quark network. Individual
+	// tests can override this with their own fake Quark server.
+	fakeQuark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"status":401,"code":401,"message":"test fake quark"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(fakeQuark.Close)
+	srv.Quark().SetTestBase(fakeQuark.URL)
 	handler := srv.Handler()
 	rec, _ := doJSONTest(t, handler, "POST", "/api/login", `{"password":"admin"}`, nil)
 	if rec.Code != http.StatusOK {
