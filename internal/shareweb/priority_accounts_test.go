@@ -22,7 +22,7 @@ func TestDedupePriorityAPI(t *testing.T) {
 		t.Fatalf("no config: %v", body)
 	}
 	q := cfg["quality"].(map[string]any)
-	if len(q["order"].([]any)) != 6 || cfg["byteOrder"] != "desc" {
+	if len(q["order"].([]any)) != 11 || cfg["byteOrder"] != "desc" {
 		t.Fatalf("default config = %v", cfg)
 	}
 	// Customize: fps first, swap resolution tags, asc bytes, custom extension order.

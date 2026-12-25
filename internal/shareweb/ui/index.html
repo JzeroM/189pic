@@ -318,9 +318,26 @@
         <div id="commonTags" class="share-chips"></div>
         <div id="extraTags" class="share-chips"></div>
       </div>
+      <details class="syntax-help" style="margin-top:10px">
+        <summary>模板语法说明（简洁版）</summary>
+        <div class="syntax-grid">
+          <div><b>基本写法</b><br><code>{title}</code> 输出标签值；<code>{season:02}</code> 两位补零；<code>{season:02|01}</code> 为空时用默认值；标签为空会自动清理多余分隔符。</div>
+          <div><b>标题与 TMDB</b><br><code>{title}</code> 标题、<code>{original_title}</code> 原名、<code>{task}</code> 任务名、<code>{tmdbid}</code> TMDB ID、<code>{original_name}</code> 原文件名。</div>
+          <div><b>季集与日期</b><br><code>{season:02}</code>、<code>{episode:02}</code>、<code>{episode_end:02}</code>、<code>{season_episode}</code>、<code>{date:yyyyMMdd}</code>。</div>
+          <div><b>画质与片源</b><br><code>{resolution}</code> 分辨率、<code>{source}</code> 片源、<code>{hdr}</code> 动态范围、<code>{bit_depth}</code> 位深、<code>{video_codec:upper}</code> 编码转大写。</div>
+          <div><b>音频与版本</b><br><code>{audio_codec}</code>、<code>{audio_channels}</code>、<code>{edition}</code>、<code>{customization}</code>、<code>{release_group}</code>。</div>
+          <div><b>文件与序号</b><br><code>{file_ext}</code> 带点扩展名、<code>{ext}</code> 无点扩展名、<code>{name}</code> 原文件名主体、<code>{seq:02}</code> 序号。</div>
+          <div><b>条件</b><br><code>{if:year}.{year}{/if}</code> 有值才输出；<code>{if:original_name~[CAS]} [CAS]{/if}</code> 包含文本才输出；支持嵌套，必须用 <code>{/if}</code> 闭合。</div>
+          <div><b>目录与转义</b><br>模板写 <code>/</code> 会自动创建目录；<code>{{</code> / <code>}}</code> 输出字面花括号；不写扩展名标签会自动补原扩展名。</div>
+          <div><b>示例</b><br><code>{title}{if:year} ({year}){/if} {tmdb={tmdbid}}/Season {season:02}/{title} - {season_episode}{file_ext}</code></div>
+        </div>
+      </details>
       <div class="field" style="margin-top:8px"><span>实时预览（可修改样例文件名/路径）</span>
         <div class="input-row"><input id="templateSampleName" value="怪奇物语.S01E08.1080p.mkv"><input id="templateSamplePath" value="怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv"></div>
-        <label class="field" style="margin-top:6px"><span>预览任务名（可选，仅用于模拟分享任务的 {title} 标题覆盖，不会保存）</span><input id="templatePreviewTaskName" placeholder="留空则使用样例文件名/路径识别标题"></label>
+        <div class="form-grid" style="margin-top:6px">
+          <label class="field"><span>预览任务名（可选，模拟 {title} 标题覆盖）</span><input id="templatePreviewTaskName" placeholder="留空则使用样例识别标题"></label>
+          <label class="field"><span>预览 TMDB ID（可选）</span><input id="templatePreviewTmdbId" type="number" min="0" placeholder="例如 66732"></label>
+        </div>
         <div id="templatePreviewBox" class="muted small" style="margin-top:6px">输入模板后自动预览</div>
       </div>
       <p id="templateFormError" class="error-text"></p>

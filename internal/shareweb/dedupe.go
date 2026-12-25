@@ -13,12 +13,17 @@ func (s *Server) getDedupePriority(w http.ResponseWriter, r *http.Request) {
 		"config":   dedupe.Resolve(cfg.DedupePriority),
 		"defaults": dedupe.Default(),
 		"labels": map[string]string{
-			dedupe.KeyResolution: "分辨率",
-			dedupe.KeyHDR:        "HDR",
-			dedupe.KeyBitDepth:   "位深",
-			dedupe.KeySource:     "片源",
-			dedupe.KeyFPS:        "帧率",
-			dedupe.KeyAudio:      "音轨",
+			dedupe.KeyResolution:    "分辨率",
+			dedupe.KeyHDR:           "HDR",
+			dedupe.KeyBitDepth:      "位深",
+			dedupe.KeySource:        "片源",
+			dedupe.KeyVideoCodec:    "视频编码",
+			dedupe.KeyFPS:           "帧率",
+			dedupe.KeyAudio:         "音频编码",
+			dedupe.KeyAudioChannels: "音频声道",
+			dedupe.KeyEdition:       "版本",
+			dedupe.KeyCustomization: "修正标记",
+			dedupe.KeyReleaseGroup:  "发布组",
 		},
 	})
 }

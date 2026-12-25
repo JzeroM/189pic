@@ -66,11 +66,33 @@
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
 
   // ---------- modal plumbing ----------
-  function showModal(id) { $('#' + id).classList.remove('hidden'); }
-  function hideModal(id) { $('#' + id).classList.add('hidden'); }
+  // A single modal stack guarantees nested dialogs always layer above the
+  // dialog that opened them, independent of DOM order.
+  const modalStack = [];
+  function syncModalStack() {
+    modalStack.forEach((id, i) => {
+      const el = $('#' + id);
+      if (el) el.style.zIndex = String(50 + i * 10);
+    });
+  }
+  function showModal(id) {
+    const el = $('#' + id); if (!el) return;
+    el.classList.remove('hidden');
+    const idx = modalStack.indexOf(id);
+    if (idx >= 0) modalStack.splice(idx, 1);
+    modalStack.push(id);
+    syncModalStack();
+  }
+  function hideModal(id) {
+    const el = $('#' + id); if (el) el.classList.add('hidden');
+    const idx = modalStack.indexOf(id);
+    if (idx >= 0) modalStack.splice(idx, 1);
+    syncModalStack();
+  }
+  function topModal() { return modalStack.length ? modalStack[modalStack.length - 1] : ''; }
   let confirmResolver = null;
   function finishConfirm(ok) {
-    const modal = $('#confirmModal'); if (modal) modal.classList.add('hidden');
+    hideModal('confirmModal');
     const r = confirmResolver; confirmResolver = null;
     if (r) r(!!ok);
   }
@@ -98,14 +120,17 @@
   on('#confirmCloseBtn', 'click', () => finishConfirm(false));
   on('#confirmModal', 'click', e => { if (e.target && e.target.id === 'confirmModal') finishConfirm(false); });
   document.addEventListener('click', e => {
-    const c = e.target.closest('[data-close]'); if (c) hideModal(c.dataset.close);
-    if (e.target.classList.contains('modal') && e.target.id !== 'confirmModal') e.target.classList.add('hidden');
+    const c = e.target.closest('[data-close]'); if (c) { hideModal(c.dataset.close); return; }
+    if (e.target.classList.contains('modal') && e.target.id !== 'confirmModal' && e.target.id === topModal()) {
+      hideModal(e.target.id);
+    }
   });
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if ($('#confirmModal') && !$('#confirmModal').classList.contains('hidden')) { finishConfirm(false); return; }
-    if ($('#dirNameModal') && !$('#dirNameModal').classList.contains('hidden')) { hideModal('dirNameModal'); return; }
-    $$('.modal').forEach(m => m.classList.add('hidden'));
+    const top = topModal();
+    if (!top) return;
+    if (top === 'confirmModal') { finishConfirm(false); return; }
+    hideModal(top);
   });
 
   // ---------- shares ----------
@@ -613,7 +638,7 @@
   function dirPath() { return '/' + state.dir.stack.map(x => x.name).join('/'); }
   function dirParentPath(stack) { return '/' + stack.slice(0, -1).map(x => x.name).join('/'); }
   async function openDirPicker(fieldId) {
-    state.dir = { stack: [], fieldId, quarkAccountId: (fieldId === 'shareSavePath') ? currentShareAccountId() : 0, entries: [], highlight: '' };
+    state.dir = { stack: [], fieldId, quarkAccountId: (fieldId === 'shareSavePath') ? currentShareAccountId() : 0, entries: [], highlight: '', pin: null };
     $('#dirModalTitle').textContent = '选择夸克目录';
     showModal('dirModal');
     loadDirCurrent();
@@ -625,7 +650,18 @@
     if (listEl && (!d.entries || !d.entries.length)) listEl.innerHTML = '<div class="muted small" style="padding:16px">加载中…</div>';
     try {
       const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''));
-      d.entries = (entries || []).filter(x => x.isDir);
+      let list = (entries || []).filter(x => x.isDir);
+      if (d.pin) {
+        const idx = list.findIndex(e => (d.pin.id && String(e.id) === String(d.pin.id)) || e.name === d.pin.name);
+        if (idx >= 0) {
+          const item = list.splice(idx, 1)[0];
+          list.unshift(item);
+          d.pin = { id: item.id, name: item.name };
+        } else {
+          list.unshift({ id: d.pin.id || ('new-' + Date.now()), name: d.pin.name, isDir: true });
+        }
+      }
+      d.entries = list;
       $('#dirError').textContent = '';
       renderDir();
     } catch (err) { $('#dirError').textContent = err.message; if (listEl) listEl.innerHTML = ''; }
@@ -656,10 +692,10 @@
     if (!v) { if (state.dir.fieldId === 'shareSavePath') el.value = newPath; return; }
     if (v === oldPrefix || v.startsWith(oldPrefix + '/')) el.value = newPath + v.slice(oldPrefix.length);
   }
-  on('#dirCrumb', 'click', e => { const b = e.target.closest('[data-crumb]'); if (!b) return; const i = Number(b.dataset.crumb); state.dir.stack = i < 0 ? [] : state.dir.stack.slice(0, i + 1); loadDirCurrent(); });
+  on('#dirCrumb', 'click', e => { const b = e.target.closest('[data-crumb]'); if (!b) return; const i = Number(b.dataset.crumb); state.dir.pin = null; state.dir.stack = i < 0 ? [] : state.dir.stack.slice(0, i + 1); loadDirCurrent(); });
   on('#dirList', 'click', e => {
     const enter = e.target.closest('[data-dir-enter]');
-    if (enter) { state.dir.stack.push({ fid: enter.dataset.dirEnter, name: enter.dataset.dirName }); loadDirCurrent(); return; }
+    if (enter) { state.dir.pin = null; state.dir.stack.push({ fid: enter.dataset.dirEnter, name: enter.dataset.dirName }); loadDirCurrent(); return; }
     const ren = e.target.closest('[data-dir-rename]');
     if (ren) openDirNameModal({ mode: 'renameRow', fid: ren.dataset.dirRename, oldName: ren.dataset.dirName });
   });
@@ -715,17 +751,19 @@
     try {
       if (ctx.mode === 'create') {
         const res = await api('/api/quark/mkdir', { method: 'POST', body: { parentPath: dirPath(), name, quarkAccountId: d.quarkAccountId || 0 } });
-        d.entries = d.entries || [];
-        if (!d.entries.some(e => e.name === name)) d.entries.push({ id: (res && res.fid) || ('new-' + Date.now()), name, isDir: true });
-        d.highlight = (res && res.fid) || name;
+        const newEntry = { id: (res && res.fid) || ('new-' + Date.now()), name, isDir: true };
+        d.entries = (d.entries || []).filter(e => e.name !== name);
+        d.entries.unshift(newEntry);
+        d.pin = { id: newEntry.id, name: newEntry.name };
+        d.highlight = newEntry.id || name;
         renderDir();
         hideModal('dirNameModal');
         toast('文件夹已创建');
         await loadDirCurrent();
-        if (state.dir === d && !(d.entries || []).some(e => e.name === name)) {
-          d.entries = d.entries || [];
-          d.entries.push({ id: (res && res.fid) || ('new-' + Date.now()), name, isDir: true });
-          renderDir();
+        if (state.dir === d && d.entries && d.entries.length) {
+          const idx = d.entries.findIndex(e => e.name === name || String(e.id) === String(newEntry.id));
+          if (idx > 0) { const item = d.entries.splice(idx, 1)[0]; d.entries.unshift(item); renderDir(); }
+          else if (idx < 0) { d.entries.unshift(newEntry); renderDir(); }
         }
         setTimeout(() => { if (state.dir === d) d.highlight = ''; }, 2500);
       } else if (ctx.mode === 'renameRow') {
@@ -776,29 +814,65 @@
 
   // ---------- template tags ----------
   const COMMON_TAGS = [
-    { label: '标题', token: '{title}', tip: '重命名标题：已选 TMDB 用 TMDB 标题，否则用任务名称' },
-    { label: '季数', token: '{season:02}', tip: '季号，点击可切换补零格式' },
-    { label: '集数', token: '{episode:02}', tip: '集数，点击可切换补零格式' },
-    { label: '年份', token: '{year}', tip: '识别出的年份' },
-    { label: '扩展名', token: '{ext}', tip: '原扩展名（不含点）；不写也会自动补' },
+    { label: '标题', token: '{title}', tip: '标题：TMDB 标题 ＞ 任务名 ＞ 识别标题' },
+    { label: '季数', token: '{season:02}', tip: '季号，点击切换补零格式' },
+    { label: '集数', token: '{episode:02}', tip: '集数，点击切换补零格式' },
+    { label: '年份', token: '{year}', tip: '年份，如 2024' },
+    { label: '扩展名', token: '{file_ext}', tip: '带点扩展名，如 .mkv' },
+    { label: '分辨率', token: '{resolution}', tip: '分辨率，如 1080p / 2160p' },
+    { label: '视频编码', token: '{video_codec:upper}', tip: '编码转大写，如 X265 / HEVC' },
+    { label: '片源', token: '{source}', tip: '片源，如 WEB-DL / BluRay' },
+    { label: '音频编码', token: '{audio_codec}', tip: '音频编码，如 DTS-HD MA / AAC' },
     { label: '日期', token: '{date}', tip: '日期 YYYY-MM-DD' },
     { label: '类型', token: '{media_type:zh}', tip: '剧集/电影/综艺/动漫' },
-    { label: '任务名', token: '{task}', tip: '任务名称（默认资源标题）' },
+    { label: '任务名', token: '{task}', tip: '任务名称' },
   ];
-  const EXTRA_TAGS = [
-    { label: '季数(原值)', token: '{season}' }, { label: '季数 2位', token: '{season:02}' }, { label: '季数 3位', token: '{season:03}' },
-    { label: '集数(原值)', token: '{episode}' }, { label: '集数 2位', token: '{episode:02}' }, { label: '集数 3位', token: '{episode:03}' },
-    { label: '结束集', token: '{episode_end:02}' }, { label: '日期紧凑', token: '{date:yyyyMMdd}' },
-    { label: '类型英文', token: '{media_type}' }, { label: '原名', token: '{original_title}', tip: 'TMDB 原名；未选 TMDB 时回退文件名识别' }, { label: 'Part', token: '{part:02}' },
-    { label: '画质', token: '{quality}' }, { label: '发布组', token: '{release_group}' },
-    { label: '原文件名', token: '{name}' }, { label: '原完整名', token: '{orig}' }, { label: '序号', token: '{seq:02}' },
+  const TAG_GROUPS = [
+    { title: '标题与 TMDB', tags: [
+      { label: '原名', token: '{original_title}', tip: 'TMDB 原名或识别原名' },
+      { label: '原文件名', token: '{original_name}', tip: '原完整文件名（含扩展名）' },
+      { label: 'TMDB ID', token: '{tmdbid}', tip: '任务选择的 TMDB ID' },
+      { label: '媒体类型', token: '{media_type}', tip: 'tv / movie / variety / anime' },
+    ]},
+    { title: '季集与日期', tags: [
+      { label: '季数(原值)', token: '{season}' }, { label: '季数 3位', token: '{season:03}' },
+      { label: '集数(原值)', token: '{episode}' }, { label: '集数 3位', token: '{episode:03}' },
+      { label: '结束集', token: '{episode_end:02}' }, { label: '季集合并', token: '{season_episode}', tip: 'S01E08 / S01E08-E09' },
+      { label: '日期紧凑', token: '{date:yyyyMMdd}' }, { label: 'Part', token: '{part:02}' },
+    ]},
+    { title: '画质与片源', tags: [
+      { label: '分辨率别名', token: '{video_format}', tip: '同 {resolution}' },
+      { label: '画质别名', token: '{quality}', tip: '兼容旧写法，同分辨率' },
+      { label: 'HDR', token: '{hdr}', tip: 'HDR10+ / HDR / DV / SDR' },
+      { label: '位深', token: '{bit_depth}', tip: '10bit / 8bit' },
+      { label: '片源', token: '{source}', tip: 'WEB-DL / BluRay / HDTV' },
+    ]},
+    { title: '编码与音频', tags: [
+      { label: '视频编码', token: '{video_codec}', tip: 'x265 / HEVC / H.264' },
+      { label: '编码大写', token: '{video_codec:upper}', tip: '转大写，如 X265' },
+      { label: '音频编码', token: '{audio_codec}', tip: 'DTS-HD MA / AAC / TrueHD' },
+      { label: '音频别名', token: '{audio}', tip: '同 {audio_codec}' },
+      { label: '声道', token: '{audio_channels}', tip: '7.1 / 5.1 / 2.0' },
+    ]},
+    { title: '版本与发布', tags: [
+      { label: '版本', token: '{edition}', tip: 'EXTENDED / UNRATED / IMAX' },
+      { label: '修正标记', token: '{customization}', tip: 'PROPER / REPACK / REMASTERED' },
+      { label: '发布组', token: '{release_group}', tip: '方括号组或结尾 -GROUP' },
+    ]},
+    { title: '文件与序号', tags: [
+      { label: '原文件名主体', token: '{name}' }, { label: '原完整名', token: '{orig}' },
+      { label: '无点扩展名', token: '{ext}' }, { label: '带点扩展名', token: '{file_ext}' },
+      { label: '序号', token: '{seq:02}' },
+      { label: '包含条件', token: '{if:original_name~[CAS]} [CAS]{/if}', tip: '原文件名包含 [CAS] 时追加' },
+      { label: '条件结束', token: '{/if}', tip: '结束条件块' },
+    ]},
   ];
   function tagButtonsHTML(list) {
     return list.map(t => `<button type="button" class="tag-btn" data-tag-insert="${esc(t.token)}" title="${esc(t.tip || '')}">${esc(t.label)} <small>${esc(t.token)}</small></button>`).join('');
   }
   function initTagPanels() {
     $('#commonTags').innerHTML = tagButtonsHTML(COMMON_TAGS);
-    $('#extraTags').innerHTML = tagButtonsHTML(EXTRA_TAGS) + `<button type="button" class="tag-btn" data-tag-insert="{if:year}" title="条件块开始">条件开始 {if:year}</button><button type="button" class="tag-btn" data-tag-insert="{/if}" title="条件块结束">条件结束 {/if}</button>` + `<button type="button" class="tag-btn" data-tag-insert="$1" title="正则捕获组（填写匹配正则后可用）">捕获 $1</button>`;
+    $('#extraTags').innerHTML = TAG_GROUPS.map(g => `<div class="tag-group"><div class="tag-group-title">${esc(g.title)}</div><div class="share-chips">${tagButtonsHTML(g.tags)}</div></div>`).join('');
     if ($('#shareTempTags')) $('#shareTempTags').innerHTML = tagButtonsHTML(COMMON_TAGS.slice(0, 8));
   }
   function insertAtCursor(el, text) {
@@ -881,6 +955,7 @@
     $('#templateSampleName').value = '怪奇物语.S01E08.1080p.mkv';
     $('#templateSamplePath').value = '怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv';
     $('#templatePreviewTaskName').value = '';
+    $('#templatePreviewTmdbId').value = '';
     $('#templateFormError').textContent = '';
     initTagPanels();
     showModal('templateModal');
@@ -899,6 +974,7 @@
         pattern: $('#templatePattern').value, template: body,
         sampleName: $('#templateSampleName').value, samplePath: $('#templateSamplePath').value,
         taskName: $('#templatePreviewTaskName').value.trim(),
+        tmdbId: Math.max(0, Math.floor(Number($('#templatePreviewTmdbId').value)) || 0),
       } });
       const m = res.media || {};
       box.innerHTML = `<div>原文件：${esc(res.original)}</div>
@@ -906,7 +982,7 @@
         <div><b>输出：${esc(res.output)}</b></div>`;
     } catch (err) { box.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
   }
-  ['#templateBody', '#templatePattern', '#templateSampleName', '#templateSamplePath', '#templatePreviewTaskName'].forEach(sel => on(sel, 'input', scheduleTemplatePreview));
+  ['#templateBody', '#templatePattern', '#templateSampleName', '#templateSamplePath', '#templatePreviewTaskName', '#templatePreviewTmdbId'].forEach(sel => on(sel, 'input', scheduleTemplatePreview));
   on('#templateForm', 'submit', async e => {
     e.preventDefault();
     const id = $('#templateId').value;
@@ -1010,6 +1086,8 @@
   }
   function initTmdbFromTask(t) {
     state.tmdb = { selected: null, seasons: [], results: [], showSearch: false };
+    const resultsEl = $('#tmdbResults');
+    if (resultsEl) resultsEl.innerHTML = '';
     if (t && t.tmdbId) {
       state.tmdb.selected = {
         id: t.tmdbId, mediaType: t.tmdbMediaType, title: t.tmdbTitle || '', originalTitle: t.tmdbOriginalTitle || '',
@@ -1156,6 +1234,7 @@
     $('#shareFormError').textContent = '';
     $('#tmdbQuery').value = t ? (t.tmdbTitle || t.name || '') : '';
     $('#tmdbYear').value = '';
+    state.nameSuggested = '';
     initTagPanels();
     fillTemplateSelect(t ? t.templateId : 0);
     updateTempHint();
@@ -1252,14 +1331,23 @@
   });
 
   // ---------- duplicate priority ----------
-  const PRIORITY_LABELS = { resolution: '分辨率', hdr: 'HDR', bitdepth: '位深', source: '片源', fps: '帧率', audio: '音轨' };
+  const PRIORITY_LABELS = {
+    resolution: '分辨率', hdr: 'HDR', bitdepth: '位深', source: '片源',
+    video_codec: '视频编码', fps: '帧率', audio: '音频编码', audio_channels: '音频声道',
+    edition: '版本', customization: '修正标记', release_group: '发布组',
+  };
   const PRIORITY_DESCS = {
     resolution: '8K > 4K > 1440p > 1080p > 720p > 480p > 360p',
     hdr: '杜比视界 > HDR Vivid > HDR10+ > HDR10 > HDR/HLG > SDR',
     bitdepth: '12bit > 10bit > 8bit',
     source: 'REMUX > BluRay > WEB-DL > WEBRip > HDTV > DVDRip/HDRip',
+    video_codec: 'HEVC/x265 > AV1 > AVC/x264 > VP9 > MPEG2/XviD',
     fps: '120 / 60 / 50 / 30 / 25 / 24 fps',
-    audio: 'TrueHD/Atmos > DTS-HD/DTS:X > DTS/FLAC > DDP/EAC3/AC3 > AAC > MP3',
+    audio: 'TrueHD/Atmos > DTS-HD MA > DTS > DDP/EAC3/AC3 > AAC > MP3',
+    audio_channels: '7.1 > 6.1 > 5.1 > 2.0 > 1.0/Mono',
+    edition: 'IMAX > EXTENDED > UNRATED > REMASTERED > THEATRICAL',
+    customization: 'REPACK > PROPER > REMASTERED > INTERNAL > COMPLETE',
+    release_group: '按配置的发布组顺序；未配置时跳过',
   };
   function clonePriority(v) { return JSON.parse(JSON.stringify(v)); }
   function setPriorityDirty(v) {

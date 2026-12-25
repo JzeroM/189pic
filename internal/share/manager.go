@@ -371,7 +371,8 @@ type shareFile struct {
 
 type plannedFile struct {
 	sf      shareFile
-	desired string
+	desired string // final filename
+	relDir  string // target directory relative to task SavePath
 }
 
 // renameInfoForTask resolves {title}/{original_title}: TMDB title overrides
@@ -660,31 +661,41 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		seq++
 		seqBySeason[sf.season]++
 		desired := sf.entry.Name
+		relDir := strings.Trim(sf.targetRelDir, "/")
 		if hasRename {
-			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info)}
-			newName, matched, aerr := rule.ApplyWithContext(sf.entry.Name, ctxRule)
+			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info), TMDBID: t.TmdbID, TMDBYear: t.TmdbYear}
+			newPath, matched, aerr := rule.ApplyPathWithContext(sf.entry.Name, ctxRule)
 			if aerr != nil {
 				m.logs.Warn(0, "分享任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)
 				res.Failed++
 				continue
 			}
-			if matched && newName != sf.entry.Name {
-				desired = newName
+			if matched && newPath != sf.entry.Name {
+				if strings.Contains(newPath, "/") {
+					// Directory-structured templates are rooted at SavePath.
+					desired = path.Base(newPath)
+					relDir = strings.Trim(path.Dir(newPath), "./")
+					if relDir == "." {
+						relDir = ""
+					}
+				} else {
+					desired = newPath
+				}
 			}
 		}
-		key := targetDedupeKey(sf.targetRelDir, desired)
+		key := targetDedupeKey(relDir, desired)
 		if existingKeys[key] {
 			res.Skipped++
-			m.logs.Info(0, "分享任务「%s」重复优先级：已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, desired)
+			m.logs.Info(0, "分享任务「%s」重复优先级：已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, path.Join(relDir, desired))
 			continue
 		}
-		candidates = append(candidates, plannedFile{sf: sf, desired: desired})
+		candidates = append(candidates, plannedFile{sf: sf, desired: desired, relDir: relDir})
 	}
 	if len(candidates) > 1 {
 		groups := map[string][]plannedFile{}
 		var keys []string
 		for _, pf := range candidates {
-			key := targetDedupeKey(pf.sf.targetRelDir, pf.desired)
+			key := targetDedupeKey(pf.relDir, pf.desired)
 			if _, ok := groups[key]; !ok {
 				keys = append(keys, key)
 			}
@@ -710,10 +721,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	byDir := map[string][]plannedFile{}
 	var dirOrder []string
 	for _, pf := range candidates {
-		if _, ok := byDir[pf.sf.targetRelDir]; !ok {
-			dirOrder = append(dirOrder, pf.sf.targetRelDir)
+		if _, ok := byDir[pf.relDir]; !ok {
+			dirOrder = append(dirOrder, pf.relDir)
 		}
-		byDir[pf.sf.targetRelDir] = append(byDir[pf.sf.targetRelDir], pf)
+		byDir[pf.relDir] = append(byDir[pf.relDir], pf)
 	}
 	if len(candidates) == 0 {
 		return res, nil

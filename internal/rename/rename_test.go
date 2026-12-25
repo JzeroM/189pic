@@ -190,3 +190,51 @@ func TestTemplateEmptyYearNoDoubleDot(t *testing.T) {
 		t.Fatalf("auto recognize out=%q err=%v", got, err)
 	}
 }
+
+func TestTemplatePathAndTechnicalTags(t *testing.T) {
+	info := media.Info{
+		MediaType: "movie", Title: "沙丘", Year: 2021, Resolution: "2160p", Quality: "2160p",
+		Source: "WEB-DL", VideoCodec: "x265", BitDepth: "10bit", HDR: "HDR10+",
+		AudioCodec: "DTS-HD MA", AudioChannels: "7.1", Edition: "EXTENDED",
+		Customization: "REPACK", ReleaseGroup: "GROUP",
+	}
+	ctx := Context{Task: "沙丘任务", Seq: 1, Info: info, TMDBID: 438631}
+	r := Rule{Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:edition} · {edition}{/if}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`}
+	out, matched, err := r.ApplyPathWithContext("Dune.2021.2160p.mkv", ctx)
+	if err != nil || !matched {
+		t.Fatalf("path out=%q matched=%v err=%v", out, matched, err)
+	}
+	want := "沙丘 (2021) {tmdb=438631}/沙丘 (2021) · EXTENDED · 2160p · X265 · DTS-HD MA · REPACK · GROUP.mkv"
+	if out != want {
+		t.Fatalf("path out = %q, want %q", out, want)
+	}
+	// original_name [CAS] condition
+	out, _, err = r.ApplyPathWithContext("Dune.2021.[CAS].mkv", ctx)
+	if err != nil || !strings.HasSuffix(out, " [CAS].mkv") {
+		t.Fatalf("cas condition out=%q err=%v", out, err)
+	}
+	// TV path + season_episode + zfill-style tag
+	tv := media.Info{MediaType: "tv", Title: "怪奇物语", Year: 2016, Season: 1, Episode: 8, EpisodeEnd: 9, Resolution: "1080p", VideoCodec: "HEVC"}
+	ctxTV := Context{Task: "怪奇物语任务", Seq: 1, Info: tv, TMDBID: 66732}
+	rTV := Rule{Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:video_codec} · {video_codec:upper}{/if}{file_ext}`}
+	out, _, err = rTV.ApplyPathWithContext("Show.08.1080p.mkv", ctxTV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTV := "怪奇物语 (2016) {tmdb=66732}/Season 01/怪奇物语 - S01E08-E09 · HEVC.mkv"
+	if out != wantTV {
+		t.Fatalf("tv out = %q, want %q", out, wantTV)
+	}
+	// unsafe path rejected
+	if _, _, err := (Rule{Template: `../{title}.{ext}`}).ApplyPathWithContext("a.mkv", ctx); err == nil {
+		t.Fatal("path traversal must be rejected")
+	}
+	// camelCase aliases and original_name
+	out, _, err = (Rule{Template: `{videoFormat}-{videoCodec:upper}-{audioCodec}-{releaseGroup}{fileExt}`}).ApplyWithContext("a.mkv", ctx)
+	if err != nil || out != "2160p-X265-DTS-HD MA-GROUP.mkv" {
+		t.Fatalf("aliases out=%q err=%v", out, err)
+	}
+	if out, _, err := (Rule{Template: `{title}{if:original_name!~[CAS]}no-cas{/if}{file_ext}`}).ApplyWithContext("a.[CAS].mkv", ctx); err != nil || out != "沙丘.mkv" {
+		t.Fatalf("not-contains condition out=%q err=%v", out, err)
+	}
+}

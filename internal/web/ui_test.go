@@ -42,6 +42,9 @@ func TestParallelFilesProgressUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		"const modalStack = []",
+		"syncModalStack",
+		"topModal",
 		"function renderFiles(files)",
 		"renderFiles(live.files)",
 		"renderFiles(a.files)",

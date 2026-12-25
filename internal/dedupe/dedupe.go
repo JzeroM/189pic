@@ -14,20 +14,30 @@ import (
 
 // Quality subcategory keys in their canonical identifiers.
 const (
-	KeyResolution = "resolution"
-	KeyHDR        = "hdr"
-	KeyBitDepth   = "bitdepth"
-	KeySource     = "source"
-	KeyFPS        = "fps"
-	KeyAudio      = "audio"
+	KeyResolution    = "resolution"
+	KeyHDR           = "hdr"
+	KeyBitDepth      = "bitdepth"
+	KeySource        = "source"
+	KeyVideoCodec    = "video_codec"
+	KeyFPS           = "fps"
+	KeyAudio         = "audio"
+	KeyAudioChannels = "audio_channels"
+	KeyEdition       = "edition"
+	KeyCustomization = "customization"
+	KeyReleaseGroup  = "release_group"
 )
 
 // DefaultQualityOrder is the default quality subcategory priority.
-var DefaultQualityOrder = []string{KeyResolution, KeyHDR, KeyBitDepth, KeySource, KeyFPS, KeyAudio}
+var DefaultQualityOrder = []string{
+	KeyResolution, KeyHDR, KeyBitDepth, KeySource, KeyVideoCodec, KeyFPS,
+	KeyAudio, KeyAudioChannels, KeyEdition, KeyCustomization, KeyReleaseGroup,
+}
 
 // ValidQualityKeys contains all known quality subcategory keys.
 var ValidQualityKeys = map[string]bool{
-	KeyResolution: true, KeyHDR: true, KeyBitDepth: true, KeySource: true, KeyFPS: true, KeyAudio: true,
+	KeyResolution: true, KeyHDR: true, KeyBitDepth: true, KeySource: true,
+	KeyVideoCodec: true, KeyFPS: true, KeyAudio: true, KeyAudioChannels: true,
+	KeyEdition: true, KeyCustomization: true, KeyReleaseGroup: true,
 }
 
 // Config is the complete duplicate-priority configuration. The top-level
@@ -52,12 +62,17 @@ func Default() Config {
 		Quality: QualityConfig{
 			Order: append([]string(nil), DefaultQualityOrder...),
 			Groups: map[string][]string{
-				KeyResolution: {"8K/4320p", "4K/2160p/UHD", "1440p/2K/QHD", "1080p/FHD", "1080i", "720p/HD", "576p", "480p/SD", "360p", "240p"},
-				KeyHDR:        {"杜比视界/Dolby Vision/DV/DoVi", "HDR Vivid/菁彩HDR", "HDR10+", "HDR10", "HDR/HLG", "SDR"},
-				KeyBitDepth:   {"12bit", "10bit/Hi10P/Hi10", "8bit"},
-				KeySource:     {"REMUX/BDREMUX", "BluRay/BDRip/BRRip/BDMV/Blu-ray", "WEB-DL/WEBDL", "WEBRip", "HDTV/HDTVRip", "DVD/DVDRip", "HDRip"},
-				KeyFPS:        {"120fps/120帧", "60fps/60帧", "50fps/50帧", "30fps/30帧", "25fps/25帧", "24fps/24帧", "23.976fps"},
-				KeyAudio:      {"TrueHD/Atmos", "DTS-HD/DTS:X/DTS-HD MA", "DTS/FLAC/ALAC/LPCM/PCM", "DDP/DD+/EAC3/AC3/DD", "AAC/LC-AAC/HE-AAC/OPUS", "MP3"},
+				KeyResolution:    {"8K/4320p", "4K/2160p/UHD", "1440p/2K/QHD", "1080p/FHD", "1080i", "720p/HD", "576p", "480p/SD", "360p", "240p"},
+				KeyHDR:           {"杜比视界/Dolby Vision/DV/DoVi", "HDR Vivid/菁彩HDR", "HDR10+", "HDR10", "HDR/HLG", "SDR"},
+				KeyBitDepth:      {"12bit", "10bit/Hi10P/Hi10", "8bit"},
+				KeySource:        {"REMUX/BDREMUX", "BluRay/BDRip/BRRip/BDMV/Blu-ray", "WEB-DL/WEBDL", "WEBRip", "HDTV/HDTVRip", "DVD/DVDRip", "HDRip"},
+				KeyVideoCodec:    {"HEVC/x265/H.265", "AV1", "AVC/x264/H.264", "VP9", "MPEG2/MPEG-2/XviD/DivX"},
+				KeyFPS:           {"120fps/120帧", "60fps/60帧", "50fps/50帧", "30fps/30帧", "25fps/25帧", "24fps/24帧", "23.976fps"},
+				KeyAudio:         {"TrueHD/Atmos", "DTS-HD MA/DTS-HD/DTS:X", "DTS/FLAC/ALAC/LPCM/PCM", "DDP/DD+/EAC3/AC3/DD", "AAC/LC-AAC/HE-AAC/OPUS", "MP3"},
+				KeyAudioChannels: {"7.1", "6.1", "5.1", "2.0", "1.0/Mono"},
+				KeyEdition:       {"IMAX", "EXTENDED/Director's Cut", "UNRATED", "REMASTERED", "THEATRICAL"},
+				KeyCustomization: {"REPACK", "PROPER", "REMASTERED", "INTERNAL", "COMPLETE"},
+				KeyReleaseGroup:  {},
 			},
 		},
 		ByteOrder: "desc",
@@ -96,23 +111,26 @@ func ValidateAndNormalize(c Config) (Config, error) {
 		return Config{}, errors.New("字节排序仅支持 desc（从大到小）或 asc（从小到大）")
 	}
 
-	if len(c.Quality.Order) == 0 {
-		out.Quality.Order = append([]string(nil), def.Quality.Order...)
-	} else {
-		seen := map[string]bool{}
-		for _, raw := range c.Quality.Order {
-			k := strings.ToLower(strings.TrimSpace(raw))
-			if !ValidQualityKeys[k] {
-				return Config{}, fmt.Errorf("未知的质量小类: %s", raw)
-			}
-			if seen[k] {
-				return Config{}, fmt.Errorf("质量小类重复: %s", k)
-			}
-			seen[k] = true
-			out.Quality.Order = append(out.Quality.Order, k)
+	// Legacy configs may only contain the original six quality keys; preserve
+	// their order and append any newly added subcategories in default order.
+	seen := map[string]bool{}
+	for _, raw := range c.Quality.Order {
+		k := strings.ToLower(strings.TrimSpace(raw))
+		if k == "" {
+			continue
 		}
-		if len(out.Quality.Order) != len(ValidQualityKeys) {
-			return Config{}, errors.New("质量小类必须包含全部六个分类且各出现一次")
+		if !ValidQualityKeys[k] {
+			return Config{}, fmt.Errorf("未知的质量小类: %s", raw)
+		}
+		if seen[k] {
+			return Config{}, fmt.Errorf("质量小类重复: %s", k)
+		}
+		seen[k] = true
+		out.Quality.Order = append(out.Quality.Order, k)
+	}
+	for _, k := range def.Quality.Order {
+		if !seen[k] {
+			out.Quality.Order = append(out.Quality.Order, k)
 		}
 	}
 
@@ -166,7 +184,7 @@ func normalizeQualityTags(key string, tags []string) ([]string, error) {
 			aliases = append(aliases, p)
 		}
 		if len(aliases) == 0 {
-			return nil, fmt.Errorf("质量小类 %s 存在空标签", key)
+			continue
 		}
 		canonical := strings.Join(aliases, "/")
 		for _, a := range aliases {

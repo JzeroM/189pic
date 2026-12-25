@@ -823,9 +823,26 @@
   on('#tianyiLoginCloseBtn', 'click', stopTianyiTimer);
 
   // ---------- modal plumbing ----------
-  function showModal(id) { $('#' + id).classList.remove('hidden'); }
+  const modalStack = [];
+  function syncModalStack() {
+    modalStack.forEach((id, i) => {
+      const el = $('#' + id);
+      if (el) el.style.zIndex = String(50 + i * 10);
+    });
+  }
+  function showModal(id) {
+    const el = $('#' + id); if (!el) return;
+    el.classList.remove('hidden');
+    const idx = modalStack.indexOf(id);
+    if (idx >= 0) modalStack.splice(idx, 1);
+    modalStack.push(id);
+    syncModalStack();
+  }
   function hideModal(id) {
-    $('#' + id).classList.add('hidden');
+    const el = $('#' + id); if (el) el.classList.add('hidden');
+    const idx = modalStack.indexOf(id);
+    if (idx >= 0) modalStack.splice(idx, 1);
+    syncModalStack();
     if (id === 'runModal') {
       clearInterval(state.runTimer);
       state.runTimer = null;
@@ -833,9 +850,10 @@
     }
     if (id === 'tianyiLoginModal') stopTianyiTimer();
   }
+  function topModal() { return modalStack.length ? modalStack[modalStack.length - 1] : ''; }
   let confirmResolver = null;
   function finishConfirm(ok) {
-    const modal = $('#confirmModal'); if (modal) modal.classList.add('hidden');
+    hideModal('confirmModal');
     const r = confirmResolver; confirmResolver = null;
     if (r) r(!!ok);
   }
@@ -864,13 +882,17 @@
   on('#confirmModal', 'click', e => { if (e.target && e.target.id === 'confirmModal') finishConfirm(false); });
   document.addEventListener('click', e => {
     const closer = e.target.closest('[data-close]');
-    if (closer) hideModal(closer.dataset.close);
-    if (e.target.classList.contains('modal') && e.target.id !== 'confirmModal') e.target.classList.add('hidden');
+    if (closer) { hideModal(closer.dataset.close); return; }
+    if (e.target.classList.contains('modal') && e.target.id !== 'confirmModal' && e.target.id === topModal()) {
+      hideModal(e.target.id);
+    }
   });
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if ($('#confirmModal') && !$('#confirmModal').classList.contains('hidden')) { finishConfirm(false); return; }
-    $$('.modal').forEach(m => hideModal(m.id));
+    const top = topModal();
+    if (!top) return;
+    if (top === 'confirmModal') { finishConfirm(false); return; }
+    hideModal(top);
   });
 
   // ---------- boot ----------

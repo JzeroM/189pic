@@ -192,6 +192,8 @@ func (s *Server) templatePreview(w http.ResponseWriter, r *http.Request) {
 		SampleName string `json:"sampleName"`
 		SamplePath string `json:"samplePath"`
 		TaskName   string `json:"taskName"`
+		TMDBID     int64  `json:"tmdbId"`
+		TMDBYear   int    `json:"tmdbYear"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -209,7 +211,7 @@ func (s *Server) templatePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, matched, err := rule.ApplyWithContext(sample, rename.Context{Task: req.TaskName, Seq: 1, Info: info})
+	out, matched, err := rule.ApplyPathWithContext(sample, rename.Context{Task: req.TaskName, Seq: 1, Info: info, TMDBID: req.TMDBID, TMDBYear: req.TMDBYear})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

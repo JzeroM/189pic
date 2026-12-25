@@ -770,3 +770,12 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 @media (max-width: 560px) {
   .file-row-actions { flex-wrap:wrap; }
 }
+
+/* ---------- template syntax help ---------- */
+.syntax-help { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--bg-elev); }
+.syntax-help summary { cursor:pointer; font-weight:650; font-size:13px; }
+.syntax-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px 14px; margin-top:10px; font-size:12.5px; line-height:1.65; color:var(--muted); }
+.syntax-grid b { color:var(--text); }
+.syntax-grid code { font-size:11.5px; }
+.tag-group { margin-top:8px; }
+.tag-group-title { font-size:12px; font-weight:650; color:var(--muted); margin-bottom:4px; }

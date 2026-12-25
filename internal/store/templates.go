@@ -114,27 +114,54 @@ func (s *Store) RenameTemplateTaskCount(id int64) (int, error) {
 	return n, err
 }
 
-// EnsureBuiltinTemplates seeds the built-in template community entries once.
+// EnsureBuiltinTemplates seeds built-in template community entries. It is
+// idempotent by name so existing databases receive newly added built-ins
+// without overwriting custom templates or duplicating old ones.
 func (s *Store) EnsureBuiltinTemplates() error {
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM rename_templates WHERE builtin=1`).Scan(&n); err != nil {
+	defaults := []RenameTemplate{
+		{Name: "电视剧标准名", Description: "剧名.SxxExx.年份.扩展名；多集自动合并。示例：怪奇物语.S01E08.2016.mkv", MediaType: "tv",
+			Template: `{title}.S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{if:year}.{year}{/if}.{ext}`},
+		{Name: "电影标准名", Description: "片名.年份.Part.扩展名。示例：流浪地球2.2023.part02.mkv", MediaType: "movie",
+			Template: `{title}{if:year}.{year}{/if}{if:part}.part{part:02}{/if}.{ext}`},
+		{Name: "综艺标准名", Description: "节目名.日期.Exx.扩展名。示例：奔跑吧.2024-01-05.E01.mp4", MediaType: "variety",
+			Template: `{title}.{date}{if:episode}.E{episode:02}{/if}.{ext}`},
+		{Name: "动漫标准名", Description: "番名.SxxExx.年份.扩展名。示例：某番.S01E08.2024.mkv", MediaType: "anime",
+			Template: `{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}`},
+		{Name: "电影归档（TMDB+规格）", Description: "按 片名 (年份) {tmdb=ID} 建目录，文件名带版本/画质/编码/音频/发布组；需选择 TMDB。示例：沙丘 (2021) {tmdb=438631}/沙丘 (2021) · 2160p · X265 · DTS-HD MA · GROUP.mkv", MediaType: "movie",
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`},
+		{Name: "电影标准规格", Description: "不建目录，文件名带画质/片源/编码/HDR/音频/发布组。示例：沙丘 (2021).2160p.WEB-DL.X265.HDR10+.DTS-HD MA-GROUP.mkv", MediaType: "movie",
+			Template: `{title}{if:year} ({year}){/if}.{video_format}.{source}.{video_codec:upper}{if:hdr}.{hdr}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
+		{Name: "剧集归档（TMDB+规格）", Description: "按 剧名 (年份) {tmdb=ID}/Season xx 建目录，文件名带规格；需选择 TMDB。示例：怪奇物语 (2016) {tmdb=66732}/Season 01/怪奇物语 - S01E08 · 1080p · X265 · DTS-HD MA.mkv", MediaType: "tv",
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`},
+		{Name: "剧集标准规格", Description: "按 剧名 (年份)/Season xx 建季目录，文件名带规格。示例：怪奇物语 (2016)/Season 01/怪奇物语.S01E08.1080p.BluRay.X265.DTS-HD MA-GROUP.mkv", MediaType: "tv",
+			Template: `{title}{if:year} ({year}){/if}/Season {season:02}/{title}.{season_episode}.{video_format}.{source}.{video_codec:upper}{if:hdr}.{hdr}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
+		{Name: "动漫归档", Description: "按 番名 (年份) {tmdb=ID}/Season xx 建目录。示例：某番 (2024) {tmdb=12345}/Season 01/某番 - S01E08 · 1080p · HEVC · GROUP.mkv", MediaType: "anime",
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:release_group} · {release_group}{/if}{file_ext}`},
+		{Name: "综艺归档", Description: "按节目名建目录，文件名带日期/期数/画质。示例：奔跑吧/奔跑吧 - 2024-01-05 - E01.1080p-GROUP.mp4", MediaType: "variety",
+			Template: `{title}/{title} - {date}{if:episode} - E{episode:02}{/if}{if:video_format}.{video_format}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
+	}
+	existing := map[string]bool{}
+	rows, err := s.db.Query(`SELECT name FROM rename_templates WHERE builtin=1`)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
 	}
-	defaults := []RenameTemplate{
-		{Name: "电视剧标准名", Description: "剧名.SxxExx.年份.扩展名；多集自动合并", MediaType: "tv",
-			Template: `{title}.S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{if:year}.{year}{/if}.{ext}`},
-		{Name: "电影标准名", Description: "片名.年份.扩展名", MediaType: "movie",
-			Template: `{title}{if:year}.{year}{/if}{if:part}.part{part:02}{/if}.{ext}`},
-		{Name: "综艺标准名", Description: "节目名.日期.Exx.扩展名", MediaType: "variety",
-			Template: `{title}.{date}{if:episode}.E{episode:02}{/if}.{ext}`},
-		{Name: "动漫标准名", Description: "番名.SxxExx.扩展名", MediaType: "anime",
-			Template: `{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}`},
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	now := time.Now().Unix()
 	for _, t := range defaults {
+		if existing[t.Name] {
+			continue
+		}
 		if _, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, created_at, updated_at)
 			VALUES(?,?,?,?,?,1,?,?)`, t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now); err != nil {
 			return err

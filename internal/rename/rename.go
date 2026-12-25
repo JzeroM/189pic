@@ -23,19 +23,163 @@ type Rule struct {
 
 // Context carries variables available to template rendering.
 type Context struct {
-	Task    string
-	Seq     int
-	Info    media.Info
-	Matched bool
+	Task         string
+	Seq          int
+	Info         media.Info
+	Matched      bool
+	TMDBID       int64
+	TMDBYear     int
+	OriginalName string
 }
 
-var reToken = regexp.MustCompile(`\{([a-z_]+)(?::([^}]+))?\}`)
+var reToken = regexp.MustCompile(`\{([A-Za-z_]+)(?::([^}]+))?\}`)
 
 var validVars = map[string]bool{
 	"name": true, "ext": true, "orig": true, "task": true, "seq": true,
 	"title": true, "original_title": true, "media_type": true,
 	"year": true, "season": true, "episode": true, "episode_end": true,
-	"date": true, "part": true, "quality": true, "release_group": true,
+	"date": true, "part": true, "quality": true, "resolution": true,
+	"source": true, "video_codec": true, "bit_depth": true, "hdr": true,
+	"audio_codec": true, "audio_channels": true, "edition": true,
+	"customization": true, "release_group": true, "tmdbid": true,
+	"original_name": true, "file_ext": true, "season_episode": true,
+}
+
+// canonicalVar maps camelCase / alias token names to the canonical snake_case
+// variable used by the template renderer.
+func canonicalVar(name string) string {
+	switch name {
+	case "videoFormat":
+		return "resolution"
+	case "videoCodec":
+		return "video_codec"
+	case "audioCodec":
+		return "audio_codec"
+	case "audioChannels":
+		return "audio_channels"
+	case "releaseGroup":
+		return "release_group"
+	case "fileExt":
+		return "file_ext"
+	case "seasonEpisode":
+		return "season_episode"
+	case "originalName", "original_name":
+		return "original_name"
+	case "originalTitle":
+		return "original_title"
+	case "mediaType":
+		return "media_type"
+	case "bitDepth":
+		return "bit_depth"
+	case "tmdbId", "tmdb_id":
+		return "tmdbid"
+	}
+	return name
+}
+
+func templateValue(name, filename string, ctx Context) (string, error) {
+	name = canonicalVar(name)
+	extDot := filepath.Ext(filename)
+	ext := strings.TrimPrefix(extDot, ".")
+	info := ctx.Info
+	switch name {
+	case "name":
+		return strings.TrimSuffix(filename, extDot), nil
+	case "ext":
+		return ext, nil
+	case "orig":
+		return filename, nil
+	case "original_name":
+		if ctx.OriginalName != "" {
+			return ctx.OriginalName, nil
+		}
+		return filename, nil
+	case "file_ext":
+		return extDot, nil
+	case "task":
+		return ctx.Task, nil
+	case "seq":
+		return strconv.Itoa(ctx.Seq), nil
+	case "title":
+		return info.Title, nil
+	case "original_title":
+		return info.OriginalTitle, nil
+	case "media_type":
+		if info.MediaType == "" {
+			return "unknown", nil
+		}
+		return info.MediaType, nil
+	case "tmdbid":
+		if ctx.TMDBID > 0 {
+			return strconv.FormatInt(ctx.TMDBID, 10), nil
+		}
+		return "", nil
+	case "year":
+		if info.Year > 0 {
+			return strconv.Itoa(info.Year), nil
+		}
+		if ctx.TMDBYear > 0 {
+			return strconv.Itoa(ctx.TMDBYear), nil
+		}
+		return "", nil
+	case "season":
+		if info.Season > 0 {
+			return strconv.Itoa(info.Season), nil
+		}
+		return "", nil
+	case "episode":
+		if info.Episode > 0 {
+			return strconv.Itoa(info.Episode), nil
+		}
+		return "", nil
+	case "episode_end":
+		if info.EpisodeEnd > 0 {
+			return strconv.Itoa(info.EpisodeEnd), nil
+		}
+		return "", nil
+	case "season_episode":
+		if info.Season > 0 && info.Episode > 0 {
+			out := fmt.Sprintf("S%02dE%02d", info.Season, info.Episode)
+			if info.EpisodeEnd > info.Episode {
+				out += fmt.Sprintf("-E%02d", info.EpisodeEnd)
+			}
+			return out, nil
+		}
+		return "", nil
+	case "date":
+		return info.Date, nil
+	case "part":
+		if info.Part > 0 {
+			return strconv.Itoa(info.Part), nil
+		}
+		return "", nil
+	case "quality":
+		return info.Quality, nil
+	case "resolution":
+		if info.Resolution != "" {
+			return info.Resolution, nil
+		}
+		return info.Quality, nil
+	case "source":
+		return info.Source, nil
+	case "video_codec":
+		return info.VideoCodec, nil
+	case "bit_depth":
+		return info.BitDepth, nil
+	case "hdr":
+		return info.HDR, nil
+	case "audio_codec":
+		return info.AudioCodec, nil
+	case "audio_channels":
+		return info.AudioChannels, nil
+	case "edition":
+		return info.Edition, nil
+	case "customization":
+		return info.Customization, nil
+	case "release_group":
+		return info.ReleaseGroup, nil
+	}
+	return "", fmt.Errorf("不支持的模板变量: {%s}", name)
 }
 
 // Validate checks regex, template syntax, variables, formats and conditionals.
@@ -87,11 +231,29 @@ func (r Rule) Apply(filename, task string, seq int) (string, bool, error) {
 }
 
 // ApplyWithContext renders the new filename using the supplied recognition
-// result / task context.
+// result / task context. Template output containing "/" is rejected here; use
+// ApplyPathWithContext for directory-structured templates.
 func (r Rule) ApplyWithContext(filename string, ctx Context) (string, bool, error) {
+	out, matched, err := r.ApplyPathWithContext(filename, ctx)
+	if err != nil || !matched {
+		return out, matched, err
+	}
+	if strings.Contains(out, "/") {
+		return filename, false, fmt.Errorf("非法文件名: %s", out)
+	}
+	return out, true, nil
+}
+
+// ApplyPathWithContext renders a relative target path (directory segments plus
+// filename), validating every segment. Templates without "/" behave exactly
+// like ApplyWithContext.
+func (r Rule) ApplyPathWithContext(filename string, ctx Context) (string, bool, error) {
 	pat := strings.TrimSpace(r.Pattern)
 	if strings.TrimSpace(r.Template) == "" {
 		return filename, false, nil
+	}
+	if ctx.OriginalName == "" {
+		ctx.OriginalName = filename
 	}
 	if pat != "" {
 		if _, err := regexp.Compile(pat); err != nil {
@@ -116,14 +278,22 @@ func (r Rule) ApplyWithContext(filename string, ctx Context) (string, bool, erro
 		return filename, false, errors.New("重命名结果为空")
 	}
 	extDot := filepath.Ext(filename)
-	out := body
-	if !usesExt && extDot != "" && !strings.HasSuffix(strings.ToLower(out), strings.ToLower(extDot)) {
-		out += extDot
+	if !usesExt && extDot != "" && !strings.HasSuffix(strings.ToLower(body), strings.ToLower(extDot)) {
+		body += extDot
 	}
-	if strings.ContainsAny(out, "/\\") || out == "." || out == ".." {
-		return filename, false, fmt.Errorf("非法文件名: %s", out)
+	body = strings.Trim(body, "/")
+	if body == "" || strings.Contains(body, "\\") {
+		return filename, false, fmt.Errorf("非法文件名: %s", body)
 	}
-	return out, true, nil
+	parts := strings.Split(body, "/")
+	for i, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\:*?\"<>|") {
+			return filename, false, fmt.Errorf("非法路径段: %s", seg)
+		}
+		parts[i] = seg
+	}
+	return strings.Join(parts, "/"), true, nil
 }
 
 func fileStem(filename string) string { return strings.TrimSuffix(filename, filepath.Ext(filename)) }
@@ -131,70 +301,15 @@ func fileStem(filename string) string { return strings.TrimSuffix(filename, file
 // renderTemplate expands conditionals and tokens. If escapeDollar is true
 // (regex replacement mode), literal $ in token values is escaped as $$.
 func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out string, usesExt bool, err error) {
-	usesExt = strings.Contains(tmpl, "{ext}") || strings.Contains(tmpl, "{orig}")
-	conditioned, err := expandConditionals(tmpl, ctx)
+	if ctx.OriginalName == "" {
+		ctx.OriginalName = filename
+	}
+	usesExt = strings.Contains(tmpl, "{ext}") || strings.Contains(tmpl, "{orig}") ||
+		strings.Contains(tmpl, "{file_ext}") || strings.Contains(tmpl, "{fileExt}") ||
+		strings.Contains(tmpl, "{original_name}") || strings.Contains(tmpl, "{originalName}")
+	conditioned, err := expandConditionals(tmpl, filename, ctx)
 	if err != nil {
 		return "", usesExt, err
-	}
-	extDot := filepath.Ext(filename)
-	stem := strings.TrimSuffix(filename, extDot)
-	ext := strings.TrimPrefix(extDot, ".")
-	info := ctx.Info
-
-	valueOf := func(name string) (string, error) {
-		switch name {
-		case "name":
-			return stem, nil
-		case "ext":
-			return ext, nil
-		case "orig":
-			return filename, nil
-		case "task":
-			return ctx.Task, nil
-		case "seq":
-			return strconv.Itoa(ctx.Seq), nil
-		case "title":
-			return info.Title, nil
-		case "original_title":
-			return info.OriginalTitle, nil
-		case "media_type":
-			if info.MediaType == "" {
-				return "unknown", nil
-			}
-			return info.MediaType, nil
-		case "year":
-			if info.Year > 0 {
-				return strconv.Itoa(info.Year), nil
-			}
-			return "", nil
-		case "season":
-			if info.Season > 0 {
-				return strconv.Itoa(info.Season), nil
-			}
-			return "", nil
-		case "episode":
-			if info.Episode > 0 {
-				return strconv.Itoa(info.Episode), nil
-			}
-			return "", nil
-		case "episode_end":
-			if info.EpisodeEnd > 0 {
-				return strconv.Itoa(info.EpisodeEnd), nil
-			}
-			return "", nil
-		case "date":
-			return info.Date, nil
-		case "part":
-			if info.Part > 0 {
-				return strconv.Itoa(info.Part), nil
-			}
-			return "", nil
-		case "quality":
-			return info.Quality, nil
-		case "release_group":
-			return info.ReleaseGroup, nil
-		}
-		return "", fmt.Errorf("不支持的模板变量: {%s}", name)
 	}
 
 	var firstErr error
@@ -203,12 +318,12 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 			return raw
 		}
 		m := reToken.FindStringSubmatch(raw)
-		name, spec := m[1], strings.TrimSpace(m[2])
+		name, spec := canonicalVar(m[1]), strings.TrimSpace(m[2])
 		if !validVars[name] {
-			firstErr = fmt.Errorf("不支持的模板变量: {%s}", name)
+			firstErr = fmt.Errorf("不支持的模板变量: {%s}", m[1])
 			return raw
 		}
-		val, e := valueOf(name)
+		val, e := templateValue(name, filename, ctx)
 		if e != nil {
 			firstErr = e
 			return raw
@@ -226,21 +341,19 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 			val = fallback
 			empty = false
 		}
-		switch name {
-		case "date":
-			if val != "" && spec != "" {
-				val = formatDateToken(val, spec)
-			}
-		case "media_type":
-			if spec == "zh" {
-				val = mediaTypeZH(val)
-			}
-		default:
-			if spec != "" && val != "" {
-				if width, err := strconv.Atoi(spec); err == nil && width > 0 {
-					if n, err := strconv.Atoi(val); err == nil {
-						val = fmt.Sprintf("%0*d", width, n)
-					}
+		switch {
+		case name == "date" && val != "" && spec != "":
+			val = formatDateToken(val, spec)
+		case name == "media_type" && spec == "zh":
+			val = mediaTypeZH(val)
+		case spec == "upper" && val != "":
+			val = strings.ToUpper(val)
+		case spec == "lower" && val != "":
+			val = strings.ToLower(val)
+		case spec != "" && val != "":
+			if width, err := strconv.Atoi(spec); err == nil && width > 0 {
+				if n, err := strconv.Atoi(val); err == nil {
+					val = fmt.Sprintf("%0*d", width, n)
 				}
 			}
 		}
@@ -268,8 +381,19 @@ func renderTemplate(tmpl, filename string, ctx Context, escapeDollar bool) (out 
 			break
 		}
 	}
-	replaced = regexp.MustCompile(`\.{2,}`).ReplaceAllString(replaced, ".")
-	replaced = strings.Trim(replaced, " ._-")
+	replaced = regexp.MustCompile(`\.{2,}`).ReplaceAllStringFunc(replaced, func(m string) string {
+		if m == ".." {
+			return m
+		}
+		return "."
+	})
+	replaced = strings.Trim(replaced, " _-")
+	for strings.HasPrefix(replaced, ".") && !strings.HasPrefix(replaced, "..") {
+		replaced = strings.TrimPrefix(replaced, ".")
+	}
+	for strings.HasSuffix(replaced, ".") && !strings.HasSuffix(replaced, "..") {
+		replaced = strings.TrimSuffix(replaced, ".")
+	}
 	replaced = strings.ReplaceAll(replaced, "{{", "{")
 	replaced = strings.ReplaceAll(replaced, "}}", "}")
 	return replaced, usesExt, nil
@@ -301,9 +425,10 @@ func formatDateToken(date, spec string) string {
 	return r.Replace(spec)
 }
 
-// expandConditionals processes {if:var}...{/if} blocks and {{ / }} escapes.
-func expandConditionals(tmpl string, ctx Context) (string, error) {
-	out, pos, closed, err := parseCondSegment(tmpl, 0, ctx, false)
+// expandConditionals processes {if:var} / {if:var~text} / {if:var!~text}
+// blocks and {{ / }} escapes.
+func expandConditionals(tmpl, filename string, ctx Context) (string, error) {
+	out, pos, closed, err := parseCondSegment(tmpl, 0, filename, ctx, false)
 	if err != nil {
 		return "", err
 	}
@@ -313,19 +438,9 @@ func expandConditionals(tmpl string, ctx Context) (string, error) {
 	return out, nil
 }
 
-func parseCondSegment(s string, pos int, ctx Context, allowClose bool) (string, int, bool, error) {
+func parseCondSegment(s string, pos int, filename string, ctx Context, allowClose bool) (string, int, bool, error) {
 	var b strings.Builder
 	for pos < len(s) {
-		if strings.HasPrefix(s[pos:], "{{") {
-			b.WriteByte('{')
-			pos += 2
-			continue
-		}
-		if strings.HasPrefix(s[pos:], "}}") {
-			b.WriteByte('}')
-			pos += 2
-			continue
-		}
 		if strings.HasPrefix(s[pos:], "{/if}") {
 			if !allowClose {
 				return "", pos, false, errors.New("多余的 {/if}")
@@ -337,20 +452,41 @@ func parseCondSegment(s string, pos int, ctx Context, allowClose bool) (string, 
 			if end < 0 {
 				return "", pos, false, errors.New("条件块缺少 }")
 			}
-			varName := strings.TrimSpace(s[pos+len("{if:") : pos+end])
+			expr := strings.TrimSpace(s[pos+len("{if:") : pos+end])
+			varName, op, needle := expr, "", ""
+			if i := strings.Index(expr, "!~"); i >= 0 {
+				varName, op, needle = strings.TrimSpace(expr[:i]), "!~", strings.TrimSpace(expr[i+2:])
+			} else if i := strings.Index(expr, "~"); i >= 0 {
+				varName, op, needle = strings.TrimSpace(expr[:i]), "~", strings.TrimSpace(expr[i+1:])
+			}
+			varName = canonicalVar(varName)
 			if !validVars[varName] {
 				return "", pos, false, fmt.Errorf("条件块变量不存在: {%s}", varName)
 			}
-			inner, next, closed, err := parseCondSegment(s, pos+end+1, ctx, true)
+			inner, next, closed, err := parseCondSegment(s, pos+end+1, filename, ctx, true)
 			if err != nil {
 				return "", pos, false, err
 			}
 			if !closed {
 				return "", pos, false, fmt.Errorf("条件块 {if:%s} 未闭合", varName)
 			}
-			truthy, err := conditionTruthy(varName, ctx)
-			if err != nil {
-				return "", pos, false, err
+			var truthy bool
+			if op != "" {
+				val, verr := templateValue(varName, filename, ctx)
+				if verr != nil {
+					return "", pos, false, verr
+				}
+				has := strings.Contains(val, needle)
+				if op == "~" {
+					truthy = has
+				} else {
+					truthy = !has
+				}
+			} else {
+				truthy, err = conditionTruthy(varName, filename, ctx)
+				if err != nil {
+					return "", pos, false, err
+				}
 			}
 			if truthy {
 				// Recursively expand tokens inside the selected branch later;
@@ -369,35 +505,36 @@ func parseCondSegment(s string, pos int, ctx Context, allowClose bool) (string, 
 	return b.String(), pos, false, nil
 }
 
-func conditionTruthy(name string, ctx Context) (bool, error) {
-	info := ctx.Info
-	switch name {
-	case "year":
-		return info.Year > 0, nil
-	case "season":
-		return info.Season > 0, nil
-	case "episode":
-		return info.Episode > 0, nil
-	case "episode_end":
-		return info.EpisodeEnd > 0, nil
-	case "date":
-		return info.Date != "", nil
-	case "part":
-		return info.Part > 0, nil
-	case "quality":
-		return info.Quality != "", nil
-	case "release_group":
-		return info.ReleaseGroup != "", nil
-	case "original_title":
-		return info.OriginalTitle != "", nil
-	case "title":
-		return info.Title != "", nil
-	case "task":
-		return ctx.Task != "", nil
-	case "name", "ext", "orig", "seq":
-		return true, nil
+func conditionTruthy(name, filename string, ctx Context) (bool, error) {
+	name = canonicalVar(name)
+	if !validVars[name] {
+		return false, fmt.Errorf("不支持的条件变量: {%s}", name)
 	}
-	return false, fmt.Errorf("不支持的条件变量: {%s}", name)
+	switch name {
+	case "name", "ext", "orig", "original_name", "file_ext", "seq", "task", "season_episode":
+		v, err := templateValue(name, filename, ctx)
+		if err != nil {
+			return false, err
+		}
+		if name == "seq" {
+			return true, nil
+		}
+		return v != "", nil
+	case "tmdbid":
+		return ctx.TMDBID > 0, nil
+	case "year":
+		v, _ := templateValue(name, filename, ctx)
+		return v != "", nil
+	case "season", "episode", "episode_end", "part":
+		v, _ := templateValue(name, filename, ctx)
+		return v != "", nil
+	default:
+		v, err := templateValue(name, filename, ctx)
+		if err != nil {
+			return false, err
+		}
+		return v != "", nil
+	}
 }
 
 // ExtractAliases is kept in meta package; this helper is unused placeholder.

@@ -1109,3 +1109,29 @@ func TestShareNewEpisodeUpdatesLastNewAtAndClearsInvalid(t *testing.T) {
 		t.Fatalf("task after new save = %+v", task)
 	}
 }
+
+func TestSharePathTemplateUsesTMDBAndTechnicalTags(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	name := "Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv"
+	fq.addShareFile("SF", "A1", name, 100)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "沙丘任务", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/归档",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: false,
+		TmdbID: 438631, TmdbMediaType: "movie", TmdbTitle: "沙丘", TmdbYear: 2021,
+		RenameTemplate: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:edition} · {edition}{/if}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 {
+		t.Fatalf("saved = %+v", saved)
+	}
+	wantName := "沙丘 (2021) · 2160p · X265 · DTS-HD MA · GROUP.mkv"
+	wantPath := "/归档/沙丘 (2021) {tmdb=438631}/" + wantName
+	if saved[0].SavedName != wantName || saved[0].DstPath != wantPath {
+		t.Fatalf("saved = %+v, want name=%q path=%q", saved[0], wantName, wantPath)
+	}
+}

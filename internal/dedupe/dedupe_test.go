@@ -10,7 +10,7 @@ func TestDefaultConfigValidAndCoversCommonNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default invalid: %v", err)
 	}
-	if len(norm.Quality.Order) != 6 || norm.ByteOrder != "desc" || len(norm.Extensions) == 0 {
+	if len(norm.Quality.Order) != len(ValidQualityKeys) || norm.ByteOrder != "desc" || len(norm.Extensions) == 0 {
 		t.Fatalf("bad default: %+v", norm)
 	}
 	q := QualityRank("Movie.2024.2160p.BluRay.REMUX.HDR10+.DTS-HD.MA.5.1-GROUP.mkv", norm.Quality)
@@ -112,10 +112,14 @@ func TestValidateAndNormalizeErrors(t *testing.T) {
 	if _, err := ValidateAndNormalize(bad); err == nil {
 		t.Fatal("bad byte order must fail")
 	}
-	bad = Default()
-	bad.Quality.Order = []string{KeyResolution}
-	if _, err := ValidateAndNormalize(bad); err == nil {
-		t.Fatal("incomplete quality order must fail")
+	legacy := Default()
+	legacy.Quality.Order = []string{KeyResolution, KeyHDR, KeyBitDepth, KeySource, KeyFPS, KeyAudio}
+	norm, err := ValidateAndNormalize(legacy)
+	if err != nil {
+		t.Fatalf("legacy six-key order must migrate: %v", err)
+	}
+	if len(norm.Quality.Order) != len(ValidQualityKeys) || norm.Quality.Order[0] != KeyResolution {
+		t.Fatalf("legacy order migration = %v", norm.Quality.Order)
 	}
 	bad = Default()
 	bad.Quality.Order = append(bad.Quality.Order, KeyResolution)
@@ -137,11 +141,36 @@ func TestValidateAndNormalizeErrors(t *testing.T) {
 	if _, err := ValidateAndNormalize(bad); err == nil {
 		t.Fatal("invalid extension must fail")
 	}
-	if got := Resolve(nil); len(got.Quality.Order) != 6 {
+	if got := Resolve(nil); len(got.Quality.Order) != len(ValidQualityKeys) {
 		t.Fatal("nil config should resolve defaults")
 	}
 	broken := &Config{ByteOrder: "bad"}
 	if got := Resolve(broken); got.ByteOrder != "desc" {
 		t.Fatal("invalid stored config should resolve defaults")
+	}
+}
+
+func TestNewQualitySubcategoriesAndLegacyMigration(t *testing.T) {
+	cfg := Default()
+	a := "Movie.2024.1080p.WEB-DL.HEVC.10bit.DTS-HD.MA.7.1.EXTENDED.REPACK.mkv"
+	b := "Movie.2024.1080p.WEB-DL.H.264.8bit.AAC.2.0.mkv"
+	if Compare(cfg, a, 100, b, 100, true) <= 0 {
+		t.Fatal("HEVC/10bit/DTS-HD MA/7.1/REPACK should beat H.264/AAC")
+	}
+	q := QualityRank(a, cfg.Quality)
+	if q[KeyVideoCodec] == 0 || q[KeyAudioChannels] == 0 || q[KeyEdition] == 0 || q[KeyCustomization] == 0 {
+		t.Fatalf("new tags not recognized: %+v", q)
+	}
+	// release group can be configured and ordered.
+	cfg.Quality.Groups[KeyReleaseGroup] = []string{"GROUP", "OTHER"}
+	if Compare(cfg, "Movie.2024-GROUP.mkv", 100, "Movie.2024-OTHER.mkv", 100, true) <= 0 {
+		t.Fatal("configured release group priority must affect result")
+	}
+	// Old 6-key stored order keeps its order and gets new keys appended.
+	legacy := Default()
+	legacy.Quality.Order = []string{KeyFPS, KeyResolution, KeyHDR, KeyBitDepth, KeySource, KeyAudio}
+	norm, err := ValidateAndNormalize(legacy)
+	if err != nil || len(norm.Quality.Order) != len(ValidQualityKeys) || norm.Quality.Order[0] != KeyFPS {
+		t.Fatalf("legacy migration norm=%+v err=%v", norm, err)
 	}
 }

@@ -365,7 +365,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`, `id="shareMaxUpdateDays"`, `id="shareMaxUpdateDays" type="number"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="tmdbApiKey"`,
-		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`, `id="templatePreviewTaskName"`,
+		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`, `id="templatePreviewTaskName"`, `id="templatePreviewTmdbId"`, `class="syntax-help"`, "模板语法说明（简洁版）", "标题与 TMDB", "画质与片源", "音频与版本",
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
 		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
 		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
@@ -417,6 +417,9 @@ func TestShareModuleUI(t *testing.T) {
 		"CAS 生成 已生成 CAS", "progressBarHtml", "gateMatched", "t.casTotal", "t.casComplete", "relativeUpdateLabel", "今天更新", "天前更新",
 		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该分享任务已自动匹配门控任务", "确认完成并清理", "取消该分享任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
 		"j.resumable", "data-job-act=\"resume\"", "data-job-act=\"fresh\"", "从头开始", "续传", "mode: 'resume'", "mode: 'fresh'", "已续传（已传分片不重传）", "cleared", "已从头开始",
+		"modalStack", "syncModalStack", "topModal", "hideModal(e.target.id)", "const top = topModal()",
+		"if (resultsEl) resultsEl.innerHTML = ''", "state.nameSuggested = ''", "d.pin", "d.entries.unshift(newEntry)",
+		"TAG_GROUPS", "{video_format}", "{video_codec:upper}", "{audio_codec}", "{audio_channels}", "{edition}", "{customization}", "{tmdbid}", "{season_episode}", "{file_ext}", "{if:original_name~[CAS]}", "templatePreviewTmdbId",
 		"data-job-act=\"file-retry\"", "data-job-act=\"file-abandon\"", "file-retry-btn", "file-abandon-btn", "确认重试", "确认放弃", "已放弃该文件", "abandoned", "已放弃", "重试文件", "确认放弃该文件", "后续扫描也会跳过它",
 	} {
 		if !strings.Contains(string(js), want) {
@@ -436,7 +439,7 @@ func TestTemplateCommunityAndPreview(t *testing.T) {
 	req.AddCookie(ck)
 	r := httptest.NewRecorder()
 	handler.ServeHTTP(r, req)
-	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "电视剧标准名") || !strings.Contains(r.Body.String(), "综艺标准名") {
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "电视剧标准名") || !strings.Contains(r.Body.String(), "综艺标准名") || !strings.Contains(r.Body.String(), "电影归档（TMDB+规格）") || !strings.Contains(r.Body.String(), "剧集归档（TMDB+规格）") || !strings.Contains(r.Body.String(), "动漫归档") {
 		t.Fatalf("builtin templates = %d %s", r.Code, r.Body.String())
 	}
 	var builtin []map[string]any
@@ -508,6 +511,22 @@ func TestTemplateCommunityAndPreview(t *testing.T) {
 	}`, ck)
 	if rec.Code != http.StatusOK || body["output"] != "预览任务名.S01E08.mkv" {
 		t.Fatalf("leading bare task preview = %d %v", rec.Code, body)
+	}
+	// New syntax: path template, TMDB ID, tech tags and contains condition.
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if} · {resolution} · {video_codec:upper}{if:original_name~[CAS]} [CAS]{/if}{file_ext}",
+		"sampleName":"Dune.2021.2160p.WEB-DL.x265-GROUP.mkv","samplePath":"Dune/Dune.2021.2160p.WEB-DL.x265-GROUP.mkv",
+		"tmdbId":438631,"taskName":"沙丘"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "沙丘 (2021) {tmdb=438631}/沙丘 (2021) · 2160p · X265.mkv" {
+		t.Fatalf("path preview = %d %v", rec.Code, body)
+	}
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}{if:original_name~[CAS]} [CAS]{/if}{file_ext}",
+		"sampleName":"Dune.[CAS].mkv","taskName":"沙丘"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "沙丘 [CAS].mkv" {
+		t.Fatalf("cas preview = %d %v", rec.Code, body)
 	}
 	// Export/import.
 	rec, body = doJSONTest(t, handler, "GET", "/api/templates/export", ``, ck)

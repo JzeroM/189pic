@@ -64,3 +64,21 @@ func TestRecognizeBareLeadingEpisodeAndTaskNameFallback(t *testing.T) {
 		t.Fatalf("audio channel 5.1 must not be an episode: %+v", info)
 	}
 }
+
+func TestRecognizeTechnicalTags(t *testing.T) {
+	info := Recognize("Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv", "Dune/Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv", "", "")
+	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.VideoCodec != "x265" || info.BitDepth != "10bit" || info.HDR != "HDR10+" || info.AudioCodec != "DTS-HD MA" || info.AudioChannels != "7.1" || info.ReleaseGroup != "GROUP" {
+		t.Fatalf("tech tags = %+v", info)
+	}
+	if info.Episode != 0 || info.Part != 0 {
+		t.Fatalf("technical tags leaked into episode/part: %+v", info)
+	}
+	info = Recognize("Show.S01E08.1080p.BluRay.x264.DDP5.1.PROPER.mkv", "Show/Season 01/Show.S01E08.1080p.BluRay.x264.DDP5.1.PROPER.mkv", "", "")
+	if info.Title != "Show" || info.Season != 1 || info.Episode != 8 || info.Source != "BluRay" || info.VideoCodec != "x264" || info.AudioCodec != "DDP" || info.AudioChannels != "5.1" || info.Customization != "PROPER" {
+		t.Fatalf("second tech tags = %+v", info)
+	}
+	info = Recognize("Movie.2024.1080p.WEBRip.AAC2.0.H.264.EXTENDED.mp4", "", "", "")
+	if info.Resolution != "1080p" || info.Source != "WEBRip" || info.VideoCodec != "H.264" || info.AudioCodec != "AAC" || info.AudioChannels != "2.0" || info.Edition != "EXTENDED" {
+		t.Fatalf("third tech tags = %+v", info)
+	}
+}

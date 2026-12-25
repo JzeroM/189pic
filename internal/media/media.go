@@ -24,6 +24,15 @@ type Info struct {
 	Date          string  `json:"date,omitempty"`
 	Part          int     `json:"part,omitempty"`
 	Quality       string  `json:"quality,omitempty"`
+	Resolution    string  `json:"resolution,omitempty"`
+	Source        string  `json:"source,omitempty"`
+	VideoCodec    string  `json:"videoCodec,omitempty"`
+	BitDepth      string  `json:"bitDepth,omitempty"`
+	HDR           string  `json:"hdr,omitempty"`
+	AudioCodec    string  `json:"audioCodec,omitempty"`
+	AudioChannels string  `json:"audioChannels,omitempty"`
+	Edition       string  `json:"edition,omitempty"`
+	Customization string  `json:"customization,omitempty"`
 	ReleaseGroup  string  `json:"releaseGroup,omitempty"`
 	Confidence    float64 `json:"confidence"`
 }
@@ -209,7 +218,27 @@ func scanBareDigits(base string) []bareDigitTok {
 			}
 		}
 		val, _ := strconv.Atoi(base[start:end])
-		if val <= 0 || bareResolutionNumbers[val] {
+		if val <= 0 || bareResolutionNumbers[val] || val == 264 || val == 265 {
+			continue
+		}
+		// Skip audio channel decimals such as 5.1 / 7.1 / 2.0 and codec
+		// numbers such as H.264.
+		if start >= 2 && base[start-1] == '.' {
+			switch base[start-2] {
+			case 'H', 'h', 'X', 'x':
+				continue
+			}
+		}
+		// Audio channel decimals are exactly one integer digit 2/5/6/7 and
+		// one fractional digit 0/1 (5.1, 7.1, 2.0), not 1.08.
+		if end-start == 1 && (val == 2 || val == 5 || val == 6 || val == 7) &&
+			end+2 < len(base) && base[end] == '.' && (base[end+1] == '0' || base[end+1] == '1') &&
+			(end+2 == len(base) || base[end+2] < '0' || base[end+2] > '9') {
+			continue
+		}
+		if end-start == 1 && (val == 0 || val == 1) && start >= 2 && base[start-1] == '.' &&
+			(base[start-2] == '2' || base[start-2] == '5' || base[start-2] == '6' || base[start-2] == '7') &&
+			(start-2 == 0 || base[start-3] < '0' || base[start-3] > '9') {
 			continue
 		}
 		out = append(out, bareDigitTok{start: start, end: end, val: val})
@@ -315,6 +344,184 @@ func detectBareEpisode(base string) (ep, epEnd, cutPos int) {
 		}
 	}
 	return toks[chosen].val, 0, cutPos
+}
+
+var (
+	reSourceTok = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(bdremux|remux|bluray|blu-ray|bdrip|brrip|bdmv|web-?dl|webdl|webrip|hdtvrip|hdtv|dvdrip|dvd|hdrip)(?:[^a-z0-9]|$)`)
+	reCodecTok  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hevc|h\.?265|x265|avc|h\.?264|x264|av1|vp9|mpeg-?2|xvid|divx)(?:[^a-z0-9]|$)`)
+	reBitDepth  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(12|10|8)[\s._-]?bit(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])(hi10p?)(?:[^a-z0-9]|$)`)
+	reHDRTok    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hdr10\+|hdr10|dolby[\s._-]?vision|dovi|dolby[\s._-]?atmos|hdr|hlg|sdr)(?:[^a-z0-9]|$)`)
+	reAudioTok  = regexp.MustCompile(`(?i)(?:^|[^a-z])(dts[\s._-]?hd(?:[\s._-]?ma)?|dts[\s._-]?x|dts|truehd|atmos|ddp|dd\+|eac3|ac3|aac|flac|alac|lpcm|pcm|opus|mp3)(?:[^a-z]|$)`)
+	reChannel   = regexp.MustCompile(`(?:^|[^0-9])([1-7]\.[0-9])(?:[^0-9]|$)`)
+	reEdition   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(director'?s?[\s._-]?cut|extended|unrated|imax|theatrical)(?:[^a-z0-9]|$)`)
+	reCustom    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(proper|repack|remastered|internal|complete)(?:[^a-z0-9]|$)`)
+	reTailGroup = regexp.MustCompile(`-([A-Za-z0-9][A-Za-z0-9._]{1,30})$`)
+)
+
+func parseTechTags(base string, info *Info) {
+	if m := reQuality.FindStringSubmatch(base); m != nil {
+		info.Quality = strings.ToLower(m[1])
+		info.Resolution = info.Quality
+	}
+	if m := reSourceTok.FindStringSubmatch(base); m != nil {
+		switch strings.ToLower(m[1]) {
+		case "remux", "bdremux":
+			info.Source = "REMUX"
+		case "bluray", "blu-ray", "bdrip", "brrip", "bdmv":
+			info.Source = "BluRay"
+		case "web-dl", "webdl":
+			info.Source = "WEB-DL"
+		case "webrip":
+			info.Source = "WEBRip"
+		case "hdtv", "hdtvrip":
+			info.Source = "HDTV"
+		case "dvd", "dvdrip":
+			info.Source = "DVD"
+		case "hdrip":
+			info.Source = "HDRip"
+		}
+	}
+	if m := reCodecTok.FindStringSubmatch(base); m != nil {
+		switch strings.ToLower(m[1]) {
+		case "hevc":
+			info.VideoCodec = "HEVC"
+		case "h.265", "h265":
+			info.VideoCodec = "H.265"
+		case "x265":
+			info.VideoCodec = "x265"
+		case "avc":
+			info.VideoCodec = "AVC"
+		case "h.264", "h264":
+			info.VideoCodec = "H.264"
+		case "x264":
+			info.VideoCodec = "x264"
+		case "av1":
+			info.VideoCodec = "AV1"
+		case "vp9":
+			info.VideoCodec = "VP9"
+		case "mpeg2", "mpeg-2":
+			info.VideoCodec = "MPEG2"
+		case "xvid":
+			info.VideoCodec = "XviD"
+		case "divx":
+			info.VideoCodec = "DivX"
+		}
+	}
+	if m := reBitDepth.FindStringSubmatch(base); m != nil {
+		if m[1] != "" {
+			info.BitDepth = m[1] + "bit"
+		} else {
+			info.BitDepth = "10bit"
+		}
+	}
+	if m := reHDRTok.FindStringSubmatch(base); m != nil {
+		switch strings.ToLower(m[1]) {
+		case "hdr10+":
+			info.HDR = "HDR10+"
+		case "hdr10":
+			info.HDR = "HDR10"
+		case "dolby vision", "dolby.vision", "dolby_vision", "dolby-vision", "dovi":
+			info.HDR = "DV"
+		case "hdr":
+			info.HDR = "HDR"
+		case "hlg":
+			info.HDR = "HLG"
+		case "sdr":
+			info.HDR = "SDR"
+		}
+	}
+	audioSeen := map[string]bool{}
+	for _, m := range reAudioTok.FindAllStringSubmatch(base, -1) {
+		v := strings.ToUpper(strings.NewReplacer(".", " ", "_", " ", "-", "-").Replace(m[1]))
+		switch {
+		case strings.HasPrefix(v, "DTS") && strings.Contains(v, "HD"):
+			if strings.Contains(v, "MA") {
+				audioSeen["DTS-HD MA"] = true
+			} else {
+				audioSeen["DTS-HD"] = true
+			}
+		case strings.HasPrefix(v, "DTS") && strings.Contains(v, "X"):
+			audioSeen["DTS:X"] = true
+		case v == "DTS":
+			audioSeen["DTS"] = true
+		case v == "TRUEHD":
+			audioSeen["TrueHD"] = true
+		case v == "ATMOS":
+			audioSeen["Atmos"] = true
+		case v == "DDP":
+			audioSeen["DDP"] = true
+		case v == "DD+":
+			audioSeen["DD+"] = true
+		case v == "EAC3":
+			audioSeen["EAC3"] = true
+		case v == "AC3":
+			audioSeen["AC3"] = true
+		case v == "AAC":
+			audioSeen["AAC"] = true
+		case v == "FLAC":
+			audioSeen["FLAC"] = true
+		case v == "ALAC":
+			audioSeen["ALAC"] = true
+		case v == "LPCM":
+			audioSeen["LPCM"] = true
+		case v == "PCM":
+			audioSeen["PCM"] = true
+		case v == "OPUS":
+			audioSeen["OPUS"] = true
+		case v == "MP3":
+			audioSeen["MP3"] = true
+		}
+	}
+	if audioSeen["TrueHD"] && audioSeen["Atmos"] {
+		info.AudioCodec = "TrueHD Atmos"
+	} else if audioSeen["DTS-HD MA"] {
+		info.AudioCodec = "DTS-HD MA"
+	} else if audioSeen["DTS:X"] {
+		info.AudioCodec = "DTS:X"
+	} else if audioSeen["DTS-HD"] {
+		info.AudioCodec = "DTS-HD"
+	} else {
+		for _, k := range []string{"DTS", "TrueHD", "Atmos", "DDP", "DD+", "EAC3", "AC3", "AAC", "FLAC", "ALAC", "LPCM", "PCM", "OPUS", "MP3"} {
+			if audioSeen[k] {
+				info.AudioCodec = k
+				break
+			}
+		}
+	}
+	if m := reChannel.FindStringSubmatch(base); m != nil {
+		info.AudioChannels = m[1]
+	}
+	if m := reEdition.FindStringSubmatch(base); m != nil {
+		v := strings.TrimSpace(m[1])
+		switch strings.ToLower(strings.NewReplacer("_", " ", ".", " ").Replace(v)) {
+		case "extended":
+			info.Edition = "EXTENDED"
+		case "unrated":
+			info.Edition = "UNRATED"
+		case "imax":
+			info.Edition = "IMAX"
+		case "theatrical":
+			info.Edition = "THEATRICAL"
+		default:
+			info.Edition = strings.ToUpper(strings.ReplaceAll(v, "_", " "))
+		}
+	}
+	if m := reCustom.FindStringSubmatch(base); m != nil {
+		info.Customization = strings.ToUpper(m[1])
+	}
+	// Trailing -GROUP (ignore DTS-HD / WEB-DL style suffix words).
+	if m := reTailGroup.FindStringSubmatch(strings.TrimRight(base, " ._-")); m != nil {
+		g := strings.TrimSpace(m[1])
+		low := strings.ToLower(g)
+		switch low {
+		case "dl", "hd", "ray", "fhd", "ma", "x", "plus", "dts", "hevc", "avc":
+			// not a group
+		default:
+			if !reFansub.MatchString(g) {
+				info.ReleaseGroup = g
+			}
+		}
+	}
 }
 
 // Recognize extracts structured metadata from a file name plus its relative
@@ -472,15 +679,15 @@ func Recognize(filename, relPath, rootName, taskName string) Info {
 		}
 	}
 
-	// --- quality / release group / part / special ---
-	if m := reQuality.FindStringSubmatch(base); m != nil {
-		info.Quality = strings.ToLower(m[1])
-	}
+	// --- quality / technical tags / release group / part / special ---
+	parseTechTags(base, &info)
 	reGroup := regexp.MustCompile(`^[\[【]([^\]】]+)[\]】]`)
-	if m := reGroup.FindStringSubmatch(base); m != nil {
-		g := strings.TrimSpace(m[1])
-		if g != "" && !reFansub.MatchString(g) && !reYear.MatchString(g) && !reQuality.MatchString(g) && len([]rune(g)) <= 16 {
-			info.ReleaseGroup = g
+	if info.ReleaseGroup == "" {
+		if m := reGroup.FindStringSubmatch(base); m != nil {
+			g := strings.TrimSpace(m[1])
+			if g != "" && !reFansub.MatchString(g) && !reYear.MatchString(g) && !reQuality.MatchString(g) && len([]rune(g)) <= 16 {
+				info.ReleaseGroup = g
+			}
 		}
 	}
 	if m := rePart.FindStringSubmatch(onlyBase); m != nil {
