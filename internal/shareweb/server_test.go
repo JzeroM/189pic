@@ -375,7 +375,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`, `id="templatePreviewTaskName"`, `id="templatePreviewTmdbId"`, `class="syntax-help"`, "模板语法说明（简洁版）", "标题与 TMDB", "画质与片源", "音频与版本",
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
-		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
+		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`,
 		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
 		`id="view-nodes"`, `id="nodeTransferModal"`, `id="nodeTransferForm"`, `id="ntReadConcurrency"`, `id="ntStreamWindow"`, `id="ntMemBudgetMB"`, `id="ntMinFreeMemMB"`, `id="ntMaxConn"`, `id="ntFailCooldownMinutes"`, `id="ntDownLimitKbps"`, `id="ntUpLimitKbps"`,
 		`id="jobModeSeg"`, `data-job-mode="cron"`, `id="jobCron" type="text" autocomplete="off"`, `id="jobCronField"`,
@@ -417,7 +417,7 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
-		"__custom", "shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
+		"shareGlobalHint", "saveGlobalCronBtn", "clearedRecords", "recreated",
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
 		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "尚未添加工作台本地夸克账号",
@@ -438,7 +438,7 @@ func TestShareModuleUI(t *testing.T) {
 			t.Fatalf("share app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken", "shareTransferJob", "loadTransferJobs", "taskName: $('#templateName')"} {
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "shareCronPreset", "jobLiveSummary", "/api/transfer/test", "transferUrl", "transferToken", "shareTransferJob", "loadTransferJobs", "taskName: $('#templateName')"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}

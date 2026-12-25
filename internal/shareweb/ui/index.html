@@ -4,7 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic 工作台</title>
-<link rel="stylesheet" href="/style.css?v=20261235">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem('q2s-theme');
+    var theme = (saved === 'light' || saved === 'dark') ? saved
+      : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="/style.css?v=20261237">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -32,7 +42,10 @@
       <button class="tab" data-view="backup">备份还原</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
-    <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
+    <div class="top-actions">
+      <button id="themeToggle" class="btn ghost small" type="button" title="切换明亮/暗色主题">🌙 暗色</button>
+      <button id="logoutBtn" class="btn ghost small">退出</button>
+    </div>
   </header>
 
   <main>
@@ -48,7 +61,6 @@
           <button id="newQuarkJobBtn" class="btn primary">新建夸克任务</button>
         </div>
       </div>
-      <div id="jobLiveSummary" class="job-live-summary muted small"></div>
       <div id="jobsList" class="jobs-list"></div>
     </section>
 
@@ -294,14 +306,11 @@
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
         <div class="field span2 hidden" id="shareCronField">
           <span>定时表达式（选择「定时（cron 表达式）」后可填写；预设仅用于快速填充）</span>
-          <div class="input-row">
-            <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 0 3 * * *">
-            <select id="shareCronPreset"><option value="__custom">自定义</option><option value="0 * * * *">每小时</option><option value="0 */6 * * *">每 6 小时</option><option value="0 0 3 * * *">每天 03:00（6段）</option><option value="0 30 2 * * *">每天 02:30（6段）</option></select>
-          </div>
+          <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 0 3 * * *">
           <span class="muted small">支持 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周）；<code>?</code> 等同 <code>*</code>；支持 @hourly/@daily。</span>
           <p id="shareCronErr" class="error-text"></p>
         </div>
-        <label class="field"><span>最大更新时长（天，默认 7）</span><input id="shareMaxUpdateDays" type="number" min="1" max="365" value="7"><span class="muted small">超过该天数没有新集更新，按链接失效处理</span></label>
+        <label class="field"><span>最大更新时长（天，默认 10）</span><input id="shareMaxUpdateDays" type="number" min="1" max="365" value="10"><span class="muted small">超过该天数没有新集更新，按链接失效处理</span></label>
         <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
       </div>
       <div class="field span2" style="margin-top:10px">
@@ -647,6 +656,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261236"></script>
+<script src="/app.js?v=20261238"></script>
 </body>
 </html>

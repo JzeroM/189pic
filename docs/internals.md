@@ -102,7 +102,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 媒体识别：`media.Recognize` 提取标题/年份/季/集/范围/日期/画质/发布组；无明确集数标记时识别独立裸数字（标题后或开头无剧名），多裸数字过滤年份、画质/位深/编码及音频声道数字后取画质/发布信息前最后一个有效数字，连续数字槽位不进入标题，`08-09`/`08~09` 为集数范围；裸数字不推断季，季来自编号目录、Sxx/第N季/Season N、目录名或剧集默认第 1 季。模板预览 `{title}` 不读取模板名称，仅可用独立「预览任务名」模拟任务标题覆盖。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除追更任务只删除配置，保留快照、已转存记录和清理日志。
-- 分享链接失效：`share_tasks.link_invalid/link_invalid_reason/link_invalid_at` 持久化失效状态，检测跟随定时/立即/首次检查；失效条件为夸克返回链接失效类错误、所选链接目录为空、或超过 `max_update_days`（默认 7 天）无新转存；`last_new_at` 在首次创建与每次新增转存时更新，失败记录/日志保留；卡片显示相对更新天数（今天 / N 天前），编辑更换链接保存后重置基准并清除失效。
+- 分享链接失效：`share_tasks.link_invalid/link_invalid_reason/link_invalid_at` 持久化失效状态，检测跟随定时/立即/首次检查；失效条件为夸克返回链接失效类错误、所选链接目录为空、或超过 `max_update_days`（默认 10 天）无新转存；`last_new_at` 在首次创建与每次新增转存时更新，失败记录/日志保留；卡片显示相对更新天数（今天 / N 天前），编辑更换链接保存后重置基准并清除失效。
 - 工作台弹窗：`showModal`/`hideModal` 维护统一弹窗栈并按打开顺序动态设置 z-index，嵌套弹窗（目录选择器→文件夹名称、追更任务→内容/目录选择器、任务→远程目录、任意弹窗→确认）不再依赖 DOM 顺序；Esc/遮罩只关闭最上层。新建追更任务时清空上次 TMDB 搜索 DOM 与状态；目录选择器新建文件夹成功立即置顶并在接口刷新后保持首位。
 - 工作台文件队列：从传输模块迁移到工作台任务卡片，运行中读取聚合任务的 `live.files`，已结束任务通过 `/api/transfer/jobs/{id}/runs?nodeId=` 取最近运行 `items` 并缓存；多节点用 `nodeId:jobId` 复合 key；每个任务每个页签独立分页（默认每页 10，可选 10/20/50/100，页码钳制，持久化 `q2s-queue-page-size`），轮询保持页码/页签/滚动位置。传输模块不再提供任务监控页面。
 - 追更门控：追更任务不再手工绑定节点任务；工作台通过节点 `/api/integration/v1/jobs` 按保存目录自动匹配开启 `externalGate + deleteSource` 的夸克任务，按季生成 `source_cleanup_tasks`（分享/节点/任务/季/目录去重），后台执行 `/api/integration/v1/jobs/{id}/cleanup-source`。自动清理要求该季已转存总数齐且节点目标目录符合规则源视频数严格等于季总集数、全部有 `done` CAS 记录，否则零删除（blocked）；开启逐层删目录时清理空的季/父目录但保护任务源根目录。手动标记完成经风险确认后以 `force=true` 跳过集数校验，仍只删已有 CAS 文件。节点离线/失败保持可重试，30 秒后台对账/重试；重新追更与删除追更任务取消未执行清理，已成功清理不回滚；清理成功不自动删除追更任务配置。节点侧 `/gate-progress` 在目录被清理后回退 `done` 记录计数保持 CAS 进度；跳过已有 CAS 分支对门控任务加 `!ExternalGate` 保护，门控释放前任何分支不删源。旧 `/progress` 保留兼容但不再触发清理。
@@ -122,4 +122,8 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 
 - 工作台运行记录与传输模块精简：传输模块新增集成接口 `GET /api/integration/v1/logs?runId=&since=`（日志增量）、`POST /api/integration/v1/jobs/{id}/forget`（重置记录）；工作台代理 `/api/transfer/jobs/{id}/logs`、`/api/transfer/jobs/{id}/forget`。工作台任务「运行记录」弹窗支持运行列表选择、运行汇总、实时进度/总下载总上传速度/ETA、文件明细（大小/平均速度/秒传/说明）与日志增量刷新（运行中约 2 秒轮询，关闭弹窗停止）；任务卡片与顶部汇总展示聚合 `live.downSpeed/upSpeed`。传输模块 UI 移除运行记录页/弹窗及概览「正在运行/最近运行」，仅保留容量、运行概况统计、网络测速、账号管理、设置与备份还原。
 - 传输快照：`transfer_snapshots` 表保存每次运行结束的不可变快照（任务配置、运行汇总、文件明细 JSON + 摘要字段）；`DeleteJob` 保留快照并在无快照时写入配置型删除前快照。集成接口 `GET/DELETE /api/integration/v1/snapshots[/{id}]`，工作台代理 `/api/transfer/snapshots`（指定节点或全部节点聚合并附带 nodeId/nodeName）与详情/删除，工作台「传输快照」页签支持节点筛选、详情、导出 JSON 与带统一确认弹窗的手动删除。
-- 模板可选开关：`rename_templates.enabled` 默认 1（存量迁移默认勾选），`PUT /api/templates/{id}/enabled` 允许内置与自定义模板切换；内置内容仍不可编辑/删除；新建追更任务仅可选 `enabled=1` 模板，编辑已有任务保留已停用的原模板引用（服务端拒绝新建/切换至停用模板）。
+- 模板可选开关：`rename_templates.enabled` 默认 0（存量迁移一次性默认取消勾选），`PUT /api/templates/{id}/enabled` 允许内置与自定义模板切换；内置内容仍不可编辑/删除；新建追更任务仅可选 `enabled=1` 模板，编辑已有任务保留已停用的原模板引用（服务端拒绝新建/切换至停用模板）。
+
+- 工作台主题：`internal/shareweb/ui/index.html` 在 CSS 前用内联脚本读取 `localStorage['q2s-theme']`（无记录时跟随 `prefers-color-scheme`）设置 `data-theme`，顶部 `#themeToggle` 切换并持久化；传输模块继续使用独立 `q2t-theme`，两模块主题互不影响。
+- 模板别名与校验：重命名引擎 `canonicalVar` 支持 `{video_format}`→`resolution`、`{codec}`→`video_codec`、`{audio}`→`audio_codec`（及驼峰别名）；`EnsureBuiltinTemplates` 先 `Rule.Validate()` 所有内置模板，并按名称修复已存在内置模板内容（保留 enabled 勾选状态）；复制模板同样走 `validateTemplateInput` 校验。模板复选框默认未勾选，存量库通过 `settings.template_enabled_default_v1` 一次性置 0。
+- 追更任务表单：运行方式与传输任务一致（间隔/cron 分段 + 文本框，无 cron 预设下拉）；`maxUpdateDays` 未填默认 10 天。

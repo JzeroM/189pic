@@ -49,11 +49,11 @@ var validVars = map[string]bool{
 // variable used by the template renderer.
 func canonicalVar(name string) string {
 	switch name {
-	case "videoFormat":
+	case "videoFormat", "video_format":
 		return "resolution"
-	case "videoCodec":
+	case "videoCodec", "codec":
 		return "video_codec"
-	case "audioCodec":
+	case "audioCodec", "audio":
 		return "audio_codec"
 	case "audioChannels":
 		return "audio_channels"

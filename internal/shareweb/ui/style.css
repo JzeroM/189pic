@@ -781,7 +781,6 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .tag-group-title { font-size:12px; font-weight:650; color:var(--muted); margin-bottom:4px; }
 
 /* ---------- job live summary / complete run records / snapshots ---------- */
-.job-live-summary { margin: -4px 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .job-runs-layout { display:grid; grid-template-columns: 300px 1fr; gap:14px; align-items:start; }
 .job-runs-list { display:flex; flex-direction:column; gap:8px; max-height: 68vh; overflow:auto; }
 .job-run-row { text-align:left; border:1px solid var(--line); background:var(--bg-elev); border-radius:10px; padding:9px 10px; cursor:pointer; font:inherit; color:inherit; }
@@ -801,7 +800,6 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .badge.resumable { background:#e5f0ff; color:#0b63c5; }
 .file-row.queue-file.resumable .progress.thin i { background:#5b9bd5; }
 .file-row.queue-file.resumable { border-color:#b9d5f2; }
-.template-disabled { opacity:.72; }
 .template-enable-toggle { margin:8px 0 4px; }
 @media (max-width: 900px) {
   .job-runs-layout { grid-template-columns: 1fr; }
@@ -809,3 +807,7 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 }
 [data-theme="dark"] .badge.resumable { background:#17314f; color:#8fd8ff; }
 [data-theme="dark"] .file-row.queue-file.resumable { border-color:#25476b; }
+
+[data-theme="dark"] .job-run-row { background: var(--bg-elev); color: var(--text); }
+[data-theme="dark"] .job-run-logs-wrap .logs { border: 1px solid var(--line); }
+[data-theme="dark"] .snapshot-config, [data-theme="dark"] .snapshot-files { background: var(--bg-elev); }

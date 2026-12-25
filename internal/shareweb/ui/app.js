@@ -19,6 +19,33 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   function on(sel, ev, fn) { const el = $(sel); if (el) el.addEventListener(ev, fn); return el; }
+  // ---------- theme ----------
+  function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+  function syncThemeToggle() {
+    const btn = $('#themeToggle'); if (!btn) return;
+    const dark = currentTheme() === 'dark';
+    btn.textContent = dark ? '☀️ 明亮' : '🌙 暗色';
+    btn.title = dark ? '切换到明亮主题' : '切换到暗色主题';
+  }
+  function applyTheme(theme, persist) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    if (persist) { try { localStorage.setItem('q2s-theme', next); } catch (_) {} }
+    syncThemeToggle();
+  }
+  on('#themeToggle', 'click', () => applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true));
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const followSystem = ev => {
+      let saved = null;
+      try { saved = localStorage.getItem('q2s-theme'); } catch (_) {}
+      if (saved !== 'light' && saved !== 'dark') applyTheme(ev.matches ? 'dark' : 'light', false);
+    };
+    if (mq.addEventListener) mq.addEventListener('change', followSystem);
+    else if (mq.addListener) mq.addListener(followSystem);
+  }
+  syncThemeToggle();
+
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtBytes(n) { n = Number(n) || 0; if (n < 1024) return n + ' B'; const u = ['KiB', 'MiB', 'GiB', 'TiB']; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1); return n.toFixed(n >= 10 ? 1 : 2) + ' ' + u[i]; }
   function fmtTime(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); if (isNaN(d.getTime())) return '—'; const p = x => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
@@ -919,12 +946,12 @@
   function renderTemplates() {
     const box = $('#templatesList');
     if (!box) return;
-    box.innerHTML = state.templates.map(t => `<div class="card share-card${t.enabled === false ? ' template-disabled' : ''}" style="padding:14px">
-      <div class="job-title">${esc(t.name)} ${t.builtin ? '<span class="badge">内置</span>' : '<span class="badge success">自定义</span>'} <span class="badge">${esc(mediaTypeZH(t.mediaType))}</span>${t.enabled === false ? ' <span class="badge canceled">已停用</span>' : ''}</div>
+    box.innerHTML = state.templates.map(t => `<div class="card share-card" style="padding:14px">
+      <div class="job-title">${esc(t.name)} ${t.builtin ? '<span class="badge">内置</span>' : '<span class="badge success">自定义</span>'} <span class="badge">${esc(mediaTypeZH(t.mediaType))}</span></div>
       <div class="muted small">${esc(t.description || '')}</div>
       <code style="word-break:break-all;background:rgba(127,127,127,.08);padding:6px;border-radius:6px;font-size:12px">${esc(t.template)}</code>
       ${t.pattern ? `<div class="muted small">正则：<code>${esc(t.pattern)}</code></div>` : ''}
-      <label class="check template-enable-toggle"><input type="checkbox" data-template-enabled="${t.id}" ${t.enabled !== false ? 'checked' : ''}><span>在新建追更任务中可选</span></label>
+      <label class="check template-enable-toggle"><input type="checkbox" data-template-enabled="${t.id}" ${t.enabled ? 'checked' : ''}><span>在新建追更任务中可选</span></label>
       <div class="share-card-actions" style="padding:0">
         <button class="btn small ghost" data-template-copy="${t.id}">复制为自定义</button>
         ${t.builtin ? '' : `<button class="btn small ghost" data-template-edit="${t.id}">编辑</button><button class="btn small danger" data-template-delete="${t.id}">删除</button>`}
@@ -1043,7 +1070,7 @@
     let list = state.templates;
     if (!list.length) { try { list = (await api('/api/templates')) || []; state.templates = list; } catch (_) {} }
     const cur = Number(selectedId) || 0;
-    const enabled = list.filter(t => t.enabled !== false);
+    const enabled = list.filter(t => t.enabled === true);
     let opts = '<option value="0">不使用模板</option>' + enabled.map(t => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '（内置）' : ''} · ${esc(mediaTypeZH(t.mediaType))}</option>`).join('');
     if (cur > 0 && !enabled.some(t => t.id === cur)) {
       const disabled = list.find(t => t.id === cur);
@@ -1191,23 +1218,7 @@
   }
   on('#shareIgnoreExtension', 'change', updateIgnoreExtHint);
   on('#shareName', 'input', updateTitleSourceHint);
-  on('#shareCronPreset', 'change', e => {
-    const v = e.target.value;
-    if (v && v !== '__custom') {
-      const inp = $('#shareCron');
-      inp.value = v; $('#shareCronErr').textContent = '';
-      inp.focus();
-    } else if (v === '__custom') {
-      $('#shareCron').focus();
-    }
-  });
-  on('#shareCron', 'input', e => {
-    const val = e.target.value.trim();
-    const preset = $('#shareCronPreset');
-    const match = $$('#shareCronPreset option').some(o => o.value !== '__custom' && o.value === val);
-    preset.value = match ? val : '__custom';
-    $('#shareCronErr').textContent = '';
-  });
+  on('#shareCron', 'input', () => { $('#shareCronErr').textContent = ''; });
 
   async function fillShareQuarkAccounts(selectedId) {
     const sel = $('#shareQuarkAccount'); if (!sel) return;
@@ -1246,7 +1257,6 @@
     if (initMode !== 'cron') initMode = 'interval';
     $('#shareTriggerMode').value = initMode;
     $('#shareCron').value = initCron;
-    $('#shareCronPreset').value = '__custom';
     $('#shareCronErr').textContent = '';
     toggleShareMode();
     $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
@@ -1255,7 +1265,7 @@
     $('#shareExtensions').value = t ? t.extensions : state.defaultExts;
     $('#shareRenamePattern').value = t ? (t.renamePattern || '') : '';
     $('#shareRenameTemplate').value = t ? (t.renameTemplate || '') : '';
-    $('#shareMaxUpdateDays').value = t ? (t.maxUpdateDays || 7) : 7;
+    $('#shareMaxUpdateDays').value = t ? (t.maxUpdateDays || 10) : 10;
     $('#shareEnabled').checked = t ? t.enabled : true;
     $('#shareFormError').textContent = '';
     $('#tmdbQuery').value = t ? (t.tmdbTitle || t.name || '') : '';
@@ -1304,7 +1314,7 @@
       triggerMode: triggerMode,
       cron: cronVal,
       ignoreExtension: $('#shareIgnoreExtension').checked,
-      maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 7),
+      maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10),
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
       quarkAccountId: quarkAccountId,
@@ -2071,17 +2081,6 @@
   }
   function renderJobs() {
     const box = $('#jobsList'); if (!box) return;
-    const summary = $('#jobLiveSummary');
-    if (summary) {
-      const running = (state.jobs || []).filter(j => j.running && j.live);
-      if (running.length) {
-        const down = running.reduce((n, j) => n + (Number(j.live.downSpeed) || 0), 0);
-        const up = running.reduce((n, j) => n + (Number(j.live.upSpeed) || 0), 0);
-        summary.innerHTML = `运行中 ${running.length} 个任务 · <span class="speed-badge">⬇ 总下载 ${fmtSpeed(down)}</span> <span class="speed-badge">⬆ 总上传 ${fmtSpeed(up)}</span>`;
-      } else {
-        summary.textContent = '当前没有运行中的传输任务';
-      }
-    }
     if (!state.jobs.length) {
       box.innerHTML = '<div class="empty-card">还没有传输任务。先在「设置 → 传输节点管理」添加 VPS 节点，再点击「新建夸克任务」。</div>';
       return;

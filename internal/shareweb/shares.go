@@ -212,7 +212,7 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	}
 	maxUpdateDays := in.MaxUpdateDays
 	if maxUpdateDays <= 0 {
-		maxUpdateDays = 7
+		maxUpdateDays = 10
 	}
 	if maxUpdateDays > 365 {
 		maxUpdateDays = 365

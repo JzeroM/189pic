@@ -238,3 +238,34 @@ func TestTemplatePathAndTechnicalTags(t *testing.T) {
 		t.Fatalf("not-contains condition out=%q err=%v", out, err)
 	}
 }
+
+func TestTemplateAliasesVideoFormatAudioCodec(t *testing.T) {
+	info := media.Info{
+		Title: "测试", Resolution: "2160p", Quality: "2160p",
+		VideoCodec: "x265", AudioCodec: "DTS-HD MA", HDR: "HDR10+",
+	}
+	ctx := Context{Task: "t", Seq: 1, Info: info}
+	for name, tmpl := range map[string]string{
+		"video_format": `{video_format}`,
+		"videoFormat":  `{videoFormat}`,
+		"audio":        `{audio}`,
+		"codec":        `{codec}`,
+	} {
+		out, matched, err := (Rule{Template: tmpl + "{file_ext}"}).ApplyWithContext("a.mkv", ctx)
+		if err != nil || !matched {
+			t.Fatalf("%s: out=%q matched=%v err=%v", name, out, matched, err)
+		}
+		want := map[string]string{"video_format": "2160p.mkv", "videoFormat": "2160p.mkv", "audio": "DTS-HD MA.mkv", "codec": "x265.mkv"}[name]
+		if out != want {
+			t.Fatalf("%s: out=%q want %q", name, out, want)
+		}
+		if err := (Rule{Template: tmpl}).Validate(); err != nil {
+			t.Fatalf("%s validate: %v", name, err)
+		}
+	}
+	// Alias in conditionals.
+	out, _, err := (Rule{Template: `{if:video_format}{video_format}{/if}{file_ext}`}).ApplyWithContext("a.mkv", ctx)
+	if err != nil || out != "2160p.mkv" {
+		t.Fatalf("conditional alias out=%q err=%v", out, err)
+	}
+}

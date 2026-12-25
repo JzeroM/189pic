@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -21,33 +22,36 @@ func TestRenameTemplateEnabledToggle(t *testing.T) {
 		t.Fatalf("builtin templates = %d err=%v", len(list), err)
 	}
 	for _, tp := range list {
-		if !tp.Enabled {
-			t.Fatalf("builtin template %q must default enabled", tp.Name)
+		if tp.Enabled {
+			t.Fatalf("builtin template %q must default unchecked", tp.Name)
 		}
 	}
 	builtinID := list[0].ID
-	if err := st.SetRenameTemplateEnabled(builtinID, false); err != nil {
-		t.Fatalf("disable builtin: %v", err)
+	if err := st.SetRenameTemplateEnabled(builtinID, true); err != nil {
+		t.Fatalf("enable builtin: %v", err)
 	}
 	got, _ := st.RenameTemplate(builtinID)
-	if got == nil || got.Enabled {
-		t.Fatalf("builtin after disable = %+v", got)
+	if got == nil || !got.Enabled {
+		t.Fatalf("builtin after enable = %+v", got)
+	}
+	if err := st.SetRenameTemplateEnabled(builtinID, false); err != nil {
+		t.Fatalf("disable builtin: %v", err)
 	}
 	// Builtin content is still protected.
 	got.Name = "hacked"
 	if _, err := st.SaveRenameTemplate(got); err == nil {
 		t.Fatal("builtin content update must fail")
 	}
-	// Custom template defaults enabled; editing content preserves toggle state.
+	// Custom template defaults unchecked; editing content preserves toggle state.
 	id, err := st.SaveRenameTemplate(&RenameTemplate{Name: "自定义", Template: "{title}.{ext}"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	custom, _ := st.RenameTemplate(id)
-	if custom == nil || !custom.Enabled {
+	if custom == nil || custom.Enabled {
 		t.Fatalf("custom default enabled = %+v", custom)
 	}
-	if err := st.SetRenameTemplateEnabled(id, false); err != nil {
+	if err := st.SetRenameTemplateEnabled(id, true); err != nil {
 		t.Fatal(err)
 	}
 	custom.Name = "自定义改名"
@@ -55,7 +59,7 @@ func TestRenameTemplateEnabledToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	custom2, _ := st.RenameTemplate(id)
-	if custom2.Enabled || custom2.Name != "自定义改名" {
+	if !custom2.Enabled || custom2.Name != "自定义改名" {
 		t.Fatalf("custom after edit = %+v", custom2)
 	}
 	if err := st.SetRenameTemplateEnabled(99999, true); err == nil {
@@ -143,5 +147,51 @@ func TestRunHasResumableItems(t *testing.T) {
 	}
 	if ok, err := st.RunHasResumableItems(runID); err != nil || !ok {
 		t.Fatalf("resumable run = %v err=%v", ok, err)
+	}
+}
+
+func TestBuiltinTemplateRepairAndOneTimeDisableMigration(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Simulate an old database: invalid builtin content, enabled=1, no marker.
+	if _, err := st.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at)
+		VALUES('电影标准规格','old','movie','','{title}.{video_format}',1,1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DELETE FROM settings WHERE k='template_enabled_default_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrateTemplateEnabledDefault(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureBuiltinTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.RenameTemplates()
+	for _, tp := range list {
+		if tp.Enabled {
+			t.Fatalf("template %q should be migrated unchecked", tp.Name)
+		}
+		if tp.Name == "电影标准规格" && !strings.Contains(tp.Template, "{if:hdr}") {
+			t.Fatalf("builtin template was not repaired: %q", tp.Template)
+		}
+	}
+	// Enabled choice is preserved across idempotent seeding.
+	var id int64
+	if err := st.db.QueryRow(`SELECT id FROM rename_templates WHERE name='电影标准规格'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRenameTemplateEnabled(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureBuiltinTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.RenameTemplate(id)
+	if got == nil || !got.Enabled {
+		t.Fatal("re-seeding must preserve enabled toggle")
 	}
 }

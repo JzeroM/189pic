@@ -381,7 +381,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.Exec(`ALTER TABLE rename_templates ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE rename_templates ADD COLUMN enabled INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS ignored_files (
   job_id INTEGER NOT NULL,
@@ -475,7 +475,7 @@ CREATE TABLE IF NOT EXISTS rename_templates (
   pattern TEXT NOT NULL DEFAULT '',
   template TEXT NOT NULL DEFAULT '',
   builtin INTEGER NOT NULL DEFAULT 0,
-  enabled INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -568,6 +568,27 @@ CREATE TABLE IF NOT EXISTS transfer_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_transfer_snapshots_job ON transfer_snapshots(job_id, id DESC);
 `)
+	if err != nil {
+		return err
+	}
+	return s.migrateTemplateEnabledDefault()
+}
+
+// migrateTemplateEnabledDefault makes template availability opt-in exactly
+// once for databases created before the checkbox default changed to unchecked.
+func (s *Store) migrateTemplateEnabledDefault() error {
+	var v string
+	err := s.db.QueryRow(`SELECT v FROM settings WHERE k='template_enabled_default_v1'`).Scan(&v)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE rename_templates SET enabled=0`); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO settings(k, v) VALUES('template_enabled_default_v1', '1')`)
 	return err
 }
 

@@ -151,6 +151,10 @@ func (s *Server) copyTemplate(w http.ResponseWriter, r *http.Request) {
 		Name: tp.Name + " 副本", Description: tp.Description, MediaType: tp.MediaType,
 		Pattern: tp.Pattern, Template: tp.Template,
 	}
+	if err := validateTemplateInput(cp); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id2, err := s.st.SaveRenameTemplate(&cp)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

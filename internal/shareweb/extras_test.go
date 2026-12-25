@@ -70,13 +70,17 @@ func TestTemplateEnabledAPIAndTaskValidation(t *testing.T) {
 		t.Fatal("no builtin templates")
 	}
 	for _, tp := range list {
-		if tp["enabled"] != true {
-			t.Fatalf("template %v must default enabled", tp["name"])
+		if tp["enabled"] != false {
+			t.Fatalf("template %v must default unchecked", tp["name"])
 		}
 	}
 	disabledID := int64(list[0]["id"].(float64))
 	enabledID := int64(list[1]["id"].(float64))
-	rec, body := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", disabledID), `{"enabled":false}`, ck)
+	rec, body := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", enabledID), `{"enabled":true}`, ck)
+	if rec.Code != http.StatusOK || body["enabled"] != true {
+		t.Fatalf("enable = %d %v", rec.Code, body)
+	}
+	rec, body = doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", disabledID), `{"enabled":false}`, ck)
 	if rec.Code != http.StatusOK || body["enabled"] != false {
 		t.Fatalf("disable = %d %v", rec.Code, body)
 	}
@@ -104,6 +108,11 @@ func TestTemplateEnabledAPIAndTaskValidation(t *testing.T) {
 	}
 	shareID := int64(body["id"].(float64))
 	waitShareIdle(t, handler, ck, shareID)
+	// Default max update days is 10 when omitted.
+	rec, _ = doJSONTest(t, handler, "GET", "/api/shares", ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"maxUpdateDays":10`) {
+		t.Fatalf("default maxUpdateDays should be 10: %d %s", rec.Code, rec.Body.String())
+	}
 	// Disable the template later; editing the existing task may keep it.
 	if rec, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", enabledID), `{"enabled":false}`, ck); rec.Code != http.StatusOK {
 		t.Fatalf("disable enabled template = %d", rec.Code)
@@ -136,7 +145,9 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 	for _, want := range []string{
 		`data-view="snapshots"`, `id="view-snapshots"`, `id="snapshotNodeFilter"`, `id="snapshotsList"`,
 		`id="transferSnapshotModal"`, `id="transferSnapshotBody"`, `id="transferSnapshotExportBtn"`, `id="transferSnapshotDeleteBtn"`,
-		`id="jobLiveSummary"`, `id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
+		`id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
+		"localStorage.getItem('q2s-theme')", "prefers-color-scheme: dark", `id="themeToggle"`,
+		`id="shareMaxUpdateDays" type="number" min="1" max="365" value="10"`, "最大更新时长（天，默认 10）",
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("workbench index missing %q", want)
@@ -147,24 +158,87 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"总下载", "总上传", "liveSpeedBadges", "jobLiveSummary", "live.downSpeed", "live.upSpeed",
+		"总下载", "总上传", "liveSpeedBadges", "a.downSpeed", "a.upSpeed",
 		"skipExistingCas", "cleanupDirs", "externalProgress", "forget", "重置记录",
 		"可续传", "resumable", "state.queueTab[key] = 'running'",
 		"jobRunsList", "jobRunsDetail", "jobRunLogs", "/api/transfer/jobs/${ctx.jobId}/logs", "fetchJobRunLogs", "setInterval",
 		"loadSnapshots", "renderSnapshots", "openTransferSnapshot", "deleteTransferSnapshot", "/api/transfer/snapshots", "删除传输快照", "仅删除该历史快照", "uiConfirm",
-		"data-template-enabled", "在新建追更任务中可选", "/enabled", "enabled !== false", "（已停用）",
+		"data-template-enabled", "在新建追更任务中可选", "/enabled", "enabled === true", "（已停用）",
+		"currentTheme", "applyTheme", "syncThemeToggle", "localStorage.setItem('q2s-theme'", "prefers-color-scheme: dark", "#themeToggle",
+		"maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10)",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"jobCronPreset", "cronPreset"} {
-		if strings.Contains(string(js), unwanted) || strings.Contains(string(html), unwanted) {
-			t.Fatalf("workbench must not restore task cron preset %q", unwanted)
+	for _, unwanted := range []string{"jobCronPreset", "cronPreset", "shareCronPreset", "jobLiveSummary", "job-live-summary", "template-disabled"} {
+		if strings.Contains(string(html), unwanted) || strings.Contains(string(js), unwanted) {
+			t.Fatalf("workbench must not contain removed %q", unwanted)
 		}
 	}
-	// Existing task cron preset for follow tasks is still named shareCronPreset.
-	if !strings.Contains(string(html), "shareCronPreset") {
-		t.Fatal("shareCronPreset should remain for share tasks")
+	if strings.Contains(string(js), "q2t-theme") || strings.Contains(string(html), "q2t-theme") {
+		t.Fatal("workbench must use q2s-theme, not transfer q2t-theme")
+	}
+}
+
+func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, _ := doJSONTest(t, handler, "GET", "/api/templates", ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("templates = %d", rec.Code)
+	}
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) < 10 {
+		t.Fatalf("builtin templates = %d", len(list))
+	}
+	sample := map[string]any{
+		"sampleName": "Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv",
+		"samplePath": "Dune/Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv",
+		"tmdbId":     438631, "taskName": "沙丘",
+	}
+	for _, tp := range list {
+		sample["template"] = tp["template"]
+		// Preview endpoint reads JSON body; build it explicitly to keep map values.
+		raw, _ := json.Marshal(sample)
+		rec, body := doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(raw), ck)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("builtin %v preview failed: %d %v", tp["name"], rec.Code, body)
+		}
+	}
+	// Copy a builtin using {video_format} and preview the copy.
+	var targetID int64
+	var targetName string
+	for _, tp := range list {
+		if strings.Contains(tp["template"].(string), "{video_format}") {
+			targetID = int64(tp["id"].(float64))
+			targetName = tp["name"].(string)
+			break
+		}
+	}
+	if targetID == 0 {
+		t.Fatal("no builtin with video_format found")
+	}
+	rec, body := doJSONTest(t, handler, "POST", fmt.Sprintf("/api/templates/%d/copy", targetID), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("copy builtin %s = %d %v", targetName, rec.Code, body)
+	}
+	copyID := int64(body["id"].(float64))
+	rec, _ = doJSONTest(t, handler, "GET", "/api/templates", ``, ck)
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	var copied map[string]any
+	for _, tp := range list {
+		if int64(tp["id"].(float64)) == copyID {
+			copied = tp
+		}
+	}
+	if copied == nil {
+		t.Fatal("copied template missing")
+	}
+	sample["template"] = copied["template"]
+	raw, _ := json.Marshal(sample)
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(raw), ck)
+	if rec.Code != http.StatusOK || !strings.Contains(fmt.Sprint(body["output"]), "2160p") {
+		t.Fatalf("copied preview = %d %v", rec.Code, body)
 	}
 }

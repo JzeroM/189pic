@@ -3,7 +3,10 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
+
+	"github.com/JzeroM/189pic/internal/rename"
 )
 
 // RenameTemplate is a template-community entry (built-in or custom).
@@ -60,12 +63,12 @@ func (s *Store) RenameTemplate(id int64) (*RenameTemplate, error) {
 }
 
 // SaveRenameTemplate inserts or updates a custom template. New templates are
-// enabled by default; edits preserve the existing enabled toggle.
+// unchecked by default; edits preserve the existing enabled toggle.
 func (s *Store) SaveRenameTemplate(t *RenameTemplate) (int64, error) {
 	now := time.Now().Unix()
 	if t.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at)
-			VALUES(?,?,?,?,?,0,1,?,?)`,
+			VALUES(?,?,?,?,?,0,0,?,?)`,
 			t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now)
 		if err != nil {
 			return 0, err
@@ -160,18 +163,25 @@ func (s *Store) EnsureBuiltinTemplates() error {
 		{Name: "综艺归档", Description: "按节目名建目录，文件名带日期/期数/画质。示例：奔跑吧/奔跑吧 - 2024-01-05 - E01.1080p-GROUP.mp4", MediaType: "variety",
 			Template: `{title}/{title} - {date}{if:episode} - E{episode:02}{/if}{if:video_format}.{video_format}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
 	}
-	existing := map[string]bool{}
-	rows, err := s.db.Query(`SELECT name FROM rename_templates WHERE builtin=1`)
+	for _, t := range defaults {
+		if err := (rename.Rule{Pattern: t.Pattern, Template: t.Template}).Validate(); err != nil {
+			return fmt.Errorf("内置模板 %q 无效: %w", t.Name, err)
+		}
+	}
+	existing := map[string]RenameTemplate{}
+	rows, err := s.db.Query(`SELECT id, name, description, media_type, pattern, template, enabled FROM rename_templates WHERE builtin=1`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var t RenameTemplate
+		var enabled int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.MediaType, &t.Pattern, &t.Template, &enabled); err != nil {
 			rows.Close()
 			return err
 		}
-		existing[name] = true
+		t.Enabled = enabled == 1
+		existing[t.Name] = t
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -179,11 +189,19 @@ func (s *Store) EnsureBuiltinTemplates() error {
 	}
 	now := time.Now().Unix()
 	for _, t := range defaults {
-		if existing[t.Name] {
+		if old, ok := existing[t.Name]; ok {
+			// Built-in templates cannot be edited by users; repair their content
+			// from the current defaults while preserving the enabled toggle.
+			if old.Description != t.Description || old.MediaType != t.MediaType || old.Pattern != t.Pattern || old.Template != t.Template {
+				if _, err := s.db.Exec(`UPDATE rename_templates SET description=?, media_type=?, pattern=?, template=?, updated_at=? WHERE id=?`,
+					t.Description, t.MediaType, t.Pattern, t.Template, now, old.ID); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if _, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at)
-			VALUES(?,?,?,?,?,1,1,?,?)`, t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now); err != nil {
+			VALUES(?,?,?,?,?,1,0,?,?)`, t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now); err != nil {
 			return err
 		}
 	}
