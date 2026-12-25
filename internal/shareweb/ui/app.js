@@ -880,6 +880,7 @@
     $('#templateBody').value = tp ? (tp.template || '') : '';
     $('#templateSampleName').value = '怪奇物语.S01E08.1080p.mkv';
     $('#templateSamplePath').value = '怪奇物语/Season 01/怪奇物语.S01E08.1080p.mkv';
+    $('#templatePreviewTaskName').value = '';
     $('#templateFormError').textContent = '';
     initTagPanels();
     showModal('templateModal');
@@ -897,7 +898,7 @@
       const res = await api('/api/rename/template/preview', { method: 'POST', body: {
         pattern: $('#templatePattern').value, template: body,
         sampleName: $('#templateSampleName').value, samplePath: $('#templateSamplePath').value,
-        taskName: $('#templateName').value || '任务名',
+        taskName: $('#templatePreviewTaskName').value.trim(),
       } });
       const m = res.media || {};
       box.innerHTML = `<div>原文件：${esc(res.original)}</div>
@@ -905,7 +906,7 @@
         <div><b>输出：${esc(res.output)}</b></div>`;
     } catch (err) { box.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
   }
-  ['#templateBody', '#templatePattern', '#templateSampleName', '#templateSamplePath'].forEach(sel => on(sel, 'input', scheduleTemplatePreview));
+  ['#templateBody', '#templatePattern', '#templateSampleName', '#templateSamplePath', '#templatePreviewTaskName'].forEach(sel => on(sel, 'input', scheduleTemplatePreview));
   on('#templateForm', 'submit', async e => {
     e.preventDefault();
     const id = $('#templateId').value;

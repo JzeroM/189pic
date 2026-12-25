@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Info is the recognized media metadata.
@@ -28,26 +29,29 @@ type Info struct {
 }
 
 var (
-	reSxxExx    = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})(?:[\s._~-]*E?(\d{1,3}))?`)
-	reXFormat   = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{1,3})\b`)
-	reCNSeasonE = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季[\s._-]*(?:第)?([0-9一二三四五六七八九十]+)[集话話回期]`)
-	reCNEp      = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)[集话話回期]`)
-	reCNSeason  = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季`)
-	reSeasonEn  = regexp.MustCompile(`(?i)\bseason[\s._-]*(\d{1,2})\b`)
-	reSAlone    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})(?:[\s._\-\]\)]|$)`)
-	reEpEn      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])(?:EP?|Episode)[\s._-]*(\d{1,3})(?:[\s._~-]*(\d{1,3}))?`)
-	reEpRange   = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])E(\d{1,3})[-~]E?(\d{1,3})(?:[\s._\-\]\)]|$)`)
-	reBracketN  = regexp.MustCompile(`[\[【](\d{1,3})[\]】]`)
-	reDashEp    = regexp.MustCompile(`\s[-–]\s(\d{1,3})(?:\s|$|\.)`)
-	reDate      = regexp.MustCompile(`(20\d{2})[-._年]?(\d{1,2})[-._月]?(\d{1,2})日?`)
-	reYear      = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	reQuality   = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|576p|480p|4k|8k|uhd)\b`)
-	rePart      = regexp.MustCompile(`(?i)(?:part|cd|disc)[\s._-]*(\d{1,2})|第([一二三四五六七八九十\d]+)(?:部|季)`)
-	reNoise     = regexp.MustCompile(`(?i)(?:^|[\s._\-])(2160p|1080p|720p|576p|480p|4k|8k|uhd|web-?dl|webrip|bluray|bdrip|brrip|hdtv|remux|dvdrip|hdrip|hevc|avc|h\.?265|h\.?264|x265|x264|xvid|10bit|8bit|hi10p?|dts-?hd|dts|eac3|ac3|atmos|truehd|aac|flac|opus|hdr10\+?|hdr|hlg|sdr|do?vi|proper|repack|remastered|complete|internal)(?:[\s._\-]|$)`)
-	reSpecial   = regexp.MustCompile(`(?i)(OVA|OAD|\bSP(\d{1,3})?\b|特别篇|番外|先导|加更|纯享|花絮|预告|彩蛋)`)
-	reIssue     = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)期`)
-	reFansub    = regexp.MustCompile(`(?i)(fansub|sub|字幕组|字幕社|压制组|rip)`)
-	reAnimeWord = regexp.MustCompile(`[话話]|OVA|OAD|BDRip|10bit|Hi10P?`)
+	reSxxExx       = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})(?:[\s._~-]*E?(\d{1,3}))?`)
+	reXFormat      = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{1,3})\b`)
+	reCNSeasonE    = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季[\s._-]*(?:第)?([0-9一二三四五六七八九十]+)[集话話回期]`)
+	reCNEp         = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)[集话話回期]`)
+	reCNSeason     = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季`)
+	reSeasonEn     = regexp.MustCompile(`(?i)\bseason[\s._-]*(\d{1,2})\b`)
+	reSAlone       = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})(?:[\s._\-\]\)]|$)`)
+	reEpEn         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])(?:EP?|Episode)[\s._-]*(\d{1,3})(?:[\s._~-]*(\d{1,3}))?`)
+	reEpRange      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])E(\d{1,3})[-~]E?(\d{1,3})(?:[\s._\-\]\)]|$)`)
+	reBracketN     = regexp.MustCompile(`[\[【](\d{1,3})[\]】]`)
+	reDashEp       = regexp.MustCompile(`\s[-–]\s(\d{1,3})(?:\s|$|\.)`)
+	reDate         = regexp.MustCompile(`(20\d{2})[-._年]?(\d{1,2})[-._月]?(\d{1,2})日?`)
+	reYear         = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	reQuality      = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|576p|480p|4k|8k|uhd)\b`)
+	rePart         = regexp.MustCompile(`(?i)(?:part|cd|disc)[\s._-]*(\d{1,2})|第([一二三四五六七八九十\d]+)(?:部|季)`)
+	reNoise        = regexp.MustCompile(`(?i)(?:^|[\s._\-])(2160p|1080p|720p|576p|480p|4k|8k|uhd|web-?dl|webrip|bluray|bdrip|brrip|hdtv|remux|dvdrip|hdrip|hevc|avc|h\.?265|h\.?264|x265|x264|xvid|10bit|8bit|hi10p?|dts-?hd|dts|eac3|ac3|atmos|truehd|aac|flac|opus|hdr10\+?|hdr|hlg|sdr|do?vi|proper|repack|remastered|complete|internal)(?:[\s._\-]|$)`)
+	reSpecial      = regexp.MustCompile(`(?i)(OVA|OAD|\bSP(\d{1,3})?\b|特别篇|番外|先导|加更|纯享|花絮|预告|彩蛋)`)
+	reIssue        = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)期`)
+	reFansub       = regexp.MustCompile(`(?i)(fansub|sub|字幕组|字幕社|压制组|rip)`)
+	reAnimeWord    = regexp.MustCompile(`[话話]|OVA|OAD|BDRip|10bit|Hi10P?`)
+	reBracketTag   = regexp.MustCompile(`[\[【]([^\]】]*)[\]】]`)
+	reBareNumStrip = regexp.MustCompile(`(?:^|[._\-\s])\d{1,4}(?:$|[._\-\s])`)
+	reMetaWordTag  = regexp.MustCompile(`^[\[【]([^\]】]*)[\]】]$`)
 )
 
 func normalize(s string) string {
@@ -165,6 +169,154 @@ func parseTitle(s string) (title string, cut int) {
 	return title, cut
 }
 
+type bareDigitTok struct {
+	start, end, val int
+}
+
+var bareResolutionNumbers = map[int]bool{
+	240: true, 360: true, 480: true, 540: true, 576: true, 720: true,
+}
+
+// scanBareDigits finds standalone 1-3 digit numeric tokens (surrounded by
+// non-letter separators) in a filename stem. Four-digit years and numbers
+// glued to letters (1080p, 10bit, x264) are ignored.
+func scanBareDigits(base string) []bareDigitTok {
+	var out []bareDigitTok
+	for i := 0; i < len(base); {
+		r, size := utf8.DecodeRuneInString(base[i:])
+		if r < '0' || r > '9' {
+			i += size
+			continue
+		}
+		start := i
+		for i < len(base) && base[i] >= '0' && base[i] <= '9' {
+			i++
+		}
+		end := i
+		if end-start > 3 {
+			continue
+		}
+		if start > 0 {
+			pr, _ := utf8.DecodeLastRuneInString(base[:start])
+			if unicode.IsLetter(pr) || pr == '%' {
+				continue
+			}
+		}
+		if end < len(base) {
+			nr, _ := utf8.DecodeRuneInString(base[end:])
+			if unicode.IsLetter(nr) || nr == '%' {
+				continue
+			}
+		}
+		val, _ := strconv.Atoi(base[start:end])
+		if val <= 0 || bareResolutionNumbers[val] {
+			continue
+		}
+		out = append(out, bareDigitTok{start: start, end: end, val: val})
+	}
+	return out
+}
+
+// metaOnlyText reports whether the remaining text only contains quality,
+// release-group, season/date metadata or separators (no real title words).
+func metaOnlyText(s string) bool {
+	s = reBracketTag.ReplaceAllStringFunc(s, func(raw string) string {
+		m := reMetaWordTag.FindStringSubmatch(raw)
+		if len(m) < 2 {
+			return " "
+		}
+		inner := strings.TrimSpace(m[1])
+		if inner == "" || regexp.MustCompile(`^\d+$`).MatchString(inner) ||
+			reQuality.MatchString(inner) || reNoise.MatchString(" "+inner+" ") ||
+			reSeasonEn.MatchString(inner) || reCNSeason.MatchString(inner) ||
+			reSxxExx.MatchString(inner) || reFansub.MatchString(inner) {
+			return " "
+		}
+		return raw
+	})
+	for _, re := range []*regexp.Regexp{reQuality, reDate, reCNSeasonE, reCNSeason, reSeasonEn, reSxxExx, reSAlone, reNoise, reSpecial} {
+		s = re.ReplaceAllString(s, " ")
+	}
+	s = reBareNumStrip.ReplaceAllString(s, " ")
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func onlySeparators(s string) bool {
+	return strings.Trim(s, " ._-~·") == ""
+}
+
+// detectBareEpisode selects an episode number from standalone bare digits
+// when no explicit SxxExx/E08/第8集 marker matched. Multiple candidates use
+// the last valid number before quality/release metadata; a leading bare
+// number is an episode only when the rest is metadata (no title words).
+func detectBareEpisode(base string) (ep, epEnd, cutPos int) {
+	toks := scanBareDigits(base)
+	if len(toks) == 0 {
+		return 0, 0, -1
+	}
+	// A leading bare number followed by real title words belongs to the title
+	// (e.g. 86.不存在的战区.01.1080p -> title "86 不存在的战区", ep 01).
+	if strings.Trim(base[:toks[0].start], " ._-~·[]()【】") == "" {
+		if !metaOnlyText(base[toks[0].end:]) {
+			toks = toks[1:]
+		}
+	}
+	if len(toks) == 0 {
+		return 0, 0, -1
+	}
+	// Drop common audio channel pairs like 5.1 / 7.1 / 2.0.
+	filtered := make([]bareDigitTok, 0, len(toks))
+	for i := 0; i < len(toks); i++ {
+		if i+1 < len(toks) {
+			gap := base[toks[i].end:toks[i+1].start]
+			first, second := toks[i].val, toks[i+1].val
+			if gap == "." && (first == 2 || first == 5 || first == 6 || first == 7) && (second == 0 || second == 1) {
+				if i+1 == len(toks)-1 || metaOnlyText(base[toks[i+1].end:]) {
+					i++
+					continue
+				}
+			}
+		}
+		filtered = append(filtered, toks[i])
+	}
+	toks = filtered
+	if len(toks) == 0 {
+		return 0, 0, -1
+	}
+	noisePos := len(base)
+	for _, re := range []*regexp.Regexp{reQuality, reNoise} {
+		if loc := re.FindStringIndex(base); loc != nil && loc[0] < noisePos {
+			noisePos = loc[0]
+		}
+	}
+	chosen := len(toks) - 1
+	for i := len(toks) - 1; i >= 0; i-- {
+		if toks[i].start < noisePos {
+			chosen = i
+			break
+		}
+	}
+	// Contiguous bare-number group ending at the chosen token: title cuts at
+	// the group start (Show.1.08 -> title Show, ep 8).
+	groupStart := chosen
+	for groupStart > 0 && onlySeparators(base[toks[groupStart-1].end:toks[groupStart].start]) {
+		groupStart--
+	}
+	cutPos = toks[groupStart].start
+	if chosen-groupStart == 1 {
+		gap := strings.TrimSpace(base[toks[groupStart].end:toks[chosen].start])
+		if gap == "-" || gap == "~" {
+			return toks[groupStart].val, toks[chosen].val, cutPos
+		}
+	}
+	return toks[chosen].val, 0, cutPos
+}
+
 // Recognize extracts structured metadata from a file name plus its relative
 // folder path and optional root/task names.
 func Recognize(filename, relPath, rootName, taskName string) Info {
@@ -235,11 +387,6 @@ func Recognize(filename, relPath, rootName, taskName string) Info {
 	if m := regexp.MustCompile(`(?i)\bSP(\d{1,3})\b`).FindStringSubmatch(base); m != nil && ep == 0 {
 		ep, _ = strconv.Atoi(m[1])
 	}
-	if ep == 0 && season > 0 {
-		if m := regexp.MustCompile(`^\s*(\d{1,3})(?:[\s._-]|$)`).FindStringSubmatch(base); m != nil {
-			ep, _ = strconv.Atoi(m[1])
-		}
-	}
 	// Season from file, folder context (nearest folder wins)
 	if season == 0 {
 		if m := reCNSeason.FindStringSubmatch(base); m != nil {
@@ -271,9 +418,10 @@ func Recognize(filename, relPath, rootName, taskName string) Info {
 		}
 	}
 
-	if ep == 0 && season > 0 && epEnd == 0 {
-		if m := regexp.MustCompile(`^\s*(\d{1,3})(?:[\s._-]|$)`).FindStringSubmatch(base); m != nil {
-			ep, _ = strconv.Atoi(m[1])
+	bareCut := -1
+	if ep == 0 {
+		if bep, bend, cut := detectBareEpisode(base); bep > 0 {
+			ep, epEnd, bareCut = bep, bend, cut
 		}
 	}
 
@@ -352,7 +500,11 @@ func Recognize(filename, relPath, rootName, taskName string) Info {
 	}
 
 	// --- title ---
-	title, _ := parseTitle(base)
+	titleBase := base
+	if bareCut >= 0 && bareCut < len(titleBase) {
+		titleBase = titleBase[:bareCut]
+	}
+	title, _ := parseTitle(titleBase)
 	if title == "" || titleLooksBad(title) {
 		for _, f := range folders {
 			if t, _ := parseTitle(f); t != "" && !titleLooksBad(t) {
@@ -364,7 +516,7 @@ func Recognize(filename, relPath, rootName, taskName string) Info {
 	if title == "" && taskName != "" {
 		title = cleanTitle(taskName)
 	}
-	if title == "" {
+	if title == "" && bareCut != 0 {
 		title = cleanTitle(base)
 	}
 	info.Title = title

@@ -365,7 +365,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`, `id="shareMaxUpdateDays"`, `id="shareMaxUpdateDays" type="number"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="tmdbApiKey"`,
-		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
+		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`, `id="templatePreviewTaskName"`,
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
 		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronPreset"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`, `<option value="__custom">自定义</option>`,
 		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
@@ -410,7 +410,7 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
 		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "尚未添加工作台本地夸克账号",
-		"FILE_QUEUE_TABS", "renderFileQueue", "renderQueueRow", "data-job-act=\"toggle-queue\"", "展开文件队列", "收起文件队列", "data-job-act=\"queue-tab\"",
+		"templatePreviewTaskName", "FILE_QUEUE_TABS", "renderFileQueue", "renderQueueRow", "data-job-act=\"toggle-queue\"", "展开文件队列", "收起文件队列", "data-job-act=\"queue-tab\"",
 		"queue-pager", "data-queue-page-size", "data-queue-page-input", "第 ${from}–${to} 条 / 共 ${total} 条", "每页", "下一页", "上一页",
 		"QUEUE_PAGE_SIZES = [10, 20, 50, 100]", "q2s-queue-page-size", "state.queuePager", "queueJobKey", "nodeId + ':' + j.id",
 		"qScrolls[q.dataset.qkey]", "window.scrollTo(0, pageY)", "historyFiles", "ensureLastItems", "/api/transfer/jobs/${job.id}/runs?nodeId=${job.nodeId}", "function fmtSpeed(bps)", "function phaseLabel(phase)", "function etaText(eta)",
@@ -421,7 +421,7 @@ func TestShareModuleUI(t *testing.T) {
 			t.Fatalf("share app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken", "shareTransferJob", "loadTransferJobs"} {
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken", "shareTransferJob", "loadTransferJobs", "taskName: $('#templateName')"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}
@@ -477,6 +477,35 @@ func TestTemplateCommunityAndPreview(t *testing.T) {
 	media := body["media"].(map[string]any)
 	if media["mediaType"] != "tv" || media["title"] != "怪奇物语" || media["season"].(float64) != 1 || media["episode"].(float64) != 8 {
 		t.Fatalf("recognized media = %v", media)
+	}
+	// Bare numeric episode (both 08 and 8) after title, without template name override.
+	for _, sample := range []string{"怪奇物语.08.1080p.mkv", "怪奇物语.8.1080p.mkv"} {
+		rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+			"template":"{title}.S01E{episode:02}.{ext}",
+			"sampleName":"`+sample+`","samplePath":"怪奇物语/Season 01/`+sample+`"
+		}`, ck)
+		if rec.Code != http.StatusOK || body["output"] != "怪奇物语.S01E08.mkv" {
+			t.Fatalf("bare preview %s = %d %v", sample, rec.Code, body)
+		}
+		media = body["media"].(map[string]any)
+		if media["title"] != "怪奇物语" || media["episode"].(float64) != 8 || media["season"].(float64) != 1 {
+			t.Fatalf("bare media %s = %v", sample, media)
+		}
+	}
+	// Leading bare episode: title falls back to folder path, or explicit preview task name.
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}.S01E{episode:02}.{ext}",
+		"sampleName":"08.1080p.mkv","samplePath":"怪奇物语/Season 01/08.1080p.mkv"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "怪奇物语.S01E08.mkv" {
+		t.Fatalf("leading bare folder preview = %d %v", rec.Code, body)
+	}
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}.S01E{episode:02}.{ext}",
+		"sampleName":"08.1080p.mkv","samplePath":"","taskName":"预览任务名"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "预览任务名.S01E08.mkv" {
+		t.Fatalf("leading bare task preview = %d %v", rec.Code, body)
 	}
 	// Export/import.
 	rec, body = doJSONTest(t, handler, "GET", "/api/templates/export", ``, ck)

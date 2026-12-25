@@ -19,6 +19,17 @@ func TestRecognizeCases(t *testing.T) {
 		{"流浪地球2.2023.2160p.BluRay.x265.mkv", "流浪地球2.2023.2160p.BluRay.x265.mkv", "流浪地球2", "movie", "流浪地球2", 2023, 0, 0, 0, ""},
 		{"E01-E02.mkv", "某剧/Season 1/E01-E02.mkv", "某剧", "tv", "某剧", 0, 1, 1, 2, ""},
 		{"SP01.mkv", "某剧/特别篇/SP01.mkv", "某剧", "tv", "某剧", 0, 1, 1, 0, ""},
+		{"怪奇物语.08.1080p.mkv", "怪奇物语/Season 01/怪奇物语.08.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"怪奇物语.8.1080p.mkv", "怪奇物语/Season 01/怪奇物语.8.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"08.1080p.mkv", "怪奇物语/Season 01/08.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"86.不存在的战区.01.1080p.mkv", "86.不存在的战区/86.不存在的战区.01.1080p.mkv", "86.不存在的战区", "tv", "86.不存在的战区", 0, 1, 1, 0, ""},
+		{"怪奇物语.08.09.1080p.mkv", "怪奇物语/Season 01/怪奇物语.08.09.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 9, 0, ""},
+		{"怪奇物语.08-09.1080p.mkv", "怪奇物语/Season 01/怪奇物语.08-09.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 9, ""},
+		{"怪奇物语.1.08.1080p.mkv", "怪奇物语/Season 01/怪奇物语.1.08.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"怪奇物语.2024.08.1080p.mkv", "怪奇物语/Season 01/怪奇物语.2024.08.1080p.mkv", "怪奇物语", "tv", "怪奇物语", 2024, 1, 8, 0, ""},
+		{"怪奇物语.08.1080p.10bit.mkv", "怪奇物语/Season 01/怪奇物语.08.1080p.10bit.mkv", "怪奇物语", "tv", "怪奇物语", 0, 1, 8, 0, ""},
+		{"86.不存在的战区.1080p.mkv", "86.不存在的战区/86.不存在的战区.1080p.mkv", "86.不存在的战区", "movie", "86.不存在的战区", 0, 0, 0, 0, ""},
+		{"怪奇物语.2016.1080p.mkv", "怪奇物语/怪奇物语.2016.1080p.mkv", "怪奇物语", "movie", "怪奇物语", 2016, 0, 0, 0, ""},
 	}
 	for _, c := range cases {
 		info := Recognize(c.name, c.rel, c.root, "")
@@ -36,5 +47,20 @@ func TestRecognizeNoiseAndFullwidth(t *testing.T) {
 	info = Recognize("某剧.S02E10.1080p.WEB-DL.DTS-HD.MA.7.1.H.265-GROUP.mkv", "", "", "")
 	if info.Title != "某剧" || info.Season != 2 || info.Episode != 10 || info.Quality != "1080p" {
 		t.Fatalf("info = %+v", info)
+	}
+}
+
+func TestRecognizeBareLeadingEpisodeAndTaskNameFallback(t *testing.T) {
+	info := Recognize("08.1080p.mkv", "", "", "怪奇物语")
+	if info.Title != "怪奇物语" || info.Episode != 8 || info.Season != 1 || info.MediaType != "tv" {
+		t.Fatalf("leading bare episode = %+v", info)
+	}
+	info = Recognize("8.mkv", "", "", "怪奇物语")
+	if info.Title != "怪奇物语" || info.Episode != 8 || info.Season != 1 {
+		t.Fatalf("leading bare episode no quality = %+v", info)
+	}
+	info = Recognize("怪奇物语.5.1.1080p.mkv", "", "", "")
+	if info.Episode != 0 {
+		t.Fatalf("audio channel 5.1 must not be an episode: %+v", info)
 	}
 }
