@@ -76,6 +76,7 @@ func TestThemeUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"localStorage.getItem('q2t-theme')",
+		`data-view="backup"`, `id="view-backup"`, `id="backupExportBtn"`, `id="backupImportFile"`, `id="backupDavUrl"`, `id="backupDavEnabled"`, `id="davDirModal"`,
 		"prefers-color-scheme: dark",
 		"setAttribute('data-theme'",
 		"id=\"themeToggle\"",
@@ -306,5 +307,35 @@ func TestTransferIntegrationUI(t *testing.T) {
 	}
 	if strings.Contains(string(js), "/api/shares") || strings.Contains(string(js), "/api/rename/preview") {
 		t.Fatal("transfer UI must not embed the standalone share module")
+	}
+}
+
+func TestBackupRestoreUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"备份还原", `data-view="backup"`, `id="backupExportBtn"`, `id="backupImportBtn"`, `id="backupDavBrowseBtn"`,
+		`id="backupDavEnabled"`, `id="backupDavMode"`, `id="backupDavDir"`, `id="backupDavRetention"`,
+		`id="saveBackupDavBtn"`, `id="testBackupDavBtn"`, `id="syncBackupDavBtn"`, `id="backupDavStatus"`,
+		`id="davDirModal"`, `id="davDirList"`, `id="davDirPick"`, `id="davMkdirBtn"`, "备份内含账号 Cookie、Token、密码哈希与 WebDAV 密码",
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("transfer index.html missing backup UI %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"/api/backup/export", "/api/backup/import", "/api/backup/webdav", "backupFormPayload", "loadBackupState",
+		"/api/backup/webdav/test", "/api/backup/webdav/list", "/api/backup/webdav/mkdir", "/api/backup/webdav/sync",
+		"loadDavDir", "renderDavDir", "导入并还原备份", "管理密码重新登录",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("transfer app.js missing backup logic %q", want)
+		}
 	}
 }

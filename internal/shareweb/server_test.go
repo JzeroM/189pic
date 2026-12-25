@@ -356,7 +356,8 @@ func TestShareModuleUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"189pic 工作台",
-		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="nodes"`, `data-view="settings"`,
+		`data-view="jobs"`, `data-view="shares"`, `data-view="priority"`, `data-view="templates"`, `data-view="accounts"`, `data-view="nodes"`, `data-view="backup"`, `data-view="settings"`,
+		"转存追更", `id="view-backup"`, `id="backupExportBtn"`, `id="backupImportFile"`, `id="backupImportBtn"`, `id="backupDavUrl"`, `id="backupDavUser"`, `id="backupDavPass"`, `id="backupDavDir"`, `id="backupDavBrowseBtn"`, `id="backupDavEnabled"`, `id="backupDavMode"`, `id="backupDavInterval"`, `id="backupDavCron"`, `id="backupDavRetention"`, `id="saveBackupDavBtn"`, `id="testBackupDavBtn"`, `id="syncBackupDavBtn"`, `id="backupDavStatus"`, `id="davDirModal"`, `id="davDirList"`, `id="davDirPick"`, `id="davMkdirBtn"`, `id="davNewDirName"`,
 		`id="newQuarkJobBtn"`, `id="newBtJobBtn"`, `id="jobsList"`, `id="jobNodeFilter"`,
 		`id="jobModal"`, `id="jobNode"`, `id="jobQuarkAccount"`, `id="jobTianyiAccount"`, `id="jobSource"`, `id="jobTarget"`, `id="jobExternalGate"`, `id="jobFileParallel"`, `id="jobIncludeRules"`,
 		`id="quarkAccounts"`, `id="addQuarkAccountBtn"`, `id="accountModal"`, `id="confirmModal"`, `id="confirmOkBtn"`, `id="confirmCancelBtn"`,
@@ -372,7 +373,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="view-nodes"`, `id="nodeTransferModal"`, `id="nodeTransferForm"`, `id="ntReadConcurrency"`, `id="ntStreamWindow"`, `id="ntMemBudgetMB"`, `id="ntMinFreeMemMB"`, `id="ntMaxConn"`, `id="ntFailCooldownMinutes"`, `id="ntDownLimitKbps"`, `id="ntUpLimitKbps"`,
 		`id="jobModeSeg"`, `data-job-mode="cron"`, `id="jobCron" type="text" autocomplete="off"`, `id="jobCronField"`,
 		`id="dirNameModal"`, `id="dirNameInput"`, `id="dirNameSubmitBtn"`, `id="washBytes"`, `id="saveWashBtn"`, `id="jobWashEnabled"`, `id="shareTitleSourceHint"`,
-		"工作台本地夸克账号仅用于分享转存", "夸克网盘账号（工作台本地）", "+ 添加本地夸克账号", "用于分享转存读取分享、保存文件",
+		"工作台本地夸克账号仅用于转存追更", "夸克网盘账号（工作台本地）", "+ 添加本地夸克账号", "用于转存追更读取分享、保存文件", "新建追更任务",
 		"账号在该传输模块的「账号管理」中维护", "切换节点会重新读取该节点账号",
 		`<div class="field span2 hidden" id="jobCronField">`, `id="confirmModal"`, `id="confirmOkBtn"`,
 		"追更门控无需手动关联", "自动匹配所有节点上开启「外部追更门控」的传输任务",
@@ -380,6 +381,9 @@ func TestShareModuleUI(t *testing.T) {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
 		}
+	}
+	if strings.Contains(string(html), ">分享转存<") || strings.Contains(string(html), "新建分享任务") || strings.Contains(string(html), "编辑分享任务") || strings.Contains(string(html), "删除分享任务") {
+		t.Fatal("workbench UI still contains old 分享转存/分享任务 wording")
 	}
 	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="tianyiAccounts"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="tianyiLoginModal"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="legacy-node-box"`, `id="transferUrl"`, `id="transferToken"`, `id="saveTransferBtn"`, `id="testTransferBtn"`, "跟随全局 cron 定时", "旧版单节点连接", `id="shareTransferJob"`, "关联传输任务（跨 VPS 聚合"} {
 		if strings.Contains(string(html), unwanted) {
@@ -415,7 +419,8 @@ func TestShareModuleUI(t *testing.T) {
 		"QUEUE_PAGE_SIZES = [10, 20, 50, 100]", "q2s-queue-page-size", "state.queuePager", "queueJobKey", "nodeId + ':' + j.id",
 		"qScrolls[q.dataset.qkey]", "window.scrollTo(0, pageY)", "historyFiles", "ensureLastItems", "/api/transfer/jobs/${job.id}/runs?nodeId=${job.nodeId}", "function fmtSpeed(bps)", "function phaseLabel(phase)", "function etaText(eta)",
 		"CAS 生成 已生成 CAS", "progressBarHtml", "gateMatched", "t.casTotal", "t.casComplete", "relativeUpdateLabel", "今天更新", "天前更新",
-		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该分享任务已自动匹配门控任务", "确认完成并清理", "取消该分享任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
+		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该追更任务已自动匹配门控任务", "确认完成并清理", "取消该追更任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
+		"编辑追更任务", "backupExportBtn", "/api/backup/export", "/api/backup/import", "/api/backup/webdav", "backupFormPayload", "loadBackupState", "davDirModal", "loadDavDir", "/api/backup/webdav/list", "/api/backup/webdav/mkdir", "/api/backup/webdav/test", "/api/backup/webdav/sync", "导入并还原备份", "管理密码重新登录",
 		"j.resumable", "data-job-act=\"resume\"", "data-job-act=\"fresh\"", "从头开始", "续传", "mode: 'resume'", "mode: 'fresh'", "已续传（已传分片不重传）", "cleared", "已从头开始",
 		"modalStack", "syncModalStack", "topModal", "hideModal(e.target.id)", "const top = topModal()",
 		"if (resultsEl) resultsEl.innerHTML = ''", "state.nameSuggested = ''", "d.pin", "d.entries.unshift(newEntry)",

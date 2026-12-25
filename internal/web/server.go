@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/backup"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -35,6 +36,7 @@ type Server struct {
 	st     *store.Store
 	logs   *logx.Hub
 	engine *syncer.Engine
+	backup *backup.Service
 	secret []byte
 	mux    *http.ServeMux
 
@@ -55,9 +57,13 @@ func New(st *store.Store, logs *logx.Hub, engine *syncer.Engine) *Server {
 	_, _ = rand.Read(secret)
 	s := &Server{st: st, logs: logs, engine: engine, secret: secret, mux: http.NewServeMux(),
 		pwdAuths: map[int64]*passwordAuth{}, qrAuths: map[int64]*cloud189.Client{}}
+	s.backup = backup.NewService(st, logs, backup.ModuleTransfer)
 	s.routes()
 	return s
 }
+
+// BackupService exposes the backup service to the process entrypoint.
+func (s *Server) BackupService() *backup.Service { return s.backup }
 
 // Handler returns the root handler.
 func (s *Server) Handler() http.Handler {
@@ -110,6 +116,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/runs/{id}", s.auth(s.getRun))
 	s.mux.HandleFunc("GET /api/runs/{id}/items", s.auth(s.getRunItems))
 	s.mux.HandleFunc("GET /api/logs", s.auth(s.getLogs))
+
+	s.mux.HandleFunc("GET /api/backup/export", s.auth(s.backup.HandleExport))
+	s.mux.HandleFunc("POST /api/backup/import", s.auth(s.backup.HandleImport))
+	s.mux.HandleFunc("GET /api/backup/webdav", s.auth(s.backup.HandleWebDAVGet))
+	s.mux.HandleFunc("PUT /api/backup/webdav", s.auth(s.backup.HandleWebDAVPut))
+	s.mux.HandleFunc("POST /api/backup/webdav/test", s.auth(s.backup.HandleWebDAVTest))
+	s.mux.HandleFunc("POST /api/backup/webdav/list", s.auth(s.backup.HandleWebDAVList))
+	s.mux.HandleFunc("POST /api/backup/webdav/mkdir", s.auth(s.backup.HandleWebDAVMkdir))
+	s.mux.HandleFunc("POST /api/backup/webdav/sync", s.auth(s.backup.HandleWebDAVSync))
 
 	s.mux.HandleFunc("GET /api/settings", s.auth(s.getSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.auth(s.saveSettings))

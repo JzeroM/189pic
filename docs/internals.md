@@ -81,37 +81,41 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 ## 跨设备追更接口与外部源清理
 
 - 传输模块 `/api/integration/v1/*` 使用设置页生成的集成 Token（Bearer，常量时间比较）：`health`、`jobs`、`progress`（PUT/DELETE/GET）。
-- `external_progress` 表按 `external_id` 保存分享任务上报的进度；任务勾选 `external_gate` 时，传输模块不再在 CAS 后删除源文件。
+- `external_progress` 表按 `external_id` 保存追更任务上报的进度；任务勾选 `external_gate` 时，传输模块不再在 CAS 后删除源文件。
 - 收到 `complete` 上报后，转存模块 trigger 传输模块受控清理：只删除 `done` 表中存在且大小/修改时间匹配的源视频，再自底向上删除无视频/无子目录的文件夹；源任务根目录永不删除。
 - 旧版豆瓣/TMDB 元数据识别与季完结门控已从传输模块移除；普通任务只保留 CAS 后删除源与逐层删空目录的确定性行为。
 - 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key/代理配置保存在转存模块自己的数据库。
 
-## 分享转存与批量重命名
+## 转存追更与批量重命名
 
 - 夸克分享接口：`POST /share/sharepage/token` 换 stoken、`GET /share/sharepage/detail` 分页列目录、`POST /share/sharepage/save` 转存并轮询 `/task` 取 `save_as.save_as_top_fids`；目录自动创建用 `POST /file`（逐级），重命名用 `POST /file/rename`；分享接口使用 `drive-pc.quark.cn`。
 - 转存任务（`internal/share`）：按 `share_tasks` 表配置间隔调度（类似同步任务 watch loop），每次递归遍历分享、按扩展名筛选、用 `share_saved(task_id, src_fid)` 去重；根目录只有一个文件夹时自动展开；目标目录按子目录镜像自动创建，保存后按命名规则重命名并记录实际文件名；已有同名目标文件跳过；支持立即检查、停止、重置记录、失败状态记录。
-- 重命名（`internal/rename`）：`Rule.ApplyWithContext` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；`{seq}` 在分享任务中从已转存数量继续递增。分享任务中 `{title}` 优先取 TMDB 标题，其次任务名称，为空时回退文件名/目录/字幕组识别标题；`{original_title}` 优先 TMDB 原名，否则保留识别原名。
+- 重命名（`internal/rename`）：`Rule.ApplyWithContext` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；`{seq}` 在追更任务中从已转存数量继续递增。追更任务中 `{title}` 优先取 TMDB 标题，其次任务名称，为空时回退文件名/目录/字幕组识别标题；`{original_title}` 优先 TMDB 原名，否则保留识别原名。
 
 
 ## 媒体识别、模板社区与追更快照
 
 - `internal/media`：规范化（全角/控制字符）→提取季集/日期/年份/质量/发布组/特别篇标记→标题剥离与目录回退→媒体类型打分（tv/movie/variety/anime）→输出结构化 `Info` 与置信度。
 - `internal/rename`：统一模板解析器支持 `{title}` `{year}` `{season:02}` `{episode:02}` `{episode_end:02}` `{date}` `{media_type:zh}` `{part}` `{quality}` `{release_group}` 等、`{if:变量}...{/if}` 条件块、`{{`/`}}` 转义、`{{var|default}}`?（通过 `:format|fallback` 写法）和旧变量/`$1` 正则捕获兼容。
-- 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
+- 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；追更任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
 - 失败队列与人工处理：`runFileQueueWith` 对最终失败文件保留 `failed` 状态并在本轮等待人工决策（有失败文件时任务不结束）；`POST /api/jobs/{id}/files/retry|abandon`（集成接口同名）及工作台代理 `/api/transfer/jobs/{id}/files/retry|abandon` 分别触发队首重试（`retryQueue` 优先于原等待队列、清除冷却、复用断点）与放弃（状态 `abandoned` 进入其他页签、`ignored_files` 记录路径+大小+修改时间，后续扫描跳过直到源文件变化；`ClearDone`/删除任务清理该记录）。重试/放弃 UI 均使用统一确认弹窗，不恢复单文件停止/续传按钮；任务停止且 `resumable` 时工作台显示「续传」「从头开始」并按 `mode=resume|fresh` 调用运行接口。
 - 媒体识别：`media.Recognize` 提取标题/年份/季/集/范围/日期/画质/发布组；无明确集数标记时识别独立裸数字（标题后或开头无剧名），多裸数字过滤年份、画质/位深/编码及音频声道数字后取画质/发布信息前最后一个有效数字，连续数字槽位不进入标题，`08-09`/`08~09` 为集数范围；裸数字不推断季，季来自编号目录、Sxx/第N季/Season N、目录名或剧集默认第 1 季。模板预览 `{title}` 不读取模板名称，仅可用独立「预览任务名」模拟任务标题覆盖。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
-- 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除分享任务只删除配置，保留快照、已转存记录和清理日志。
+- 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除追更任务只删除配置，保留快照、已转存记录和清理日志。
 - 分享链接失效：`share_tasks.link_invalid/link_invalid_reason/link_invalid_at` 持久化失效状态，检测跟随定时/立即/首次检查；失效条件为夸克返回链接失效类错误、所选链接目录为空、或超过 `max_update_days`（默认 7 天）无新转存；`last_new_at` 在首次创建与每次新增转存时更新，失败记录/日志保留；卡片显示相对更新天数（今天 / N 天前），编辑更换链接保存后重置基准并清除失效。
-- 工作台弹窗：`showModal`/`hideModal` 维护统一弹窗栈并按打开顺序动态设置 z-index，嵌套弹窗（目录选择器→文件夹名称、分享任务→内容/目录选择器、任务→远程目录、任意弹窗→确认）不再依赖 DOM 顺序；Esc/遮罩只关闭最上层。新建分享任务时清空上次 TMDB 搜索 DOM 与状态；目录选择器新建文件夹成功立即置顶并在接口刷新后保持首位。
+- 工作台弹窗：`showModal`/`hideModal` 维护统一弹窗栈并按打开顺序动态设置 z-index，嵌套弹窗（目录选择器→文件夹名称、追更任务→内容/目录选择器、任务→远程目录、任意弹窗→确认）不再依赖 DOM 顺序；Esc/遮罩只关闭最上层。新建追更任务时清空上次 TMDB 搜索 DOM 与状态；目录选择器新建文件夹成功立即置顶并在接口刷新后保持首位。
 - 工作台文件队列：从传输模块迁移到工作台任务卡片，运行中读取聚合任务的 `live.files`，已结束任务通过 `/api/transfer/jobs/{id}/runs?nodeId=` 取最近运行 `items` 并缓存；多节点用 `nodeId:jobId` 复合 key；每个任务每个页签独立分页（默认每页 10，可选 10/20/50/100，页码钳制，持久化 `q2s-queue-page-size`），轮询保持页码/页签/滚动位置。传输模块不再提供任务监控页面。
-- 追更门控：分享任务不再手工绑定节点任务；工作台通过节点 `/api/integration/v1/jobs` 按保存目录自动匹配开启 `externalGate + deleteSource` 的夸克任务，按季生成 `source_cleanup_tasks`（分享/节点/任务/季/目录去重），后台执行 `/api/integration/v1/jobs/{id}/cleanup-source`。自动清理要求该季已转存总数齐且节点目标目录符合规则源视频数严格等于季总集数、全部有 `done` CAS 记录，否则零删除（blocked）；开启逐层删目录时清理空的季/父目录但保护任务源根目录。手动标记完成经风险确认后以 `force=true` 跳过集数校验，仍只删已有 CAS 文件。节点离线/失败保持可重试，30 秒后台对账/重试；重新追更与删除分享任务取消未执行清理，已成功清理不回滚；清理成功不自动删除分享任务配置。节点侧 `/gate-progress` 在目录被清理后回退 `done` 记录计数保持 CAS 进度；跳过已有 CAS 分支对门控任务加 `!ExternalGate` 保护，门控释放前任何分支不删源。旧 `/progress` 保留兼容但不再触发清理。
-- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。账号分开管理：工作台「账号管理」只维护 `local_quark`（分享转存，不再自动生成空的本地默认占位账号；分享任务只列实际账号并保存具体 ID），各传输模块自带「账号管理」页维护本节点 `quark`/`tianyi` 多账号（天翼添加仅需名称/备注，认证通过扫码登录完成）；`cloud_accounts.is_default` 标记每类默认账号，`SetDefaultCloudAccount` 事务切换、删除默认自动提升；工作台创建传输任务时只读代理节点账号列表并选择节点账号。传输模块设置页不再配置网盘凭证、洗码与传输性能；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。传输与性能在各节点独立配置，工作台通过 `/api/nodes/{id}/transfer-settings` 代理节点集成接口 `/api/integration/v1/settings/transfer`；传输任务自身 cron 优先于全局 cron。
+- 追更门控：追更任务不再手工绑定节点任务；工作台通过节点 `/api/integration/v1/jobs` 按保存目录自动匹配开启 `externalGate + deleteSource` 的夸克任务，按季生成 `source_cleanup_tasks`（分享/节点/任务/季/目录去重），后台执行 `/api/integration/v1/jobs/{id}/cleanup-source`。自动清理要求该季已转存总数齐且节点目标目录符合规则源视频数严格等于季总集数、全部有 `done` CAS 记录，否则零删除（blocked）；开启逐层删目录时清理空的季/父目录但保护任务源根目录。手动标记完成经风险确认后以 `force=true` 跳过集数校验，仍只删已有 CAS 文件。节点离线/失败保持可重试，30 秒后台对账/重试；重新追更与删除追更任务取消未执行清理，已成功清理不回滚；清理成功不自动删除追更任务配置。节点侧 `/gate-progress` 在目录被清理后回退 `done` 记录计数保持 CAS 进度；跳过已有 CAS 分支对门控任务加 `!ExternalGate` 保护，门控释放前任何分支不删源。旧 `/progress` 保留兼容但不再触发清理。
+- 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-bench`），传输模块仍为 `go run .`（9696 / `./data`）。账号分开管理：工作台「账号管理」只维护 `local_quark`（转存追更，不再自动生成空的本地默认占位账号；追更任务只列实际账号并保存具体 ID），各传输模块自带「账号管理」页维护本节点 `quark`/`tianyi` 多账号（天翼添加仅需名称/备注，认证通过扫码登录完成）；`cloud_accounts.is_default` 标记每类默认账号，`SetDefaultCloudAccount` 事务切换、删除默认自动提升；工作台创建传输任务时只读代理节点账号列表并选择节点账号。传输模块设置页不再配置网盘凭证、洗码与传输性能；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。传输与性能在各节点独立配置，工作台通过 `/api/nodes/{id}/transfer-settings` 代理节点集成接口 `/api/integration/v1/settings/transfer`；传输任务自身 cron 优先于全局 cron。
 
 - 重复优先级（`internal/dedupe`）：全局配置保存于 `Config.DedupePriority`；同目标目录、重命名后同主干文件始终归为一组只保留一个。大类固定 质量＞字节＞扩展名；质量小类扩展为 分辨率/HDR/位深/片源/视频编码/帧率/音频编码/音频声道/版本/修正标记/发布组，`order` 与各组别名标签（`/` 分隔同义别名共享同一排名）均可拖拽排序；旧 6 类配置自动补齐新小类且保留原顺序；匹配前去除扩展名并按 token/连续别名序列归一化匹配；字节支持 desc/asc；任务勾选 `IgnoreExtension` 时跳过扩展名大类，否则按扩展名标签顺序比较；全部相同随机保留。已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体；目录模板按完整目标相对路径分组，质量比较基于原始文件名。
 - 模板与媒体：模板支持 `{标签}`、数字补零/字符串 upper/lower/日期/zh 格式、`|默认值`、条件 `{if:var}` / `{if:var~text}` / `{if:var!~text}`、目录路径与 `{{`/`}}` 转义；媒体识别新增分辨率、片源、视频编码、位深、HDR、音频编码/声道、版本、修正标记及尾部发布组；内置模板按名称幂等补齐（电影/剧集归档与规格、动漫归档、综艺归档及原有标准模板）。
-- 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；新建分享任务保存后立即异步触发首次检查，编辑保存不自动触发。
+- 调度：追更任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；新建追更任务保存后立即异步触发首次检查，编辑保存不自动触发。
 - 重新追更：`reopen_pending=1` 时进度保留但完成态强制为等待新集（黄色 99% 上限），检查到新转存文件后清除；重置转存记录清空 share_saved 并清 manual/reopen 状态，归档快照保留。
 
 - 全局 cron：转存模块配置 `GlobalCron`，仅作低优先级兜底（旧任务 `trigger_mode=global` 或任务自身 cron 为空时使用，否则回退间隔模式）；新建/更新任务只接受 `interval`/`cron`；`NormalizeCron` 支持 5/6 段、`?`→`*`、`@descriptor`、7 段年份为 `*`/`?` 时忽略；非法表达式接口/输入框内提示。
 - 重新追更 `ReopenTask`：核对 Quark `savePath` 与每条 `share_saved` 的 DstPath/SavedName；目录缺失重建并清空记录，文件缺失删除对应记录，保留仍存在的文件记录；设置 `reopen_pending=1` 后立即检查只补缺失文件并重新转存；普通检查也会在保存根目录缺失时重建并清空失效记录。
+
+- Docker 双镜像：`Dockerfile.transfer` 构建传输模块 `miuior/189pic_transfer`（端口 9696，容器 `/data` 挂载 `./data:/data`）；`Dockerfile.bench` 构建工作台 `miuior/189pic_bench`（端口 9697，容器 `/data-bench` 挂载 `./data-bench:/data-bench`）。两镜像相互独立，可单独部署或同机组合；CI 分别构建并烟测 `/healthz`，Release 标签矩阵推送 `latest`、`vX.Y.Z`、`sha-<短提交>` 双架构镜像。
+- 备份还原（`internal/backup`）：导出以 SQLite `VACUUM INTO` 生成一致快照并打包 zip（`manifest.json` 含格式版本/模块/版本/时间/DB SHA-256 + `data.db`）。导入校验 zip 条目白名单、模块匹配、校验和、`PRAGMA integrity_check`、必要表与配置 JSON，并以 `store.Open` 对暂存副本执行 schema 迁移校验；生成 `DATA_DIR/backups/pre-restore-*.zip` 安全备份后写入 `restore-pending.json` 与暂存库。进程收到重启请求后优雅关闭 HTTP、关闭 DB/日志并 `syscall.Exec` 自身（Docker 由 restart 策略拉起）；下次启动在 `store.Open` 前由 `ApplyPendingRestore` 原子替换 `data.db` 并清理 WAL/SHM。备份范围覆盖 settings/config、账号、任务、运行/完成/忽略记录、模板、快照、清理队列、WebDAV 配置；不含日志、checkpoints、spill。还原后随机会话密钥重建且管理密码以备份为准，需要重新登录。
+- WebDAV 定时同步：`internal/backup` 内置轻量 WebDAV 客户端（Basic Auth、`PROPFIND Depth:1` 列目录、`MKCOL` 逐级建目录、`PUT`、`MOVE` 原子改名/失败回退直接 PUT、`DELETE`、保留份数按模块前缀清理），配置持久化在 `Config.BackupWebDAV`（密码不 API 回显，留空保持）；两个模块各自启动独立调度器，支持间隔（默认 1440 分钟）与 5/6 段 cron，手动「立即同步」与定时同步共用 `syncRunning` 原子锁避免并发；同步状态（时间/成功失败/文件名/错误）持久化并在页面展示，定时同步失败不影响本地数据。

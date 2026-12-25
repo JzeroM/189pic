@@ -492,7 +492,7 @@ func (s *Server) cleanupLoop() {
 			// Tasks whose share task was deleted are cancelled on deletion;
 			// otherwise retry pending/blocked/failed work.
 			if _, err := s.st.ShareTask(tasks[i].ShareTaskID); err != nil {
-				_ = s.st.UpdateSourceCleanupTaskResult(tasks[i].ID, "cancelled", tasks[i].DeletedFiles, tasks[i].DeletedDirs, "分享任务已删除", tasks[i].Attempts)
+				_ = s.st.UpdateSourceCleanupTaskResult(tasks[i].ID, "cancelled", tasks[i].DeletedFiles, tasks[i].DeletedDirs, "追更任务已删除", tasks[i].Attempts)
 				continue
 			}
 			s.cleanupMu.Lock()

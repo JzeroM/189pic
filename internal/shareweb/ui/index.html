@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic 工作台</title>
-<link rel="stylesheet" href="/style.css?v=20261226">
+<link rel="stylesheet" href="/style.css?v=20261229">
 </head>
 <body>
 <div id="loginPage" class="login-page">
   <form id="loginForm" class="login-card">
     <div class="brand-mark">189</div>
     <h1>189pic 工作台</h1>
-    <p class="muted">传输任务 · 分享转存 · 账号管理</p>
+    <p class="muted">传输任务 · 转存追更 · 账号管理</p>
     <label class="field"><span>管理密码</span><input id="loginPassword" type="password" placeholder="默认 admin" required></label>
     <button class="btn primary block" type="submit">登录</button>
     <p id="loginError" class="error-text"></p>
@@ -23,11 +23,12 @@
     <div class="brand"><span class="brand-mark small">189</span><div><strong>189pic 工作台</strong><small>控制端 · 多 VPS 调度</small></div></div>
     <nav class="tabs">
       <button class="tab active" data-view="jobs">传输任务</button>
-      <button class="tab" data-view="shares">分享转存</button>
+      <button class="tab" data-view="shares">转存追更</button>
       <button class="tab" data-view="priority">重复优先级</button>
       <button class="tab" data-view="templates">模板社区</button>
       <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="nodes">传输节点</button>
+      <button class="tab" data-view="backup">备份还原</button>
       <button class="tab" data-view="settings">设置</button>
     </nav>
     <div class="top-actions"><button id="logoutBtn" class="btn ghost small">退出</button></div>
@@ -52,14 +53,14 @@
     <section id="view-shares" class="view">
       <div class="section-head">
         <div>
-          <h2>分享转存</h2>
+          <h2>转存追更</h2>
           <p class="muted">定时检查夸克分享链接，只转存选中的目录中符合扩展名的新文件；可关联 TMDB 显示追更进度并上报传输模块。</p>
         </div>
         <div class="share-toolbar">
           <button id="shareArchiveBtn" class="btn ghost small">已完成归档</button>
           <button id="shareViewList" class="btn ghost small">列表</button>
           <button id="shareViewCard" class="btn ghost small">卡片</button>
-          <button id="addShareBtn" class="btn primary">新建分享任务</button>
+          <button id="addShareBtn" class="btn primary">新建追更任务</button>
         </div>
       </div>
       <div id="sharesList"></div>
@@ -117,7 +118,7 @@
 
     <section id="view-templates" class="view">
       <div class="section-head">
-        <div><h2>模板社区</h2><p class="muted">内置常用标准命名模板，可复制后自定义；创建转存任务时可直接选用，临时模板优先级最高。</p></div>
+        <div><h2>模板社区</h2><p class="muted">内置常用标准命名模板，可复制后自定义；创建追更任务时可直接选用，临时模板优先级最高。</p></div>
         <div class="share-toolbar">
           <button id="templateExportBtn" class="btn ghost small">导出 JSON</button>
           <button id="templateImportBtn" class="btn ghost small">导入 JSON</button>
@@ -132,14 +133,14 @@
       <div class="section-head">
         <div>
           <h2>账号管理</h2>
-          <p class="muted">工作台本地夸克账号仅用于分享转存；传输节点上的夸克/天翼账号请在对应传输模块的「账号管理」中维护。</p>
+          <p class="muted">工作台本地夸克账号仅用于转存追更；传输节点上的夸克/天翼账号请在对应传输模块的「账号管理」中维护。</p>
         </div>
         <div class="share-toolbar">
           <button id="addQuarkAccountBtn" class="btn primary small" type="button">+ 添加本地夸克账号</button>
         </div>
       </div>
       <div class="account-section-head quark-section">
-        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号（工作台本地）</h3><p class="muted small">用于分享转存读取分享、保存文件；在工作台本地执行，不依赖 VPS 节点在线。</p></div>
+        <div><h3><span class="cloud-dot quark"></span> 夸克网盘账号（工作台本地）</h3><p class="muted small">用于转存追更读取分享、保存文件；在工作台本地执行，不依赖 VPS 节点在线。</p></div>
       </div>
       <div id="quarkAccounts" class="account-cards"></div>
     </section>
@@ -148,13 +149,62 @@
       <div class="section-head">
         <div>
           <h2>传输节点</h2>
-          <p class="muted">每个 VPS 运行独立的传输模块与数据库；工作台按节点路由任务，并可为每个节点单独配置传输与性能参数。分享转存不依赖节点。</p>
+          <p class="muted">每个 VPS 运行独立的传输模块与数据库；工作台按节点路由任务，并可为每个节点单独配置传输与性能参数。转存追更不依赖节点。</p>
         </div>
         <div class="share-toolbar">
           <button id="addNodeBtn" class="btn primary small" type="button">+ 添加 VPS 节点</button>
         </div>
       </div>
       <div id="nodesList" class="nodes-grid"></div>
+    </section>
+
+    <section id="view-backup" class="view">
+      <div class="section-head">
+        <div>
+          <h2>备份还原</h2>
+          <p class="muted">导出完整数据库备份，或在新设备 / VPS 部署后导入还原全部配置、账号、任务与记录；也可定时同步到 WebDAV 所选目录。</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-head">手动备份与还原</div>
+          <p class="muted small">备份包含 全部配置、TMDB 设置、重复优先级、本地夸克账号、传输节点、追更任务、已转存记录、模板社区、追更快照与清理队列；不包含日志文件、上传断点检查点和临时缓冲文件。备份内含账号 Cookie、Token、密码哈希与 WebDAV 密码，请妥善保管。</p>
+          <p class="muted small" id="backupMetaInfo"></p>
+          <div class="row">
+            <button id="backupExportBtn" class="btn primary" type="button">导出备份</button>
+          </div>
+          <label class="field" style="margin-top:12px"><span>导入备份（zip；将覆盖当前全部数据并自动重启）</span><input id="backupImportFile" type="file" accept=".zip,application/zip"></label>
+          <div class="row">
+            <button id="backupImportBtn" class="btn primary danger" type="button">导入并还原</button>
+          </div>
+          <p id="backupImportHint" class="muted small"></p>
+        </div>
+        <div class="card">
+          <div class="card-head">WebDAV 定时同步</div>
+          <p class="muted small">按计划自动生成备份并上传到所选 WebDAV 目录；目录不存在时自动创建。建议使用 HTTPS。</p>
+          <label class="field"><span>WebDAV 服务器地址</span><input id="backupDavUrl" placeholder="https://dav.example.com/remote.php/dav/files/user"></label>
+          <div class="form-grid">
+            <label class="field"><span>用户名</span><input id="backupDavUser" autocomplete="off"></label>
+            <label class="field"><span>密码（留空保持已保存密码）</span><input id="backupDavPass" type="password" autocomplete="new-password"></label>
+          </div>
+          <label class="field"><span>远程目录</span>
+            <div class="input-row"><input id="backupDavDir" value="/189pic-backup" placeholder="/189pic-backup"><button id="backupDavBrowseBtn" class="btn ghost small" type="button">浏览选择目录</button></div>
+          </label>
+          <label class="check"><input id="backupDavEnabled" type="checkbox"><span>启用定时同步</span></label>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="field"><span>运行方式</span><select id="backupDavMode"><option value="interval">间隔同步</option><option value="cron">定时（cron）</option></select></label>
+            <label class="field" id="backupDavIntervalField"><span>间隔（分钟）</span><input id="backupDavInterval" type="number" min="1" value="1440"></label>
+            <label class="field hidden" id="backupDavCronField"><span>cron 表达式（支持 5/6 段）</span><input id="backupDavCron" placeholder="0 0 3 * * *"></label>
+            <label class="field"><span>保留最近份数（0=不清理）</span><input id="backupDavRetention" type="number" min="0" value="10"></label>
+          </div>
+          <div class="row">
+            <button id="saveBackupDavBtn" class="btn primary" type="button">保存同步配置</button>
+            <button id="testBackupDavBtn" class="btn ghost" type="button">测试连接</button>
+            <button id="syncBackupDavBtn" class="btn ghost" type="button">立即同步</button>
+          </div>
+          <p id="backupDavStatus" class="muted small"></p>
+        </div>
+      </div>
     </section>
 
     <section id="view-settings" class="view">
@@ -196,15 +246,15 @@
   </main>
 </div>
 
-<!-- 分享任务弹窗 -->
+<!-- 追更任务弹窗 -->
 <div id="shareModal" class="modal hidden">
   <form id="shareForm" class="modal-card extra-wide">
-    <div class="modal-head"><h3 id="shareModalTitle">新建分享任务</h3><button type="button" class="icon-btn" data-close="shareModal">×</button></div>
+    <div class="modal-head"><h3 id="shareModalTitle">新建追更任务</h3><button type="button" class="icon-btn" data-close="shareModal">×</button></div>
     <div class="modal-body">
       <input type="hidden" id="shareId">
       <div class="form-grid">
         <label class="field"><span>任务名称</span><input id="shareName" required placeholder="例如：某剧追更"></label>
-        <label class="field"><span>工作台本地夸克账号（分享转存）</span><select id="shareQuarkAccount" required><option value="0">尚未添加工作台本地夸克账号</option></select><span class="muted small" id="shareQuarkAccountHint"></span></label>
+        <label class="field"><span>工作台本地夸克账号（转存追更）</span><select id="shareQuarkAccount" required><option value="0">尚未添加工作台本地夸克账号</option></select><span class="muted small" id="shareQuarkAccountHint"></span></label>
       </div>
       <div class="card tmdb-card" style="margin-top:12px">
         <div class="card-head">TMDB 匹配（可选，建议先选）</div>
@@ -528,6 +578,26 @@
   </form>
 </div>
 
+<!-- WebDAV 目录选择 -->
+<div id="davDirModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3>选择 WebDAV 目录</h3><button type="button" class="icon-btn" data-close="davDirModal">×</button></div>
+    <div class="modal-body">
+      <div class="breadcrumb" id="davDirCrumb"></div>
+      <div class="input-row" style="margin-bottom:10px">
+        <input id="davNewDirName" placeholder="新建子目录名称">
+        <button id="davMkdirBtn" class="btn ghost small" type="button">新建目录</button>
+      </div>
+      <div id="davDirList" class="browse-list"></div>
+      <p id="davDirError" class="error-text"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" data-close="davDirModal">取消</button>
+      <button type="button" class="btn primary" id="davDirPick">选择当前目录</button>
+    </div>
+  </div>
+</div>
+
 <!-- 通用确认弹窗 -->
 <div id="confirmModal" class="modal confirm-modal hidden">
   <div class="modal-card small">
@@ -543,6 +613,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261228"></script>
+<script src="/app.js?v=20261230"></script>
 </body>
 </html>

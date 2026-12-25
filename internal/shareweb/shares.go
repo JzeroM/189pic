@@ -347,7 +347,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.manager.ReloadScheduler()
 	if err := s.manager.StartAsync(id); err != nil {
-		s.logs.Warn(0, "分享任务「%s」首次检查未启动: %v", t.Name, err)
+		s.logs.Warn(0, "追更任务「%s」首次检查未启动: %v", t.Name, err)
 	}
 	writeJSON(w, map[string]any{"id": id})
 }
@@ -359,11 +359,11 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.st.ShareTask(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "分享任务不存在")
+		writeErr(w, http.StatusNotFound, "追更任务不存在")
 		return
 	}
 	if s.manager.IsRunning(id) {
-		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		writeErr(w, http.StatusConflict, "追更任务正在检查，请先停止")
 		return
 	}
 	var in shareTaskInput
@@ -402,7 +402,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.manager.IsRunning(id) {
-		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		writeErr(w, http.StatusConflict, "追更任务正在检查，请先停止")
 		return
 	}
 	_ = s.st.CancelSourceCleanupTasks(id)
@@ -448,11 +448,11 @@ func (s *Server) resetShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.manager.IsRunning(id) {
-		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
+		writeErr(w, http.StatusConflict, "追更任务正在检查，请先停止")
 		return
 	}
 	if _, err := s.st.ShareTask(id); err != nil {
-		writeErr(w, http.StatusNotFound, "分享任务不存在")
+		writeErr(w, http.StatusNotFound, "追更任务不存在")
 		return
 	}
 	n, _ := s.st.ShareSavedCount(id)
@@ -485,7 +485,7 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 		res, err := s.manager.ReopenTask(ctx, id)
 		if err != nil {
 			if _, terr := s.st.ShareTask(id); terr != nil {
-				writeErr(w, http.StatusNotFound, "分享任务不存在")
+				writeErr(w, http.StatusNotFound, "追更任务不存在")
 				return
 			}
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -505,7 +505,7 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if _, terr := s.st.ShareTask(id); terr != nil {
-			writeErr(w, http.StatusNotFound, "分享任务不存在")
+			writeErr(w, http.StatusNotFound, "追更任务不存在")
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "warning": "已更新本地状态，但上报传输模块失败: " + err.Error()})

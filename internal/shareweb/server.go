@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/backup"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -35,6 +36,7 @@ type Server struct {
 	st      *store.Store
 	logs    *logx.Hub
 	manager *share.Manager
+	backup  *backup.Service
 	secret  []byte
 	mux     *http.ServeMux
 
@@ -67,6 +69,7 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	_, _ = st.EnsureDefaultTransferNode()
 	s.ReloadQuark()
 	_ = st.EnsureBuiltinTemplates()
+	s.backup = backup.NewService(st, logs, backup.ModuleBench)
 	s.manager = share.New(st, logs, s.Quark)
 	s.manager.SetAccountResolver(s.QuarkFor)
 	s.manager.SetOnCheck(func(id int64) { go s.reconcileShareCleanups(id, false) })
@@ -74,6 +77,9 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	s.routes()
 	return s
 }
+
+// BackupService exposes the backup service to the process entrypoint.
+func (s *Server) BackupService() *backup.Service { return s.backup }
 
 // ReloadQuark rebuilds the default local Quark client from the account table
 // (its cookie mirrors the legacy QuarkCookie setting at migration).
@@ -200,6 +206,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/login", s.login)
 	s.mux.HandleFunc("POST /api/logout", s.logout)
 	s.mux.HandleFunc("GET /api/me", s.auth(s.me))
+
+	s.mux.HandleFunc("GET /api/backup/export", s.auth(s.backup.HandleExport))
+	s.mux.HandleFunc("POST /api/backup/import", s.auth(s.backup.HandleImport))
+	s.mux.HandleFunc("GET /api/backup/webdav", s.auth(s.backup.HandleWebDAVGet))
+	s.mux.HandleFunc("PUT /api/backup/webdav", s.auth(s.backup.HandleWebDAVPut))
+	s.mux.HandleFunc("POST /api/backup/webdav/test", s.auth(s.backup.HandleWebDAVTest))
+	s.mux.HandleFunc("POST /api/backup/webdav/list", s.auth(s.backup.HandleWebDAVList))
+	s.mux.HandleFunc("POST /api/backup/webdav/mkdir", s.auth(s.backup.HandleWebDAVMkdir))
+	s.mux.HandleFunc("POST /api/backup/webdav/sync", s.auth(s.backup.HandleWebDAVSync))
 
 	s.mux.HandleFunc("GET /api/settings", s.auth(s.getSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.auth(s.saveSettings))

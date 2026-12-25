@@ -156,7 +156,7 @@ func (c *Client) SaveShare(ctx context.Context, pwdID, stoken, toPdirFID string,
 		return nil, nil
 	}
 	if len(fids) != len(fidTokens) {
-		return nil, errors.New("分享转存参数不匹配")
+		return nil, errors.New("转存追更参数不匹配")
 	}
 	if strings.TrimSpace(toPdirFID) == "" {
 		toPdirFID = DriveRoot

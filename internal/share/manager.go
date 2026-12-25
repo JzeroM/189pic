@@ -116,7 +116,7 @@ func (m *Manager) Close() {
 func (m *Manager) ReloadScheduler() {
 	tasks, err := m.st.ShareTasks()
 	if err != nil {
-		m.logs.Error(0, "读取分享任务失败: %v", err)
+		m.logs.Error(0, "读取追更任务失败: %v", err)
 		return
 	}
 	m.mu.Lock()
@@ -153,7 +153,7 @@ func (m *Manager) ReloadScheduler() {
 				expr = globalCron
 			}
 			if expr == "" {
-				m.logs.Warn(0, "分享任务「%s」未配置自身 cron 且全局 cron 为空，回退间隔模式", name)
+				m.logs.Warn(0, "追更任务「%s」未配置自身 cron 且全局 cron 为空，回退间隔模式", name)
 				mode = "interval"
 			} else if norm, err := NormalizeCron(expr); err == nil {
 				expr = norm
@@ -165,17 +165,17 @@ func (m *Manager) ReloadScheduler() {
 				if _, err := c.AddFunc(expr, func() {
 					if !m.IsRunning(id) {
 						if err := m.StartAsync(id); err != nil && !strings.Contains(err.Error(), "正在检查") {
-							m.logs.Warn(0, "分享任务「%s」未启动: %v", name, err)
+							m.logs.Warn(0, "追更任务「%s」未启动: %v", name, err)
 						}
 					}
 				}); err != nil {
-					m.logs.Warn(0, "分享任务「%s」定时表达式无效: %v", name, err)
+					m.logs.Warn(0, "追更任务「%s」定时表达式无效: %v", name, err)
 					continue
 				}
 				if mode == "global" {
-					m.logs.Info(0, "分享任务「%s」已启用，跟随全局 cron：%s", name, expr)
+					m.logs.Info(0, "追更任务「%s」已启用，跟随全局 cron：%s", name, expr)
 				} else {
-					m.logs.Info(0, "分享任务「%s」已启用，定时：%s", name, expr)
+					m.logs.Info(0, "追更任务「%s」已启用，定时：%s", name, expr)
 				}
 				continue
 			}
@@ -198,13 +198,13 @@ func (m *Manager) ReloadScheduler() {
 				case <-ticker.C:
 					if !m.IsRunning(id) {
 						if err := m.StartAsync(id); err != nil && !strings.Contains(err.Error(), "正在检查") {
-							m.logs.Warn(0, "分享任务「%s」未启动: %v", name, err)
+							m.logs.Warn(0, "追更任务「%s」未启动: %v", name, err)
 						}
 					}
 				}
 			}
 		}()
-		m.logs.Info(0, "分享任务「%s」已启用，每 %d 分钟检查一次", name, t.IntervalMinutes)
+		m.logs.Info(0, "追更任务「%s」已启用，每 %d 分钟检查一次", name, t.IntervalMinutes)
 	}
 	c.Start()
 }
@@ -221,12 +221,12 @@ func (m *Manager) IsRunning(id int64) bool {
 func (m *Manager) StartAsync(id int64) error {
 	task, err := m.st.ShareTask(id)
 	if err != nil {
-		return errors.New("分享任务不存在")
+		return errors.New("追更任务不存在")
 	}
 	m.mu.Lock()
 	if _, ok := m.running[id]; ok {
 		m.mu.Unlock()
-		return errors.New("该分享任务正在检查")
+		return errors.New("该追更任务正在检查")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	m.running[id] = cancel
@@ -239,7 +239,7 @@ func (m *Manager) StartAsync(id int64) error {
 			m.mu.Unlock()
 		}()
 		if _, err := m.checkAndRecord(ctx, task); err != nil {
-			m.logs.Error(0, "分享任务「%s」检查失败：%v", task.Name, err)
+			m.logs.Error(0, "追更任务「%s」检查失败：%v", task.Name, err)
 		}
 	}()
 	return nil
@@ -251,7 +251,7 @@ func (m *Manager) Stop(id int64) error {
 	cancel, ok := m.running[id]
 	m.mu.Unlock()
 	if !ok {
-		return errors.New("分享任务未在运行")
+		return errors.New("追更任务未在运行")
 	}
 	cancel()
 	return nil
@@ -261,7 +261,7 @@ func (m *Manager) Stop(id int64) error {
 func (m *Manager) CheckNow(ctx context.Context, id int64) (Result, error) {
 	task, err := m.st.ShareTask(id)
 	if err != nil {
-		return Result{}, errors.New("分享任务不存在")
+		return Result{}, errors.New("追更任务不存在")
 	}
 	return m.checkAndRecord(ctx, task)
 }
@@ -329,7 +329,7 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 		}
 	}
 	_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
-	m.logs.Info(0, "分享任务「%s」检查完成：%s", t.Name, msg)
+	m.logs.Info(0, "追更任务「%s」检查完成：%s", t.Name, msg)
 	// Completion snapshot on the following -> complete transition.
 	if fresh, ferr := m.st.ShareTask(t.ID); ferr == nil {
 		if fresh.ReopenPending && res.Saved > 0 {
@@ -418,7 +418,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			n, _ := m.st.ShareSavedCount(t.ID)
 			if n > 0 {
 				_ = m.st.ClearShareSaved(t.ID)
-				m.logs.Info(0, "分享任务「%s」保存目录不存在，已重建并清除 %d 条旧转存记录", t.Name, n)
+				m.logs.Info(0, "追更任务「%s」保存目录不存在，已重建并清除 %d 条旧转存记录", t.Name, n)
 			}
 			if _, eerr := q.EnsureDir(ctx, t.SavePath); eerr != nil {
 				return res, fmt.Errorf("重建保存目录失败: %w", eerr)
@@ -611,7 +611,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			if (it.FID != "" && seenFIDs[it.FID]) || (it.Path != "" && seenPaths[it.Path]) {
 				continue
 			}
-			m.logs.Warn(0, "分享任务「%s」已选目录/文件不存在，跳过：%s", t.Name, it.Path)
+			m.logs.Warn(0, "追更任务「%s」已选目录/文件不存在，跳过：%s", t.Name, it.Path)
 		}
 	}
 	sortShareFiles(files)
@@ -666,7 +666,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info), TMDBID: t.TmdbID, TMDBYear: t.TmdbYear}
 			newPath, matched, aerr := rule.ApplyPathWithContext(sf.entry.Name, ctxRule)
 			if aerr != nil {
-				m.logs.Warn(0, "分享任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)
+				m.logs.Warn(0, "追更任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)
 				res.Failed++
 				continue
 			}
@@ -686,7 +686,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		key := targetDedupeKey(relDir, desired)
 		if existingKeys[key] {
 			res.Skipped++
-			m.logs.Info(0, "分享任务「%s」重复优先级：已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, path.Join(relDir, desired))
+			m.logs.Info(0, "追更任务「%s」重复优先级：已存在同前缀记录，跳过 %s → %s", t.Name, sf.entry.Name, path.Join(relDir, desired))
 			continue
 		}
 		candidates = append(candidates, plannedFile{sf: sf, desired: desired, relDir: relDir})
@@ -711,7 +711,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					continue
 				}
 				res.Skipped++
-				m.logs.Info(0, "分享任务「%s」重复优先级：前缀相同，保留 %s → %s（%d），跳过 %s → %s（%d）",
+				m.logs.Info(0, "追更任务「%s」重复优先级：前缀相同，保留 %s → %s（%d），跳过 %s → %s（%d）",
 					t.Name, grp[best].sf.entry.Name, grp[best].desired, grp[best].sf.entry.Size, pf.sf.entry.Name, pf.desired, pf.sf.entry.Size)
 			}
 		}
@@ -740,7 +740,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		if !ok {
 			fid, err = q.EnsureDir(ctx, targetPath)
 			if err != nil {
-				m.logs.Warn(0, "分享任务「%s」创建目录失败 %s: %v", t.Name, targetPath, err)
+				m.logs.Warn(0, "追更任务「%s」创建目录失败 %s: %v", t.Name, targetPath, err)
 				res.Failed += len(byDir[relDir])
 				continue
 			}
@@ -748,7 +748,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		}
 		existingEntries, err := q.List(ctx, fid)
 		if err != nil {
-			m.logs.Warn(0, "分享任务「%s」读取目标目录失败 %s: %v", t.Name, targetPath, err)
+			m.logs.Warn(0, "追更任务「%s」读取目标目录失败 %s: %v", t.Name, targetPath, err)
 			res.Failed += len(byDir[relDir])
 			continue
 		}
@@ -759,7 +759,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		var chosen []plannedFile
 		for _, pf := range byDir[relDir] {
 			if used[pf.desired] {
-				m.logs.Warn(0, "分享任务「%s」跳过已存在目标文件：%s", t.Name, pf.desired)
+				m.logs.Warn(0, "追更任务「%s」跳过已存在目标文件：%s", t.Name, pf.desired)
 				res.Skipped++
 				continue
 			}
@@ -780,12 +780,12 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			}
 			topFIDs, err := q.SaveShare(ctx, link.PwdID, stoken, fid, fids, tokens)
 			if err != nil {
-				m.logs.Warn(0, "分享任务「%s」转存失败（%d 个文件）：%v", t.Name, len(batch), err)
+				m.logs.Warn(0, "追更任务「%s」转存失败（%d 个文件）：%v", t.Name, len(batch), err)
 				res.Failed += len(batch)
 				continue
 			}
 			if len(topFIDs) != len(batch) {
-				m.logs.Warn(0, "分享任务「%s」转存结果数量不匹配：提交 %d，返回 %d", t.Name, len(batch), len(topFIDs))
+				m.logs.Warn(0, "追更任务「%s」转存结果数量不匹配：提交 %d，返回 %d", t.Name, len(batch), len(topFIDs))
 				res.Failed += len(batch)
 				continue
 			}
@@ -794,7 +794,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				finalName := pf.desired
 				if finalName != pf.sf.entry.Name {
 					if err := q.Rename(ctx, newFID, finalName); err != nil {
-						m.logs.Warn(0, "分享任务「%s」重命名失败 %s → %s: %v", t.Name, pf.sf.entry.Name, finalName, err)
+						m.logs.Warn(0, "追更任务「%s」重命名失败 %s → %s: %v", t.Name, pf.sf.entry.Name, finalName, err)
 						finalName = pf.sf.entry.Name
 						res.Failed++
 					} else {
@@ -816,13 +816,13 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					FileName: pf.sf.entry.Name, SavedName: finalName, Size: pf.sf.entry.Size,
 					Season: pf.sf.season, Episode: episode,
 				}); err != nil {
-					m.logs.Warn(0, "分享任务「%s」写入转存记录失败：%v", t.Name, err)
+					m.logs.Warn(0, "追更任务「%s」写入转存记录失败：%v", t.Name, err)
 				}
 				res.Saved++
 				if finalName != pf.sf.entry.Name {
-					m.logs.Info(0, "分享任务「%s」已转存并重命名：%s → %s", t.Name, pf.sf.entry.Name, finalName)
+					m.logs.Info(0, "追更任务「%s」已转存并重命名：%s → %s", t.Name, pf.sf.entry.Name, finalName)
 				} else {
-					m.logs.Info(0, "分享任务「%s」已转存：%s", t.Name, finalName)
+					m.logs.Info(0, "追更任务「%s」已转存：%s", t.Name, finalName)
 				}
 			}
 		}

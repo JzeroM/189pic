@@ -354,7 +354,7 @@ func (s *Store) DeleteTransferNode(id int64) error {
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM share_tasks WHERE transfer_node_id=?`, id).Scan(&n)
 	if n > 0 {
-		return errors.New("节点仍被分享任务引用，请先修改关联任务")
+		return errors.New("节点仍被追更任务引用，请先修改关联任务")
 	}
 	_, err := s.db.Exec(`DELETE FROM transfer_nodes WHERE id=?`, id)
 	return err

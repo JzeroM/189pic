@@ -17,15 +17,51 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: CGO_ENABLED=0 go build -trimpath -o q2tcas .
+      - run: CGO_ENABLED=0 go build -trimpath -o 189pic-bench ./cmd/189pic-workbench
 
   docker:
     runs-on: ubuntu-latest
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: transfer
+            dockerfile: Dockerfile.transfer
+            tag: 189pic-transfer:ci
+            port: 19696
+            container_port: 9696
+            data_dir: /tmp/data
+          - name: bench
+            dockerfile: Dockerfile.bench
+            tag: 189pic-bench:ci
+            port: 19697
+            container_port: 9697
+            data_dir: /tmp/data-bench
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           push: false
-          tags: q2tcas:ci
+          load: true
+          tags: ${{ matrix.tag }}
+      - name: Smoke test /healthz
+        run: |
+          docker run -d --name smoke \
+            -p ${{ matrix.port }}:${{ matrix.container_port }} \
+            -e DATA_DIR=${{ matrix.data_dir }} \
+            -e PORT=${{ matrix.container_port }} \
+            "${{ matrix.tag }}"
+          for i in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:${{ matrix.port }}/healthz"; then
+              docker rm -f smoke >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs smoke || true
+          docker rm -f smoke >/dev/null 2>&1 || true
+          exit 1

@@ -41,10 +41,24 @@ jobs:
           fi
 
   publish:
-    name: Build & push multi-arch image
+    name: Publish ${{ matrix.label }} image
     runs-on: ubuntu-latest
     needs: [test, preflight]
     if: needs.preflight.outputs.enabled == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: transfer
+            image: miuior/189pic_transfer
+            dockerfile: Dockerfile.transfer
+            title: 189pic Transfer
+            description: 夸克视频同步到天翼云盘并生成 CAS 元数据的传输模块
+          - label: bench
+            image: miuior/189pic_bench
+            dockerfile: Dockerfile.bench
+            title: 189pic Bench
+            description: 189pic 工作台：传输节点管理、转存追更、模板社区与账号管理
     steps:
       - uses: actions/checkout@v4
 
@@ -58,14 +72,14 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: miuior/189pic
+          images: ${{ matrix.image }}
           tags: |
             type=ref,event=tag
             type=raw,value=latest
             type=sha,prefix=sha-
           labels: |
-            org.opencontainers.image.title=Quark2Tianyi CAS
-            org.opencontainers.image.description=夸克视频同步到天翼云盘并生成 CAS 元数据
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.url=https://github.com/JzeroM/189pic
             org.opencontainers.image.source=https://github.com/JzeroM/189pic
             org.opencontainers.image.licenses=AGPL-3.0
@@ -80,6 +94,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -87,8 +102,8 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
             GOPROXY=https://goproxy.cn,direct
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.label }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.label }}
 
       - name: Inspect published manifest
         env:

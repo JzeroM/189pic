@@ -209,7 +209,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := s.st.CloudAccountUsageCount(id); n > 0 {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("账号仍被 %d 个分享任务引用，请先修改关联任务", n))
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("账号仍被 %d 个追更任务引用，请先修改关联任务", n))
 		return
 	}
 	if err := s.st.DeleteCloudAccount(id); err != nil {

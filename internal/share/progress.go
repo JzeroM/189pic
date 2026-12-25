@@ -269,7 +269,7 @@ func ComputeProgress(t *store.ShareTask, saved []store.ShareSaved) Progress {
 func (m *Manager) SetManualComplete(ctx context.Context, id int64, complete bool) error {
 	t, err := m.st.ShareTask(id)
 	if err != nil {
-		return fmt.Errorf("分享任务不存在")
+		return fmt.Errorf("追更任务不存在")
 	}
 	beforeSaved, _ := m.st.ShareSavedList(id)
 	before := ComputeProgress(t, beforeSaved)
@@ -402,7 +402,7 @@ func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 
 	}
 	saved, err := m.st.ShareSavedList(t.ID)
 	if err != nil {
-		m.logs.Warn(0, "分享任务「%s」生成快照失败（读取文件记录）: %v", t.Name, err)
+		m.logs.Warn(0, "追更任务「%s」生成快照失败（读取文件记录）: %v", t.Name, err)
 		return 0
 	}
 	prog := ComputeProgress(t, saved)
@@ -443,12 +443,12 @@ func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
-		m.logs.Warn(0, "分享任务「%s」快照序列化失败: %v", t.Name, err)
+		m.logs.Warn(0, "追更任务「%s」快照序列化失败: %v", t.Name, err)
 		return 0
 	}
 	id, err := m.st.AddFollowSnapshot(t.ID, t.Name, completionType, string(raw))
 	if err != nil {
-		m.logs.Warn(0, "分享任务「%s」保存快照失败: %v", t.Name, err)
+		m.logs.Warn(0, "追更任务「%s」保存快照失败: %v", t.Name, err)
 		return 0
 	}
 	return id
@@ -470,7 +470,7 @@ func (m *Manager) ReopenTask(ctx context.Context, id int64) (ReopenResult, error
 	var out ReopenResult
 	t, err := m.st.ShareTask(id)
 	if err != nil {
-		return out, fmt.Errorf("分享任务不存在")
+		return out, fmt.Errorf("追更任务不存在")
 	}
 	saved, err := m.st.ShareSavedList(id)
 	if err != nil {
@@ -553,6 +553,6 @@ func (m *Manager) ReopenTask(ctx context.Context, id int64) (ReopenResult, error
 	}
 	t.ManualComplete = false
 	t.ReopenPending = true
-	m.logs.Info(0, "分享任务「%s」重新追更：重试重建=%v，清除失效记录=%d", t.Name, out.Recreated, out.ClearedRecords)
+	m.logs.Info(0, "追更任务「%s」重新追更：重试重建=%v，清除失效记录=%d", t.Name, out.Recreated, out.ClearedRecords)
 	return out, nil
 }

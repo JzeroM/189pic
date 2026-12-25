@@ -13,7 +13,7 @@
     queueDefaultPageSize: (() => { try { const v = Number(localStorage.getItem('q2s-queue-page-size')); return [10,20,50,100].includes(v) ? v : 10; } catch (_) { return 10; } })(),
     accounts: [],
     transferJobs: [], remoteDir: null, tianyiTimer: null, tianyiAccount: null,
-    priority: null, priorityDirty: false, priorityDrag: null, dirName: null,
+    priority: null, priorityDirty: false, priorityDrag: null, dirName: null, davDir: null,
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -60,6 +60,7 @@
     if (v === 'templates') loadTemplates();
     if (v === 'nodes') { loadSettings(); loadNodes(); }
     if (v === 'settings') { loadSettings(); }
+    if (v === 'backup') { loadBackupState(); }
     if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
     if (v === 'accounts') { loadNodes(); loadAccounts(); }
   }
@@ -262,7 +263,7 @@
   function renderShares() {
     const box = $('#sharesList');
     if (!box) return;
-    if (!state.shares.length) { box.innerHTML = '<div class="card empty-state">还没有分享任务。点击「新建分享任务」，粘贴分享链接并选择要转存的目录。</div>'; return; }
+    if (!state.shares.length) { box.innerHTML = '<div class="card empty-state">还没有追更任务。点击「新建追更任务」，粘贴分享链接并选择要转存的目录。</div>'; return; }
     if (state.shareView === 'list') {
       box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
         <tr>
@@ -346,7 +347,7 @@
           });
           if (!ok) return;
         } else {
-          if (!(await uiConfirm({ title: '手动标记完成', message: `确定将分享任务「${t ? t.name : id}」标记为完成？`, confirmText: '标记完成' }))) return;
+          if (!(await uiConfirm({ title: '手动标记完成', message: `确定将追更任务「${t ? t.name : id}」标记为完成？`, confirmText: '标记完成' }))) return;
         }
         const res = await api(`/api/shares/${id}/complete`, { method: 'POST', body: { complete: act === 'complete' } });
         if (act === 'complete') {
@@ -364,14 +365,14 @@
         if (!(await uiConfirm({ title: '重置转存记录', message: '重置转存记录后将清空已转存记录，追更进度归零，下次检查重新判断。', sub: '任务配置、目录编号和归档快照会保留。', confirmText: '重置记录' }))) return;
         const res = await api(`/api/shares/${id}/reset`, { method: 'POST' }); toast(`已重置转存记录（清除 ${res.cleared || 0} 条）`); loadShares();
       } else if (act === 'delete') {
-        let msg = `确认删除分享任务「${t ? t.name : id}」？`;
+        let msg = `确认删除追更任务「${t ? t.name : id}」？`;
         let sub = '已转存记录和清理日志保留，归档快照保留。';
         if (t && t.gateMatched) {
           const jobs = (t.matchedJobs || []).map(x => '• ' + x).join('\n');
-          msg = `⚠ 删除分享任务「${t.name}」\n\n该分享任务已自动匹配门控任务：\n${jobs}\n\n删除后将：\n• 取消该分享任务所有尚未执行的清理任务\n• 后续不再触发该分享任务的按季清理\n• 已执行的清理无法恢复，已删除的夸克源文件不会恢复\n• 普通传输任务的删源逻辑不受影响`;
-          sub = '分享任务配置会被删除，已转存记录与清理日志保留。';
+          msg = `⚠ 删除追更任务「${t.name}」\n\n该追更任务已自动匹配门控任务：\n${jobs}\n\n删除后将：\n• 取消该追更任务所有尚未执行的清理任务\n• 后续不再触发该追更任务的按季清理\n• 已执行的清理无法恢复，已删除的夸克源文件不会恢复\n• 普通传输任务的删源逻辑不受影响`;
+          sub = '追更任务配置会被删除，已转存记录与清理日志保留。';
         }
-        if (!(await uiConfirm({ title: '删除分享任务', message: msg, sub, confirmText: '确认删除', danger: true }))) return;
+        if (!(await uiConfirm({ title: '删除追更任务', message: msg, sub, confirmText: '确认删除', danger: true }))) return;
         await api(`/api/shares/${id}`, { method: 'DELETE' }); toast('已删除（转存记录与清理日志保留）'); loadShares();
       }
     } catch (err) { toast(err.message, true); }
@@ -1191,7 +1192,7 @@
     if (!list.length) {
       sel.innerHTML = '<option value="0">尚未添加工作台本地夸克账号</option>';
       sel.value = '0'; sel.disabled = true;
-      if (hint) hint.textContent = '请先到「账号管理」添加本地夸克账号后再创建分享任务。';
+      if (hint) hint.textContent = '请先到「账号管理」添加本地夸克账号后再创建追更任务。';
       return;
     }
     sel.disabled = false;
@@ -1203,7 +1204,7 @@
     if (sel.value !== String(want)) sel.value = String(fallback);
   }
   async function openShareModal(t) {
-    $('#shareModalTitle').textContent = t ? '编辑分享任务' : '新建分享任务';
+    $('#shareModalTitle').textContent = t ? '编辑追更任务' : '新建追更任务';
     $('#shareId').value = t ? t.id : '';
     state.nameSuggested = '';
     $('#shareName').value = t ? t.name : '';
@@ -1293,7 +1294,7 @@
     try {
       if (id) await api(`/api/shares/${id}`, { method: 'PUT', body: payload });
       else await api('/api/shares', { method: 'POST', body: payload });
-      hideModal('shareModal'); toast(id ? '分享任务已保存' : '分享任务已保存，首次检查已自动开始'); loadShares();
+      hideModal('shareModal'); toast(id ? '追更任务已保存' : '追更任务已保存，首次检查已自动开始'); loadShares();
     } catch (err) {
       $('#shareFormError').textContent = err.message;
       if (/cron|定时/i.test(err.message || '')) $('#shareCronErr').textContent = err.message;
@@ -1690,7 +1691,7 @@
         <div class="node-url mono" title="${esc(n.url)}">${esc(n.url)}</div>
         <div class="node-meta">
           ${n.isDefault ? '<span>⭐ 默认节点</span>' : ''}
-          <span>${n.enabled ? '已启用' : '已禁用'} · 关联分享任务 ${n.usageCount || 0} 个</span>
+          <span>${n.enabled ? '已启用' : '已禁用'} · 关联追更任务 ${n.usageCount || 0} 个</span>
           <span>${n.remark ? '备注：' + esc(n.remark) : '无备注'}</span>
           <span>最近检测：${n.lastCheckAt ? fmtTime(n.lastCheckAt) : '尚未检测'}</span>
         </div>
@@ -1831,7 +1832,7 @@
   function renderAccounts() {
     const qbox = $('#quarkAccounts'); if (!qbox) return;
     const qa = state.accounts.filter(a => a.provider !== 'tianyi');
-    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有工作台本地夸克账号。点击「添加本地夸克账号」，用于分享转存。</div>';
+    qbox.innerHTML = qa.length ? qa.map(a => accountCardHtml(a)).join('') : '<div class="empty-card">还没有工作台本地夸克账号。点击「添加本地夸克账号」，用于转存追更。</div>';
   }
   function accountCardHtml(a) {
     let statusText = a.status || '';
@@ -1847,7 +1848,7 @@
     if (a.remark) meta.push(`备注：${esc(a.remark)}`);
     meta.push(`最近验证：${a.lastCheckAt ? fmtTime(a.lastCheckAt) : '—'}`);
     if (a.lastError) meta.push(`<span style="color:var(--danger)">最近错误：${esc(a.lastError)}</span>`);
-    meta.push(`关联分享任务：${a.usageCount || 0} 个`);
+    meta.push(`关联追更任务：${a.usageCount || 0} 个`);
     return `<div class="acct-card quark${a.isDefault ? ' default-account' : ''}" data-acct-id="${a.id}">
       <div class="acct-card-head"><b title="${esc(a.name)}">🟦 ${esc(a.name)}</b><span class="row-tight">${a.isDefault ? '<span class="badge default-account">默认</span>' : ''}<span class="badge ${badgeCls}">${esc(statusText)}</span></span></div>
       ${a.remark ? `<div class="acct-remark">${esc(a.remark)}</div>` : ''}
@@ -1886,7 +1887,7 @@
         toast(`已将「${a ? a.name : id}」设为默认本地夸克账号`);
         await loadAccounts();
       } else if (act === 'delete') {
-        if (!(await uiConfirm({ title: '删除本地夸克账号', message: `确定删除本地夸克账号「${a ? a.name : id}」？`, sub: '被分享任务引用时无法删除。', confirmText: '删除账号', danger: true }))) return;
+        if (!(await uiConfirm({ title: '删除本地夸克账号', message: `确定删除本地夸克账号「${a ? a.name : id}」？`, sub: '被追更任务引用时无法删除。', confirmText: '删除账号', danger: true }))) return;
         await api(`/api/accounts/${id}?scope=local`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts();
       } else if (act === 'test') {
         toast('正在测试连接…');
@@ -2388,6 +2389,172 @@
     if (!d.path || d.path === '/') { toast('不能选择根目录，请进入一个目录', true); return; }
     const el = $('#' + d.fieldId); if (el) el.value = d.path;
     hideModal('remoteDirModal');
+  });
+
+
+  // ---------- backup & restore / WebDAV ----------
+  function backupFormPayload() {
+    return {
+      enabled: $('#backupDavEnabled').checked,
+      url: $('#backupDavUrl').value.trim(),
+      username: $('#backupDavUser').value.trim(),
+      password: $('#backupDavPass').value,
+      directory: $('#backupDavDir').value.trim() || '/',
+      triggerMode: $('#backupDavMode').value,
+      intervalMinutes: Math.max(1, Math.floor(Number($('#backupDavInterval').value) || 1440)),
+      cron: $('#backupDavCron').value.trim(),
+      retention: Math.max(0, Math.floor(Number($('#backupDavRetention').value) || 0)),
+    };
+  }
+  function syncBackupDavModeUI() {
+    const cron = $('#backupDavMode').value === 'cron';
+    $('#backupDavIntervalField').classList.toggle('hidden', cron);
+    $('#backupDavCronField').classList.toggle('hidden', !cron);
+  }
+  async function loadBackupState() {
+    try {
+      const c = await api('/api/backup/webdav');
+      $('#backupDavUrl').value = c.url || '';
+      $('#backupDavUser').value = c.username || '';
+      $('#backupDavPass').value = '';
+      $('#backupDavPass').placeholder = c.hasPassword ? '已保存，留空保持' : 'WebDAV 密码';
+      $('#backupDavDir').value = c.directory || '/';
+      $('#backupDavEnabled').checked = !!c.enabled;
+      $('#backupDavMode').value = c.triggerMode === 'cron' ? 'cron' : 'interval';
+      $('#backupDavInterval').value = c.intervalMinutes || 1440;
+      $('#backupDavCron').value = c.cron || '';
+      $('#backupDavRetention').value = c.retention ?? 10;
+      syncBackupDavModeUI();
+      const meta = $('#backupMetaInfo');
+      if (meta) meta.textContent = `当前模块：${c.module === 'bench' ? '工作台 (bench)' : '传输模块 (transfer)'} · 版本 ${c.version || 'dev'}`;
+      const st = $('#backupDavStatus');
+      if (st) {
+        const parts = [];
+        if (c.lastSyncAt) parts.push('最近同步：' + fmtTime(c.lastSyncAt));
+        if (c.lastStatus) parts.push('状态：' + ({ success: '成功', failed: '失败', running: '同步中' }[c.lastStatus] || c.lastStatus));
+        if (c.lastFile) parts.push('文件：' + c.lastFile);
+        if (c.lastError) parts.push('错误：' + c.lastError);
+        if (c.nextSyncAt) parts.push('下次计划：' + fmtTime(c.nextSyncAt));
+        if (c.nextSyncError) parts.push('计划错误：' + c.nextSyncError);
+        st.textContent = parts.join(' · ') || '尚未同步';
+      }
+    } catch (err) { toast(err.message, true); }
+  }
+  on('#backupExportBtn', 'click', async () => {
+    try {
+      const res = await fetch('/api/backup/export');
+      if (res.status === 401) { showLogin(); return; }
+      if (!res.ok) { let msg = '导出失败'; try { const j = await res.json(); msg = j.error || msg; } catch (_) {} throw new Error(msg); }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = /filename="([^"]+)"/.exec(cd);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = m ? m[1] : '189pic-backup.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast('备份已导出');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#backupImportBtn', 'click', async () => {
+    const file = $('#backupImportFile').files[0];
+    const hint = $('#backupImportHint');
+    if (!file) { toast('请选择备份文件', true); return; }
+    const ok = await uiConfirm({
+      title: '导入并还原备份',
+      message: `确定导入「${file.name}」？`,
+      sub: '将覆盖当前全部配置、账号、任务和记录，正在运行的任务会中断；导入成功后服务自动重启，需使用备份中的管理密码重新登录。',
+      confirmText: '导入并还原', danger: true,
+    });
+    if (!ok) return;
+    try {
+      hint.textContent = '正在上传并校验备份…';
+      const res = await fetch('/api/backup/import', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.status === 401) { showLogin(); return; }
+      if (!res.ok) throw new Error((data && data.error) || `导入失败 (${res.status})`);
+      hint.textContent = '导入成功，服务正在重启，请稍后使用备份中的管理密码重新登录…';
+      toast('导入成功，服务正在重启…');
+      setTimeout(() => location.reload(), 2800);
+    } catch (err) { hint.textContent = ''; toast(err.message, true); }
+  });
+  on('#backupDavMode', 'change', syncBackupDavModeUI);
+  on('#saveBackupDavBtn', 'click', async () => {
+    try {
+      await api('/api/backup/webdav', { method: 'PUT', body: backupFormPayload() });
+      toast('WebDAV 同步配置已保存');
+      await loadBackupState();
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#testBackupDavBtn', 'click', async () => {
+    try {
+      await api('/api/backup/webdav/test', { method: 'POST', body: backupFormPayload() });
+      toast('WebDAV 连接成功，目标目录可用');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#syncBackupDavBtn', 'click', async () => {
+    const btn = $('#syncBackupDavBtn');
+    btn.disabled = true; btn.textContent = '同步中…';
+    try {
+      const r = await api('/api/backup/webdav/sync', { method: 'POST' });
+      toast('备份已同步：' + ((r.result && r.result.file) || ''));
+      await loadBackupState();
+    } catch (err) { toast(err.message, true); await loadBackupState(); }
+    finally { btn.disabled = false; btn.textContent = '立即同步'; }
+  });
+  on('#backupDavBrowseBtn', 'click', () => {
+    const p = backupFormPayload();
+    if (!p.url) { toast('请先填写 WebDAV 地址', true); return; }
+    state.davDir = { url: p.url, username: p.username, password: p.password, path: p.directory || '/', parent: '/', dirs: [] };
+    showModal('davDirModal');
+    loadDavDir(state.davDir.path);
+  });
+  async function loadDavDir(dir) {
+    const d = state.davDir; if (!d) return;
+    d.path = dir || '/';
+    $('#davDirError').textContent = '';
+    $('#davDirList').innerHTML = '<div class="empty-state muted small" style="padding:16px">读取中…</div>';
+    try {
+      const r = await api('/api/backup/webdav/list', { method: 'POST', body: { url: d.url, username: d.username, password: d.password, directory: d.path } });
+      d.path = r.path || d.path;
+      d.parent = r.parent || '/';
+      d.dirs = r.dirs || [];
+      renderDavDir();
+    } catch (err) {
+      $('#davDirList').innerHTML = '';
+      $('#davDirError').textContent = err.message;
+    }
+  }
+  function renderDavDir() {
+    const d = state.davDir; if (!d) return;
+    const parts = [''];
+    d.path.split('/').filter(Boolean).forEach(seg => parts.push(seg));
+    $('#davDirCrumb').innerHTML = parts.map((seg, i) => {
+      const p = '/' + parts.slice(1, i + 1).join('/');
+      return `<button type="button" data-dav-crumb="${esc(p || '/')}">${esc(seg || '根目录')}</button>`;
+    }).join('<span>/</span>');
+    $('#davDirList').innerHTML = d.dirs.length
+      ? d.dirs.map(x => `<div class="dir-row"><span>📁</span><span class="dname" data-dav-enter="${esc(x.path)}">${esc(x.name)}</span></div>`).join('')
+      : '<div class="empty-state muted small" style="padding:16px">此目录下没有子目录</div>';
+  }
+  on('#davDirCrumb', 'click', e => { const b = e.target.closest('[data-dav-crumb]'); if (b) loadDavDir(b.dataset.davCrumb); });
+  on('#davDirList', 'click', e => { const el = e.target.closest('[data-dav-enter]'); if (el) loadDavDir(el.dataset.davEnter); });
+  on('#davMkdirBtn', 'click', async () => {
+    const d = state.davDir; if (!d) return;
+    const name = $('#davNewDirName').value.trim();
+    if (!name) { toast('请输入目录名称', true); return; }
+    try {
+      const r = await api('/api/backup/webdav/mkdir', { method: 'POST', body: { url: d.url, username: d.username, password: d.password, directory: d.path, name } });
+      $('#davNewDirName').value = '';
+      toast('目录已创建');
+      await loadDavDir(r.path || d.path);
+    } catch (err) { $('#davDirError').textContent = err.message; toast(err.message, true); }
+  });
+  on('#davDirPick', 'click', () => {
+    const d = state.davDir; if (!d) return;
+    $('#backupDavDir').value = d.path || '/';
+    hideModal('davDirModal');
+    toast('已选择目录：' + $('#backupDavDir').value);
   });
 
   // ---------- boot ----------

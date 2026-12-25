@@ -96,6 +96,28 @@ type Config struct {
 	// DedupePriority holds the workbench global duplicate priority used by
 	// share tasks. nil means built-in defaults.
 	DedupePriority *dedupe.Config `json:"dedupePriority,omitempty"`
+	// BackupWebDAV holds optional scheduled backup sync settings (shared by
+	// the transfer and workbench modules; each has its own database).
+	BackupWebDAV BackupWebDAVConfig `json:"backupWebDAV"`
+}
+
+// BackupWebDAVConfig configures scheduled upload of full backup archives to a
+// WebDAV directory. Status fields are runtime diagnostics persisted so they
+// survive restarts and are visible in the UI.
+type BackupWebDAVConfig struct {
+	Enabled         bool   `json:"enabled"`
+	URL             string `json:"url"`
+	Username        string `json:"username"`
+	Password        string `json:"password,omitempty"`
+	Directory       string `json:"directory"`
+	TriggerMode     string `json:"triggerMode"`
+	IntervalMinutes int    `json:"intervalMinutes"`
+	Cron            string `json:"cron"`
+	Retention       int    `json:"retention"`
+	LastSyncAt      int64  `json:"lastSyncAt,omitempty"`
+	LastStatus      string `json:"lastStatus,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+	LastFile        string `json:"lastFile,omitempty"`
 }
 
 // Job is a sync task.
@@ -193,8 +215,9 @@ type Done struct {
 
 // Store is the SQLite backed application state.
 type Store struct {
-	db  *sql.DB
-	dir string
+	db   *sql.DB
+	dir  string
+	path string
 
 	mu  sync.Mutex
 	cfg Config
@@ -212,7 +235,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, dir: dir}
+	s := &Store{db: db, dir: dir, path: path}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -230,6 +253,23 @@ func (s *Store) Close() error { return s.db.Close() }
 // directory). Transfer overflow buffers spill there so they land on a real
 // mounted volume instead of the container's /tmp.
 func (s *Store) Dir() string { return s.dir }
+
+// Path returns the SQLite database file path.
+func (s *Store) Path() string { return s.path }
+
+// SnapshotTo writes a transactionally consistent copy of the database to dst.
+// The destination must not already exist.
+func (s *Store) SnapshotTo(dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("快照目标已存在: %s", dst)
+	}
+	quoted := strings.ReplaceAll(dst, "'", "''")
+	_, err := s.db.Exec(`VACUUM INTO '` + quoted + `'`)
+	return err
+}
 
 func (s *Store) migrate() error {
 	_, err := s.db.Exec(`
@@ -532,6 +572,12 @@ func (s *Store) loadConfig() error {
 	}
 	if s.cfg.WashBytes < washMinTailBytes || s.cfg.WashBytes > washMaxTailBytes {
 		s.cfg.WashBytes = washDefaultTailBytes
+	}
+	if s.cfg.BackupWebDAV.TriggerMode == "" {
+		s.cfg.BackupWebDAV.TriggerMode = "interval"
+	}
+	if s.cfg.BackupWebDAV.IntervalMinutes <= 0 {
+		s.cfg.BackupWebDAV.IntervalMinutes = 1440
 	}
 	return nil
 }

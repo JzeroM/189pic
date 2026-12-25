@@ -19,6 +19,7 @@
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     accounts: [],
     tianyiAccount: null,
+    davDir: null,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -210,6 +211,7 @@
     if (view === 'runs') loadRuns();
     if (view === 'accounts') loadAccounts();
     if (view === 'settings') loadSettings();
+    if (view === 'backup') loadBackupState();
     if (view === 'overview') refreshOverview();
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
@@ -893,6 +895,172 @@
     if (!top) return;
     if (top === 'confirmModal') { finishConfirm(false); return; }
     hideModal(top);
+  });
+
+
+  // ---------- backup & restore / WebDAV ----------
+  function backupFormPayload() {
+    return {
+      enabled: $('#backupDavEnabled').checked,
+      url: $('#backupDavUrl').value.trim(),
+      username: $('#backupDavUser').value.trim(),
+      password: $('#backupDavPass').value,
+      directory: $('#backupDavDir').value.trim() || '/',
+      triggerMode: $('#backupDavMode').value,
+      intervalMinutes: Math.max(1, Math.floor(Number($('#backupDavInterval').value) || 1440)),
+      cron: $('#backupDavCron').value.trim(),
+      retention: Math.max(0, Math.floor(Number($('#backupDavRetention').value) || 0)),
+    };
+  }
+  function syncBackupDavModeUI() {
+    const cron = $('#backupDavMode').value === 'cron';
+    $('#backupDavIntervalField').classList.toggle('hidden', cron);
+    $('#backupDavCronField').classList.toggle('hidden', !cron);
+  }
+  async function loadBackupState() {
+    try {
+      const c = await api('/api/backup/webdav');
+      $('#backupDavUrl').value = c.url || '';
+      $('#backupDavUser').value = c.username || '';
+      $('#backupDavPass').value = '';
+      $('#backupDavPass').placeholder = c.hasPassword ? '已保存，留空保持' : 'WebDAV 密码';
+      $('#backupDavDir').value = c.directory || '/';
+      $('#backupDavEnabled').checked = !!c.enabled;
+      $('#backupDavMode').value = c.triggerMode === 'cron' ? 'cron' : 'interval';
+      $('#backupDavInterval').value = c.intervalMinutes || 1440;
+      $('#backupDavCron').value = c.cron || '';
+      $('#backupDavRetention').value = c.retention ?? 10;
+      syncBackupDavModeUI();
+      const meta = $('#backupMetaInfo');
+      if (meta) meta.textContent = `当前模块：${c.module === 'bench' ? '工作台 (bench)' : '传输模块 (transfer)'} · 版本 ${c.version || 'dev'}`;
+      const st = $('#backupDavStatus');
+      if (st) {
+        const parts = [];
+        if (c.lastSyncAt) parts.push('最近同步：' + fmtTime(c.lastSyncAt));
+        if (c.lastStatus) parts.push('状态：' + ({ success: '成功', failed: '失败', running: '同步中' }[c.lastStatus] || c.lastStatus));
+        if (c.lastFile) parts.push('文件：' + c.lastFile);
+        if (c.lastError) parts.push('错误：' + c.lastError);
+        if (c.nextSyncAt) parts.push('下次计划：' + fmtTime(c.nextSyncAt));
+        if (c.nextSyncError) parts.push('计划错误：' + c.nextSyncError);
+        st.textContent = parts.join(' · ') || '尚未同步';
+      }
+    } catch (err) { toast(err.message, true); }
+  }
+  on('#backupExportBtn', 'click', async () => {
+    try {
+      const res = await fetch('/api/backup/export');
+      if (res.status === 401) { showLogin(); return; }
+      if (!res.ok) { let msg = '导出失败'; try { const j = await res.json(); msg = j.error || msg; } catch (_) {} throw new Error(msg); }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = /filename="([^"]+)"/.exec(cd);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = m ? m[1] : '189pic-backup.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast('备份已导出');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#backupImportBtn', 'click', async () => {
+    const file = $('#backupImportFile').files[0];
+    const hint = $('#backupImportHint');
+    if (!file) { toast('请选择备份文件', true); return; }
+    const ok = await uiConfirm({
+      title: '导入并还原备份',
+      message: `确定导入「${file.name}」？`,
+      sub: '将覆盖当前全部配置、账号、任务和记录，正在运行的任务会中断；导入成功后服务自动重启，需使用备份中的管理密码重新登录。',
+      confirmText: '导入并还原', danger: true,
+    });
+    if (!ok) return;
+    try {
+      hint.textContent = '正在上传并校验备份…';
+      const res = await fetch('/api/backup/import', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.status === 401) { showLogin(); return; }
+      if (!res.ok) throw new Error((data && data.error) || `导入失败 (${res.status})`);
+      hint.textContent = '导入成功，服务正在重启，请稍后使用备份中的管理密码重新登录…';
+      toast('导入成功，服务正在重启…');
+      setTimeout(() => location.reload(), 2800);
+    } catch (err) { hint.textContent = ''; toast(err.message, true); }
+  });
+  on('#backupDavMode', 'change', syncBackupDavModeUI);
+  on('#saveBackupDavBtn', 'click', async () => {
+    try {
+      await api('/api/backup/webdav', { method: 'PUT', body: backupFormPayload() });
+      toast('WebDAV 同步配置已保存');
+      await loadBackupState();
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#testBackupDavBtn', 'click', async () => {
+    try {
+      await api('/api/backup/webdav/test', { method: 'POST', body: backupFormPayload() });
+      toast('WebDAV 连接成功，目标目录可用');
+    } catch (err) { toast(err.message, true); }
+  });
+  on('#syncBackupDavBtn', 'click', async () => {
+    const btn = $('#syncBackupDavBtn');
+    btn.disabled = true; btn.textContent = '同步中…';
+    try {
+      const r = await api('/api/backup/webdav/sync', { method: 'POST' });
+      toast('备份已同步：' + ((r.result && r.result.file) || ''));
+      await loadBackupState();
+    } catch (err) { toast(err.message, true); await loadBackupState(); }
+    finally { btn.disabled = false; btn.textContent = '立即同步'; }
+  });
+  on('#backupDavBrowseBtn', 'click', () => {
+    const p = backupFormPayload();
+    if (!p.url) { toast('请先填写 WebDAV 地址', true); return; }
+    state.davDir = { url: p.url, username: p.username, password: p.password, path: p.directory || '/', parent: '/', dirs: [] };
+    showModal('davDirModal');
+    loadDavDir(state.davDir.path);
+  });
+  async function loadDavDir(dir) {
+    const d = state.davDir; if (!d) return;
+    d.path = dir || '/';
+    $('#davDirError').textContent = '';
+    $('#davDirList').innerHTML = '<div class="empty-state muted small" style="padding:16px">读取中…</div>';
+    try {
+      const r = await api('/api/backup/webdav/list', { method: 'POST', body: { url: d.url, username: d.username, password: d.password, directory: d.path } });
+      d.path = r.path || d.path;
+      d.parent = r.parent || '/';
+      d.dirs = r.dirs || [];
+      renderDavDir();
+    } catch (err) {
+      $('#davDirList').innerHTML = '';
+      $('#davDirError').textContent = err.message;
+    }
+  }
+  function renderDavDir() {
+    const d = state.davDir; if (!d) return;
+    const parts = [''];
+    d.path.split('/').filter(Boolean).forEach(seg => parts.push(seg));
+    $('#davDirCrumb').innerHTML = parts.map((seg, i) => {
+      const p = '/' + parts.slice(1, i + 1).join('/');
+      return `<button type="button" data-dav-crumb="${esc(p || '/')}">${esc(seg || '根目录')}</button>`;
+    }).join('<span>/</span>');
+    $('#davDirList').innerHTML = d.dirs.length
+      ? d.dirs.map(x => `<div class="dir-row"><span>📁</span><span class="dname" data-dav-enter="${esc(x.path)}">${esc(x.name)}</span></div>`).join('')
+      : '<div class="empty-state muted small" style="padding:16px">此目录下没有子目录</div>';
+  }
+  on('#davDirCrumb', 'click', e => { const b = e.target.closest('[data-dav-crumb]'); if (b) loadDavDir(b.dataset.davCrumb); });
+  on('#davDirList', 'click', e => { const el = e.target.closest('[data-dav-enter]'); if (el) loadDavDir(el.dataset.davEnter); });
+  on('#davMkdirBtn', 'click', async () => {
+    const d = state.davDir; if (!d) return;
+    const name = $('#davNewDirName').value.trim();
+    if (!name) { toast('请输入目录名称', true); return; }
+    try {
+      const r = await api('/api/backup/webdav/mkdir', { method: 'POST', body: { url: d.url, username: d.username, password: d.password, directory: d.path, name } });
+      $('#davNewDirName').value = '';
+      toast('目录已创建');
+      await loadDavDir(r.path || d.path);
+    } catch (err) { $('#davDirError').textContent = err.message; toast(err.message, true); }
+  });
+  on('#davDirPick', 'click', () => {
+    const d = state.davDir; if (!d) return;
+    $('#backupDavDir').value = d.path || '/';
+    hideModal('davDirModal');
+    toast('已选择目录：' + $('#backupDavDir').value);
   });
 
   // ---------- boot ----------

@@ -1,8 +1,10 @@
 services:
-  189pic:
-    image: miuior/189pic:latest
-    build: .
-    container_name: 189pic
+  189pic-transfer:
+    image: miuior/189pic_transfer:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.transfer
+    container_name: 189pic-transfer
     restart: unless-stopped
     ports:
       - "9696:9696"
@@ -11,5 +13,24 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - PORT=9696
-      # 首次启动的管理密码，登录后请立即在设置中修改
       - ADMIN_PASSWORD=admin
+
+  189pic-bench:
+    image: miuior/189pic_bench:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.bench
+    container_name: 189pic-bench
+    restart: unless-stopped
+    ports:
+      - "9697:9697"
+    volumes:
+      - ./data-bench:/data-bench
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=9697
+      - DATA_DIR=/data-bench
+      - ADMIN_PASSWORD=admin
+      # 可选：首次启动写入 TMDB 配置
+      # - TMDB_API_KEY=
+      # - TMDB_PROXY=

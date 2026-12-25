@@ -1,7 +1,16 @@
 .git
 .github
 data
-q2tcas
+data-share
+data-bench
+data.db
 *.db
+*.db-wal
+*.db-shm
+q2tcas
+189pic-transfer
+189pic-bench
+.local-bin
 *.log
 .clawbench
+scripts
