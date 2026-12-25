@@ -287,10 +287,6 @@ func (m *Manager) SetManualComplete(ctx context.Context, id int64, complete bool
 		_ = m.st.SetShareTaskReopenPending(id, true)
 		t.ReopenPending = true
 	}
-	if err := m.reportProgress(ctx, id); err != nil {
-		m.logs.Warn(0, "分享任务「%s」上报追更状态失败：%v", t.Name, err)
-		return err
-	}
 	return nil
 }
 
@@ -557,10 +553,6 @@ func (m *Manager) ReopenTask(ctx context.Context, id int64) (ReopenResult, error
 	}
 	t.ManualComplete = false
 	t.ReopenPending = true
-	if err := m.reportProgress(ctx, id); err != nil {
-		out.Warning = "已更新本地状态，但上报传输模块失败: " + err.Error()
-		m.logs.Warn(0, "分享任务「%s」上报追更状态失败：%v", t.Name, err)
-	}
 	m.logs.Info(0, "分享任务「%s」重新追更：重试重建=%v，清除失效记录=%d", t.Name, out.Recreated, out.ClearedRecords)
 	return out, nil
 }

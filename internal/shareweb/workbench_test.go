@@ -269,6 +269,7 @@ func TestWorkbenchNodesAccountsAndMultiNodeJobs(t *testing.T) {
 		t.Fatalf("create share = %d %s", rec.Code, rec.Body.String())
 	}
 	shareID := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, shareID)
 	// Share list reports local account and node names.
 	req, _ = http.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)

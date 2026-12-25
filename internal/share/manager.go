@@ -44,6 +44,26 @@ type Manager struct {
 	running map[int64]context.CancelFunc
 	sched   map[int64]context.CancelFunc
 	cron    *cron.Cron
+
+	hookMu  sync.Mutex
+	onCheck func(int64)
+}
+
+// SetOnCheck installs a callback fired after each share check/manual state
+// change so the workbench can reconcile gate cleanup tasks.
+func (m *Manager) SetOnCheck(fn func(int64)) {
+	m.hookMu.Lock()
+	m.onCheck = fn
+	m.hookMu.Unlock()
+}
+
+func (m *Manager) fireCheckHook(id int64) {
+	m.hookMu.Lock()
+	fn := m.onCheck
+	m.hookMu.Unlock()
+	if fn != nil {
+		fn(id)
+	}
 }
 
 // New creates a manager and loads the current schedules.
@@ -257,21 +277,56 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			status = "canceled"
 			msg = "已停止"
+		} else if le, ok := IsLinkInvalid(err); ok {
+			status = "link_invalid"
+			msg = le.Reason
+			_ = m.st.SetShareTaskLinkInvalid(t.ID, true, le.Reason, now)
 		}
 		_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
+		m.fireCheckHook(t.ID)
 		return res, err
 	}
+	// A successful scan clears stale state; record new episodes and expire
+	// tasks that have seen no new files for longer than MaxUpdateDays.
+	maxDays := t.MaxUpdateDays
+	if maxDays < 1 {
+		maxDays = 7
+	}
+	baseline := t.LastNewAt
+	if baseline == 0 {
+		for _, r := range beforeSaved {
+			if r.SavedAt > baseline {
+				baseline = r.SavedAt
+			}
+		}
+		if baseline == 0 && !t.CreatedAt.IsZero() {
+			baseline = t.CreatedAt.Unix()
+		}
+	}
+	stale := res.Saved == 0 && baseline > 0 && now-baseline > int64(maxDays)*86400
 	status := "success"
-	if res.Failed > 0 {
+	msg := fmt.Sprintf("新增转存 %d，重命名 %d，跳过 %d，失败 %d", res.Saved, res.Renamed, res.Skipped, res.Failed)
+	if res.Saved == 0 && res.Failed == 0 {
+		msg = fmt.Sprintf("没有新文件（跳过 %d）", res.Skipped)
+	}
+	if res.Saved > 0 {
+		_ = m.st.SetShareTaskLastNewAt(t.ID, now)
+		_ = m.st.SetShareTaskLinkInvalid(t.ID, false, "", 0)
+	} else if stale {
+		reason := fmt.Sprintf("超过 %d 天未更新新集", maxDays)
+		status = "link_invalid"
+		msg = reason
+		_ = m.st.SetShareTaskLinkInvalid(t.ID, true, reason, now)
+	} else {
+		// Link recovered / previously warned but still fresh.
+		_ = m.st.SetShareTaskLinkInvalid(t.ID, false, "", 0)
+	}
+	if res.Failed > 0 && status != "link_invalid" {
 		if res.Saved > 0 {
 			status = "partial"
 		} else {
 			status = "failed"
 		}
-	}
-	msg := fmt.Sprintf("新增转存 %d，重命名 %d，跳过 %d，失败 %d", res.Saved, res.Renamed, res.Skipped, res.Failed)
-	if res.Saved == 0 && res.Failed == 0 {
-		msg = fmt.Sprintf("没有新文件（跳过 %d）", res.Skipped)
 	}
 	_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
 	m.logs.Info(0, "分享任务「%s」检查完成：%s", t.Name, msg)
@@ -287,9 +342,7 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 			m.saveSnapshot(fresh, "auto")
 		}
 	}
-	if rerr := m.reportProgress(context.Background(), t.ID); rerr != nil {
-		m.logs.Warn(0, "分享任务「%s」上报追更进度失败：%v", t.Name, rerr)
-	}
+	m.fireCheckHook(t.ID)
 	return res, nil
 }
 
@@ -348,10 +401,13 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	}
 	link, err := quark.ParseShareURL(t.ShareURL, t.Passcode)
 	if err != nil {
-		return res, err
+		return res, &LinkInvalidError{Reason: err.Error()}
 	}
 	stoken, err := q.ShareToken(ctx, link.PwdID, link.Passcode)
 	if err != nil {
+		if le := classifyShareError(err); le != err {
+			return res, le
+		}
 		return res, fmt.Errorf("获取分享凭证失败: %w", err)
 	}
 	// Safeguard: if the save directory was deleted manually, recreate it and
@@ -372,10 +428,13 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	}
 	entries, err := q.ListShare(ctx, link.PwdID, stoken, link.PdirFID)
 	if err != nil {
+		if le := classifyShareError(err); le != err {
+			return res, le
+		}
 		return res, fmt.Errorf("读取分享目录失败: %w", err)
 	}
 	if len(entries) == 0 {
-		return res, errors.New("分享内容为空或已失效")
+		return res, &LinkInvalidError{Reason: "所选链接目录为空"}
 	}
 	selFIDs := map[string]bool{}
 	selPaths := map[string]bool{}
@@ -428,12 +487,19 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			visited[root.FID] = true
 			entries, err = q.ListShare(ctx, link.PwdID, stoken, root.FID)
 			if err != nil {
+				if le := classifyShareError(err); le != err {
+					return res, le
+				}
 				return res, fmt.Errorf("读取分享目录失败: %w", err)
+			}
+			if len(entries) == 0 {
+				return res, &LinkInvalidError{Reason: "所选链接目录为空"}
 			}
 		}
 	}
 
 	var files []shareFile
+	sawAnyFile := false
 	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error
 	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error {
 		for _, e := range list {
@@ -489,6 +555,9 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				visited[e.FID] = true
 				sub, err := q.ListShare(ctx, link.PwdID, stoken, e.FID)
 				if err != nil {
+					if le := classifyShareError(err); le != err {
+						return le
+					}
 					return fmt.Errorf("读取分享子目录「%s」失败: %w", e.Name, err)
 				}
 				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirInherited, dirSeason); err != nil {
@@ -499,6 +568,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			if selectionActive && !inherited && !isSel {
 				continue
 			}
+			sawAnyFile = true
 			if !matchExtensions(e.Name, t.Extensions) {
 				continue
 			}
@@ -530,6 +600,9 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	_ = rootInherited
 	if err := walk(entries, "", "", flattenSelected || !selectionActive && flatten, -1); err != nil {
 		return res, err
+	}
+	if !sawAnyFile {
+		return res, &LinkInvalidError{Reason: "所选链接目录为空"}
 	}
 	_ = rootInherited
 	if selectionActive {

@@ -159,5 +159,15 @@ func TestIntegrationAPIAndExternalGate(t *testing.T) {
 	if r := authReq("DELETE", "/api/integration/v1/progress/share-1", ""); r.Code != http.StatusNotFound {
 		t.Fatalf("delete missing = %d", r.Code)
 	}
+
+	// New gate progress / cleanup endpoints reject paths outside the job root.
+	r = authReq("GET", "/api/integration/v1/jobs/"+itoa(jobID)+"/gate-progress?sourcePath=/other", "")
+	if r.Code != http.StatusBadRequest {
+		t.Fatalf("gate-progress outside root = %d %s", r.Code, r.Body.String())
+	}
+	r = authReq("POST", "/api/integration/v1/jobs/"+itoa(jobID)+"/cleanup-source", `{"sourcePath":"/other","expectedEpisodes":1}`)
+	if !strings.Contains(r.Body.String(), "不在任务源目录") {
+		t.Fatalf("cleanup-source outside root = %d %s", r.Code, r.Body.String())
+	}
 	_ = st
 }

@@ -16,12 +16,6 @@
     overviewTimer: null,
     statsAt: 0,
     browse: null,
-    // Per-job file queue UI state survives the 4s polling re-render.
-    expandedJobs: {},
-    queueTab: {},
-    stoppingFiles: {},
-    resumingFiles: {},
-    lastItems: {},
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     accounts: [],
     tianyiAccount: null,
@@ -124,7 +118,7 @@
   function statusLabel(s) {
     return ({
       running: '运行中', paused: '已停止', success: '成功', partial: '部分失败', failed: '失败',
-      canceled: '已停止', skipped: '跳过', queued: '等待中', retrying: '等待重试',
+      canceled: '已停止', skipped: '跳过', queued: '等待中',
     }[s] || s || '—');
   }
 
@@ -168,7 +162,7 @@
     $('#loginPage').classList.add('hidden');
     $('#app').classList.remove('hidden');
     refreshOverview();
-    loadJobs();
+    loadRunFilterJobs();
     startOverviewTimers();
   }
 
@@ -213,7 +207,6 @@
     state.view = view;
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
     $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-    if (view === 'jobs') loadJobs();
     if (view === 'runs') loadRuns();
     if (view === 'accounts') loadAccounts();
     if (view === 'settings') loadSettings();
@@ -272,7 +265,7 @@
   // renderFiles renders the per-file live progress rows of a running job, so
   // parallel transfers show every file instead of only the last one updated.
   function renderFiles(files) {
-    const list = (files || []).filter(f => f.status === 'running' || f.status === 'retrying' || f.status === 'failed');
+    const list = (files || []).filter(f => f.status === 'running' || f.status === 'failed');
     if (list.length < 2) return '';
     return `<div class="file-rows">` + list.map(f => {
       const pct = Math.max(0, Math.min(100, f.progress || 0));
@@ -281,7 +274,7 @@
       if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
       const state = f.status === 'failed'
         ? '<span class="speed-badge rapid">失败</span>'
-        : (f.status === 'retrying' ? '⏳ 等待重试' : phaseLabel(f.phase));
+        : phaseLabel(f.phase);
       const stall = f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : '';
       return `<div class="file-row${f.status === 'failed' ? ' bad' : ''}">
         <div class="file-row-head">
@@ -354,7 +347,6 @@
     stopOverviewTimers();
     state.overviewTimer = setInterval(() => {
       if (state.view === 'overview') refreshOverview(false);
-      else if (state.view === 'jobs') loadJobs();
       else if (state.view === 'runs') loadRuns();
     }, 4000);
   }
@@ -363,22 +355,12 @@
     state.overviewTimer = null;
   }
 
-  // ---------- jobs ----------
-  async function loadJobs() {
+  // ---------- jobs (run filter) ----------
+  async function loadRunFilterJobs() {
     try {
-      state.jobs = await api('/api/jobs');
-      renderJobs();
+      state.jobs = (await api('/api/jobs')) || [];
       syncRunFilter();
-    } catch (err) {
-      toast(err.message, true);
-    }
-  }
-
-  function scheduleLabel(j) {
-    if (j.triggerMode === 'interval') {
-      return j.intervalMinutes === 0 ? '全天不间断监控' : `每 ${j.intervalMinutes} 分钟`;
-    }
-    return j.cron || '不定时';
+    } catch (_) {}
   }
 
   function fmtSpeed(bps) {
@@ -425,221 +407,6 @@
     }
     return '定时调用';
   }
-
-  const FILE_QUEUE_TABS = [
-    // paused: stopped in place — keeps its row here so 续传 is one click away.
-    { key: 'running', label: '进行中', statuses: ['running', 'paused', 'retrying'] },
-    { key: 'queued', label: '等待中', statuses: ['queued'] },
-    { key: 'success', label: '成功', statuses: ['success'] },
-    { key: 'failed', label: '失败', statuses: ['failed'] },
-    { key: 'other', label: '其他', statuses: ['skipped', 'canceled', 'cancelled', 'stopped'] },
-  ];
-
-  function fileQueueTab(status) {
-    const st = String(status || '');
-    const tab = FILE_QUEUE_TABS.find(t => t.statuses.includes(st));
-    return tab ? tab.key : 'other';
-  }
-
-  function defaultQueueTab(files) {
-    const counts = {};
-    (files || []).forEach(f => {
-      const key = fileQueueTab(f.status);
-      counts[key] = (counts[key] || 0) + 1;
-    });
-    if (counts.running) return 'running';
-    const first = FILE_QUEUE_TABS.find(t => counts[t.key]);
-    return first ? first.key : 'running';
-  }
-
-  function historyFiles(items) {
-    return (items || []).map(it => ({
-      name: it.name,
-      path: it.sourcePath || it.name,
-      size: it.size,
-      progress: it.progress || 0,
-      status: it.status,
-      rapid: it.rapid,
-      downSpeed: it.downloadSpeed || 0,
-      upSpeed: it.uploadSpeed || 0,
-      detail: it.error || '',
-      eta: -1,
-      phase: '',
-    }));
-  }
-
-  async function ensureLastItems(runId) {
-    if (!runId || state.lastItems[runId]) return;
-    state.lastItems[runId] = { loading: true, items: [] };
-    try {
-      const items = (await api(`/api/runs/${runId}/items`)) || [];
-      state.lastItems[runId] = { loading: false, items };
-    } catch (err) {
-      state.lastItems[runId] = { loading: false, items: [], error: err.message || '加载失败' };
-    }
-    if (state.view === 'jobs') renderJobs();
-  }
-
-  function renderQueueRow(job, f) {
-    const pct = Math.max(0, Math.min(100, f.progress || 0));
-    const speeds = [];
-    if (f.downSpeed > 0) speeds.push(`⬇ ${fmtSpeed(f.downSpeed)}`);
-    if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
-    const group = fileQueueTab(f.status);
-    const paused = f.status === 'paused';
-    const retrying = f.status === 'retrying';
-    const stateText = group === 'running'
-      ? (paused ? '已停止' : (retrying ? '⏳ 等待重试' : (phaseLabel(f.phase) || '传输中')))
-      : statusLabel(f.status);
-    const path = f.path || f.name;
-    const key = job.id + '|' + path;
-    const stopping = !!state.stoppingFiles[key];
-    const resuming = !!state.resumingFiles[key];
-    const stopBtn = '';
-    const badgeClass = group === 'running' ? ((paused || retrying) ? 'paused' : 'running')
-      : group === 'success' ? 'success'
-        : group === 'failed' ? 'failed'
-          : (f.status === 'canceled' ? 'canceled' : 'skipped');
-    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}${retrying ? ' retrying' : ''}">
-      <div class="file-row-head">
-        <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
-        <span class="file-row-actions">
-          <span class="badge ${badgeClass}">${esc(paused ? '已停止' : (retrying ? '等待重试' : statusLabel(f.status)))}</span>
-          <span class="file-pct">${pct}%</span>
-          ${stopBtn}
-        </span>
-      </div>
-      <div class="progress thin"><i style="width:${pct}%"></i></div>
-      <div class="file-row-meta">${stateText} ${speeds.join(' ')}${f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : ''}${f.eta >= 0 ? etaText(f.eta) : ''}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
-    </div>`;
-  }
-
-  function renderFileQueue(job, files, opts = {}) {
-    if (!state.expandedJobs[job.id]) return '';
-    if (opts.loading) {
-      return `<div class="job-queue"><div class="queue-empty muted small">加载文件记录中…</div></div>`;
-    }
-    if (opts.error) {
-      return `<div class="job-queue"><div class="queue-empty muted small">加载文件记录失败：${esc(opts.error)}</div></div>`;
-    }
-    const list = files || [];
-    const counts = {};
-    list.forEach(f => {
-      const key = fileQueueTab(f.status);
-      counts[key] = (counts[key] || 0) + 1;
-    });
-    let tab = state.queueTab[job.id];
-    if (!tab || !FILE_QUEUE_TABS.some(t => t.key === tab)) {
-      tab = defaultQueueTab(list);
-      state.queueTab[job.id] = tab;
-    }
-    const tabs = FILE_QUEUE_TABS.map(t => `<button type="button" class="queue-tab${t.key === tab ? ' active' : ''}" data-action="queue-tab" data-queue-tab="${t.key}" data-id="${job.id}">${t.label} <b>${counts[t.key] || 0}</b></button>`).join('');
-    const shown = list.filter(f => fileQueueTab(f.status) === tab);
-    const body = shown.length
-      ? `<div class="file-rows">${shown.map(f => renderQueueRow(job, f)).join('')}</div>`
-      : `<div class="queue-empty muted small">暂无该状态文件</div>`;
-    // data-qid: 轮询重渲染时按任务恢复队列内滚动位置（4 秒一次的全量重建
-    // 会把滚动条弹回顶部，长队列里「重置记录/删除」按钮因此永远够不着）。
-    return `<div class="job-queue" data-qid="${job.id}"><div class="queue-tabs">${tabs}</div>${body}</div>`;
-  }
-
-  function renderJobs() {
-    const box = $('#jobsList');
-    if (!state.jobs.length) {
-      box.innerHTML = `<div class="card empty-state">还没有任务。点击右上角「新建任务」，把夸克目录同步到天翼。</div>`;
-      return;
-    }
-    // 轮询全量重建会重置滚动：先记下窗口与各展开队列的滚动位置，重建后恢复。
-    const pageY = window.scrollY;
-    const qScrolls = {};
-    box.querySelectorAll('.job-queue[data-qid]').forEach(q => { qScrolls[q.dataset.qid] = q.scrollTop; });
-    box.innerHTML = state.jobs.map(j => {
-      const last = j.lastRun;
-      const expanded = !!state.expandedJobs[j.id];
-      let queueHtml = '';
-      if (expanded) {
-        if (j.running && j.live) {
-          queueHtml = renderFileQueue(j, j.live.files || []);
-        } else if (last) {
-          const cache = state.lastItems[last.id];
-          if (!cache) {
-            ensureLastItems(last.id);
-            queueHtml = renderFileQueue(j, [], { loading: true });
-          } else if (cache.loading) {
-            queueHtml = renderFileQueue(j, [], { loading: true });
-          } else if (cache.error) {
-            queueHtml = renderFileQueue(j, [], { error: cache.error });
-          } else {
-            queueHtml = renderFileQueue(j, historyFiles(cache.items));
-          }
-        } else {
-          queueHtml = renderFileQueue(j, []);
-        }
-      }
-      return `<div class="job-card">
-        <div>
-          <div class="job-title">
-            ${esc(j.name)}
-            ${badge(j.running ? 'running' : (last ? last.status : ''))}
-            ${j.paused && !j.running ? '<span class="badge partial">⏸ 已暂停</span>' : ''}
-            ${j.enabled && !j.paused ? `<span class="badge">${triggerLabel(j)}已启用</span>` : ''}
-            ${!j.enabled && !j.paused ? '<span class="badge">手动</span>' : ''}
-          </div>
-          <div class="job-paths">
-            <div><b>夸克</b> ${esc(j.sourcePath)}</div>
-            <div><b>天翼</b> ${esc(j.targetPath)}</div>
-          </div>
-          <div class="job-meta">
-            <span>⏱ ${esc(scheduleLabel(j))}</span>
-            <span>🧵 ${j.threads} 线程</span>
-            <span>🧩 ${j.fileParallel || 4} 并行文件</span>
-            <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
-            <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
-            ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
-            ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
-            ${j.externalGate ? '<span>🔒 外部追更门控</span>' : ''}
-            ${(j.externalProgress || []).map(p => `<span>📈 ${esc(p.name || p.externalId)}：${p.status === 'complete' ? '追更完成' : (p.savedEpisodes + '/' + (p.totalEpisodes || '?'))}${p.totalEpisodes ? ' 集' : ''}</span>`).join('')}
-          </div>
-          ${j.running && j.live ? `<div class="live-row">
-              <div class="progress" style="max-width:420px"><i style="width:${j.live.progress}%"></i></div>
-              ${speedBadge(j.live)}
-            </div>
-            <div class="muted small">${phaseLabel(j.live.phase)} ${esc(j.live.current || '')} · ${j.live.progress}%${etaText(j.live.eta)}</div>` : ''}
-          <div class="queue-toggle-row">
-            <button class="btn small ghost" data-action="toggle-queue" data-id="${j.id}">${expanded ? '收起文件队列' : '展开文件队列'}</button>
-          </div>
-          ${queueHtml}
-        </div>
-      </div>`;
-    }).join('');
-    // 恢复滚动位置（见上）：窗口 + 每个展开队列内部。
-    box.querySelectorAll('.job-queue[data-qid]').forEach(q => {
-      const v = qScrolls[q.dataset.qid];
-      if (v) q.scrollTop = v;
-    });
-    if (pageY) window.scrollTo(0, pageY);
-  }
-
-  on('#jobsList', 'click', async e => {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    const id = Number(btn.dataset.id);
-    const job = state.jobs.find(j => j.id === id);
-    if (btn.dataset.action === 'toggle-queue') {
-      if (state.expandedJobs[id]) {
-        delete state.expandedJobs[id];
-      } else {
-        state.expandedJobs[id] = true;
-        if (job && !job.running && job.lastRun) ensureLastItems(job.lastRun.id);
-      }
-      renderJobs();
-      return;
-    }
-    if (btn.dataset.action === 'queue-tab') {
-      state.queueTab[id] = btn.dataset.queueTab;
-      renderJobs();
-    }
-  });
 
   // ---------- runs ----------
   function syncRunFilter() {

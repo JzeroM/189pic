@@ -116,55 +116,46 @@ func TestPerJobFileParallelUI(t *testing.T) {
 			t.Fatalf("transfer index.html must not contain job creation UI %q", unwanted)
 		}
 	}
-	for _, want := range []string{"任务监控", "只读", "工作台"} {
+	for _, want := range []string{"工作台"} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("transfer index.html missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`data-view="jobs"`, `id="view-jobs"`, `id="jobsList"`, "任务监控"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("transfer index.html must not contain job monitor %q", unwanted)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(js), "$('#jobFileParallel')") || strings.Contains(string(js), "openJobModal") {
-		t.Fatal("transfer app.js must not reference the removed job editor")
+	for _, unwanted := range []string{"$('#jobFileParallel')", "openJobModal", "loadJobs", "renderJobs", "expandedJobs", "FILE_QUEUE_TABS", "renderFileQueue", "renderQueueRow", "data-action=\"toggle-queue\"", "data-action=\"queue-tab\""} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js must not reference removed job monitor/editor %q", unwanted)
+		}
 	}
 }
 
-// TestFileQueueUI pins the read-only expandable per-job file queue: status
-// tabs with counts remain, while stop/resume/run/edit/delete actions moved to
-// the workbench and must not be present here.
+// TestFileQueueUI pins that the task monitor and its file queue were removed
+// from the transfer module and migrated to the workbench.
 func TestFileQueueUI(t *testing.T) {
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"data-action=\"toggle-queue\"",
-		"展开文件队列",
-		"收起文件队列",
-		"data-action=\"queue-tab\"",
-		"进行中",
-		"等待中",
-		"暂无该状态文件",
-		"ensureLastItems",
-		"defaultQueueTab",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
-		}
-	}
-	for _, unwanted := range []string{"data-action=\"stop-file\"", "data-action=\"resume-file\"", "data-action=\"run\"", "data-action=\"stop\"", "data-action=\"edit\"", "data-action=\"delete\"", "/api/jobs/${id}/run"} {
+	for _, unwanted := range []string{"toggle-queue", "queue-tab", "FILE_QUEUE_TABS", "renderFileQueue", "ensureLastItems", "defaultQueueTab", "当前任务监控", "任务监控"} {
 		if strings.Contains(string(js), unwanted) {
-			t.Fatalf("transfer app.js must not contain job control action %q", unwanted)
+			t.Fatalf("transfer app.js must not contain removed queue code %q", unwanted)
 		}
 	}
 	css, err := uiFS.ReadFile("ui/style.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".job-queue", ".queue-tabs", ".queue-tab", ".file-stop-btn", ".file-resume-btn", ".badge.paused"} {
-		if !strings.Contains(string(css), want) {
-			t.Fatalf("style.css missing %q", want)
+	for _, unwanted := range []string{".job-queue", ".queue-tabs", ".queue-tab", ".file-stop-btn", ".file-resume-btn"} {
+		if strings.Contains(string(css), unwanted) {
+			t.Fatalf("transfer style.css must not retain queue-only style %q", unwanted)
 		}
 	}
 }
@@ -213,25 +204,13 @@ func TestTransferSettingsRemovedNetworkAndWashConfig(t *testing.T) {
 }
 
 func TestIncludeRulesUI(t *testing.T) {
-	// Job editing fields moved to the workbench; the transfer monitor still
-	// displays the include rules of existing jobs.
+	// Job editing fields moved to the workbench; transfer monitor was removed.
 	html, err := uiFS.ReadFile("ui/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(html), "jobIncludeRules") {
 		t.Fatal("transfer index.html must not contain job editing fields")
-	}
-	js, err := uiFS.ReadFile("ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
-		}
 	}
 }
 
@@ -254,10 +233,8 @@ func TestFilePhaseLabelsUI(t *testing.T) {
 			t.Fatalf("app.js missing %q", want)
 		}
 	}
-	// Both renderers must honour the flag: the overview card rows and the
-	// expandable file queue.
-	if strings.Count(string(js), "f.stalled") < 2 {
-		t.Fatal("both renderFiles and renderQueueRow must render the stall badge")
+	if strings.Count(string(js), "f.stalled") < 1 {
+		t.Fatal("renderFiles must render the stall badge")
 	}
 }
 
@@ -285,43 +262,15 @@ func TestTransferSettingsPageOnlyKeepsNodeLocalItems(t *testing.T) {
 	}
 }
 
-// TestFileQueueMobileUI pins the phone adaptation of the file queue (phones
-// could not use it: the meta line truncated the queue hint / retry reasons,
-// long names squeezed to a few characters, and 100+ rows made the card
-// endless) plus the scroll-preservation against the 4s full re-render.
+// TestFileQueueMobileUI pins that transfer-side queue DOM hooks are gone;
+// the workbench owns the migrated queue and pagination UI.
 func TestFileQueueMobileUI(t *testing.T) {
-	css, err := uiFS.ReadFile("ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		// 队列限高内滚（桌面 420px / 手机 60vh）
-		"max-height: 420px; overflow-y: auto;",
-		".job-queue { max-height: 60vh; }",
-		// 文件名拿满整行再省略
-		".file-row-head .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }",
-		// 手机端：提示/失败原因换行可见（单行省略会截掉关键信息）
-		".file-row-meta { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }",
-		".file-row-head { flex-wrap: wrap; row-gap: 4px; }",
-	} {
-		if !strings.Contains(string(css), want) {
-			t.Fatalf("style.css missing %q", want)
-		}
-	}
-
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		// 队列容器带任务标识 + 重渲染时保存/恢复滚动位置
-		`<div class="job-queue" data-qid="${job.id}">`,
-		"qScrolls[q.dataset.qid]",
-		"window.scrollTo(0, pageY)",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
-		}
+	if strings.Contains(string(js), "data-qid=") || strings.Contains(string(js), "qScrolls") {
+		t.Fatal("transfer app.js must not keep job queue scroll hooks")
 	}
 }
 
@@ -344,24 +293,15 @@ func TestTransferIntegrationUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"/api/integration/token", "externalProgress"} {
+	for _, want := range []string{"/api/integration/token"} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
 		}
 	}
+	if strings.Contains(string(js), "externalProgress") {
+		t.Fatal("transfer app.js must not render removed job monitor external progress")
+	}
 	if strings.Contains(string(js), "/api/shares") || strings.Contains(string(js), "/api/rename/preview") {
 		t.Fatal("transfer UI must not embed the standalone share module")
-	}
-}
-
-func TestRetryStateUI(t *testing.T) {
-	js, err := uiFS.ReadFile("ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"retrying: '等待重试'", "f.status === 'retrying'", "statuses: ['running', 'paused', 'retrying']"} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("retry state UI missing %q", want)
-		}
 	}
 }

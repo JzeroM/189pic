@@ -235,6 +235,7 @@
           <span class="muted small">支持 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周）；<code>?</code> 等同 <code>*</code>；支持 @hourly/@daily。</span>
           <p id="shareCronErr" class="error-text"></p>
         </div>
+        <label class="field"><span>最大更新时长（天，默认 7）</span><input id="shareMaxUpdateDays" type="number" min="1" max="365" value="7"><span class="muted small">超过该天数没有新集更新，按链接失效处理</span></label>
         <label class="field span2"><span>分享链接（可带 ?pwd=提取码）</span><div class="input-row"><input id="shareUrl" required placeholder="https://pan.quark.cn/s/xxxx"><input id="sharePasscode" placeholder="提取码（可选）" style="max-width:150px"><button type="button" id="loadShareBtn" class="btn ghost small">读取分享</button></div></label>
       </div>
       <div class="field span2" style="margin-top:10px">
@@ -253,7 +254,7 @@
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>
         <div class="field span2"><div id="shareTempTags" class="share-chips"></div></div>
-        <label class="field"><span>关联传输任务（跨 VPS 聚合，追更完成控制删源）</span><select id="shareTransferJob"><option value="0">不关联</option></select></label>
+        <div class="field span2 muted small">追更门控无需手动关联：工作台会按保存目录自动匹配所有节点上开启「外部追更门控」的传输任务，并按季校验 CAS 后清理夸克源文件。</div>
         <label class="check"><input id="shareEnabled" type="checkbox" checked><span>启用定时追更</span></label>
       </div>
       <p id="shareFormError" class="error-text"></p>

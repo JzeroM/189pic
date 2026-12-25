@@ -741,7 +741,7 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .confirm-body { display:flex; gap:14px; align-items:flex-start; padding:4px 0; }
 .confirm-icon { flex:0 0 38px; width:38px; height:38px; border-radius:999px; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:800; background:#eef4ff; color:#2f5fb3; }
 .confirm-icon.danger { background:#fdecec; color:#c93434; }
-.confirm-message { margin:0; font-size:14px; line-height:1.65; color:var(--text); word-break:break-word; }
+.confirm-message { margin:0; font-size:14px; line-height:1.65; color:var(--text); word-break:break-word; white-space:pre-line; }
 #confirmSub { margin:6px 0 0; }
 .acct-card.default-account { border-color:var(--primary); box-shadow:0 0 0 2px rgba(15,157,138,.1); }
 .badge.default-account { background:#e3f6f2; color:#0b7d6e; font-weight:700; }
@@ -749,3 +749,22 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 [data-theme="dark"] .confirm-icon { background:#182f50; color:#8cb9ff; }
 [data-theme="dark"] .confirm-icon.danger { background:#4a2020; color:#ff9b9b; }
 [data-theme="dark"] .badge.default-account { background:#12352f; color:#62d8c4; }
+
+/* ---------- workbench file queue pagination ---------- */
+.queue-pager { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; padding-top:10px; border-top:1px dashed var(--line); }
+.queue-page-nav { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.queue-pager .input.compact, .queue-page-size { width:auto; min-width:64px; padding:4px 6px; font-size:12px; }
+.queue-page-input { width:64px !important; min-width:56px !important; text-align:center; }
+@media (max-width: 560px) {
+  .queue-pager { align-items:flex-start; }
+  .queue-page-nav { width:100%; justify-content:space-between; }
+}
+
+/* ---------- share link invalid / update / cleanup ---------- */
+.share-card.link-invalid { border-color:#e59a9a; box-shadow:0 0 0 2px rgba(201,52,52,.12); }
+.link-invalid-warning { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:6px 0; padding:9px 11px; border:1px solid #f0b4b4; border-radius:9px; background:#fdecec; color:#a92f2f; font-size:12.5px; font-weight:650; line-height:1.5; }
+.link-invalid-warning .btn { padding:4px 9px; font-size:11.5px; }
+[data-theme="dark"] .share-card.link-invalid { border-color:#7a3b3b; }
+[data-theme="dark"] .link-invalid-warning { background:#3a1f22; border-color:#6a3535; color:#ff9a9a; }
+.badge.link_invalid { background:#fdecec; color:#b93030; font-weight:700; }
+[data-theme="dark"] .badge.link_invalid { background:#43201f; color:#ff9a9a; }

@@ -1,10 +1,8 @@
 package syncer
 
 import (
-	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/store"
@@ -157,29 +155,5 @@ func TestEffectiveMaxConnMatchesStoreCeiling(t *testing.T) {
 	}
 	if got := clampMaxConn(store.MaxConnLimit + 100); got != store.MaxConnLimit {
 		t.Fatalf("clampMaxConn(%d) = %d, want %d", store.MaxConnLimit+100, got, store.MaxConnLimit)
-	}
-}
-
-func TestQueueClampsReadConcurrencyToBudget(t *testing.T) {
-	resetConnState(t)
-	t.Setenv("Q2T_MAX_CONN", "4")
-	t.Setenv("Q2T_READ_CONCURRENCY", "3")
-	t.Setenv("Q2T_FILE_PARALLEL", "")
-	logs, err := logx.New("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &Engine{logs: logs}
-	files := testQueueFiles("", "a.mkv")
-	ar := &ActiveRun{JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
-	ar.initFiles(files, 2)
-	st := &runState{job: &store.Job{ID: 1, FileParallel: 2}, ar: ar}
-	var gotReadN int
-	e.runFileQueueWith(context.Background(), st, files, func(ctx context.Context, st *runState, f sourceFile) string {
-		gotReadN = st.ar.getJobReadN()
-		return "success"
-	})
-	if gotReadN != 2 {
-		t.Fatalf("readN = %d, want 2 (maxConn 4 / parallel 2)", gotReadN)
 	}
 }

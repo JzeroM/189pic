@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -106,4 +107,14 @@ func (s *Store) IsDone(jobID int64, srcPath string, size, srcUpdated int64) (boo
 		return false, err
 	}
 	return true, nil
+}
+
+// CountDoneUnder counts distinct CAS-completed source paths of a job under a
+// directory prefix (used for gate progress after source files were cleaned).
+func (s *Store) CountDoneUnder(jobID int64, dirPath string) (int, error) {
+	prefix := "/" + strings.Trim(strings.TrimSpace(dirPath), "/")
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(DISTINCT src_path) FROM done WHERE job_id=? AND src_path LIKE ?`,
+		jobID, prefix+"/%").Scan(&n)
+	return n, err
 }

@@ -172,9 +172,6 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		if ctx.Err() == nil && job.DeleteSource && job.CleanupDirs && !job.ExternalGate {
 			e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
 		}
-		if ctx.Err() == nil && job.ExternalGate {
-			e.cleanupExternalForJob(ctx, job)
-		}
 		return
 	}
 
@@ -186,12 +183,8 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	// Bottom-up source folder cleanup (simple deterministic mode). External
 	// gated jobs instead delete only CAS-completed files once a linked share
 	// task reports complete.
-	if ctx.Err() == nil {
-		if job.ExternalGate {
-			e.cleanupExternalForJob(ctx, job)
-		} else if job.DeleteSource && job.CleanupDirs {
-			e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
-		}
+	if ctx.Err() == nil && !job.ExternalGate && job.DeleteSource && job.CleanupDirs {
+		e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
 	}
 }
 
@@ -430,7 +423,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			_ = e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), casName)
 		}
 		e.logs.Info(ar.RunID, "跳过（目标已有 CAS）：%s", f.src)
-		if job.DeleteSource {
+		if job.DeleteSource && !job.ExternalGate {
 			if derr := st.q.Delete(ctx, f.entry.FID); derr != nil {
 				e.logs.Warn(ar.RunID, "跳过处理，但删除夸克源文件失败 %s: %v", f.entry.Name, derr)
 			} else {

@@ -42,7 +42,6 @@
     </div>
     <nav class="tabs">
       <button class="tab active" data-view="overview">概览</button>
-      <button class="tab" data-view="jobs">任务监控</button>
       <button class="tab" data-view="runs">运行记录</button>
       <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="settings">设置</button>
@@ -106,17 +105,6 @@
       </div>
     </section>
 
-    <section id="view-jobs" class="view">
-      <div class="section-head">
-        <div>
-          <h2>任务监控</h2>
-          <p class="muted">任务由工作台统一创建与调度，本页仅展示执行状态与进度（只读）。</p>
-        </div>
-      </div>
-      <div class="banner warn">任务创建、编辑、运行/停止与删除已迁移到「189pic 工作台」；本传输模块仅负责执行与监控。</div>
-      <div id="jobsList" class="jobs-list"></div>
-    </section>
-
     <section id="view-runs" class="view">
       <div class="section-head">
         <div>
@@ -155,7 +143,7 @@
       <div class="settings-grid">
         <div class="card">
           <div class="card-head">控制台接口</div>
-          <p class="muted small">工作台（控制台）通过该 Token 连接本传输模块：管理节点上的传输任务、账号与目录浏览，上报追更进度，并在追更完成后控制源清理。请妥善保管 Token，跨设备或公网访问建议使用 HTTPS。</p>
+          <p class="muted small">工作台（控制台）通过该 Token 连接本传输模块：管理节点上的传输任务、账号与目录浏览，并在追更完成后下发按季门控清理。请妥善保管 Token，跨设备或公网访问建议使用 HTTPS。</p>
           <label class="field">
             <span>集成 Token（HTTP Authorization: Bearer）</span>
             <input id="integrationToken" type="text" readonly placeholder="尚未生成">
@@ -163,7 +151,7 @@
           <div class="row">
             <button id="generateIntegrationTokenBtn" class="btn primary" type="button">生成 / 重置 Token</button>
           </div>
-          <p class="muted small">在工作台「传输节点」中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后只清理已有 CAS 的源文件与空目录。</p>
+          <p class="muted small">在工作台「传输节点」中填写本模块地址与该 Token；开启「外部追更门控」的传输任务会在追更进行中保留夸克源，完成后由工作台按季校验并清理已有 CAS 的源文件与空目录。</p>
         </div>
 
         <div class="card">

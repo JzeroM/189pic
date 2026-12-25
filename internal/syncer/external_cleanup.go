@@ -10,25 +10,12 @@ import (
 	"github.com/JzeroM/189pic/internal/store"
 )
 
-// cleanupExternalForJob runs controlled source cleanup for every complete
-// external progress report linked to a job. It is a no-op for non-gated jobs.
+// cleanupExternalForJob is deprecated: gate cleanup is now driven by the
+// workbench through CleanupSeasonSource (per-season strict CAS validation).
+// Kept as a no-op for compatibility with older callers/tests.
 func (e *Engine) cleanupExternalForJob(ctx context.Context, job *store.Job) {
-	if job == nil || !job.ExternalGate || !job.DeleteSource {
-		return
-	}
-	list, err := e.st.ExternalProgressForJob(job.ID)
-	if err != nil {
-		e.logs.Warn(0, "外部门控：读取追更进度失败: %v", err)
-		return
-	}
-	for _, p := range list {
-		if p.Status != "complete" {
-			continue
-		}
-		if _, _, err := e.cleanupExternalSource(ctx, job, p.SourcePath); err != nil {
-			e.logs.Warn(0, "外部门控清理「%s」失败: %v", p.SourcePath, err)
-		}
-	}
+	_ = ctx
+	_ = job
 }
 
 // CleanupExternalSource is the integration entry point: when a share task

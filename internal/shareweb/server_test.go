@@ -58,6 +58,28 @@ func newTestShareServer(t *testing.T) (*Server, *store.Store, http.Handler, *htt
 	return srv, st, handler, ck
 }
 
+func waitShareIdle(t *testing.T, h http.Handler, ck *http.Cookie, id int64) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		req := httptest.NewRequest("GET", "/api/shares", nil)
+		req.AddCookie(ck)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var list []map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &list)
+		for _, tsk := range list {
+			if int64(tsk["id"].(float64)) == id && tsk["running"] == false && tsk["lastCheckAt"].(float64) > 0 {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("share task %d did not finish first check: %s", id, rec.Body.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func doJSONTest(t *testing.T, h http.Handler, method, path, body string, ck *http.Cookie) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -198,6 +220,7 @@ func TestShareTaskAPICRUDAndTMDBFields(t *testing.T) {
 		t.Fatalf("create = %d %v", rec.Code, body)
 	}
 	id := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, id)
 
 	req, _ := http.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)
@@ -222,6 +245,7 @@ func TestShareTaskAPICRUDAndTMDBFields(t *testing.T) {
 		t.Fatalf("progress = %v", prog)
 	}
 
+	waitShareIdle(t, handler, ck, id)
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
 		"name":"改名","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/新","extensions":"mp4","intervalMinutes":15,"enabled":false,
 		"tmdbId":66732,"tmdbMediaType":"tv","tmdbTitle":"怪奇物语","tmdbSeasons":[{"seasonNumber":2,"episodeCount":9}]
@@ -233,6 +257,7 @@ func TestShareTaskAPICRUDAndTMDBFields(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("complete = %d %v", rec.Code, rec.Body.String())
 	}
+	waitShareIdle(t, handler, ck, id)
 	req, _ = http.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)
 	r = httptest.NewRecorder()
@@ -337,7 +362,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="quarkAccounts"`, `id="addQuarkAccountBtn"`, `id="accountModal"`, `id="confirmModal"`, `id="confirmOkBtn"`, `id="confirmCancelBtn"`,
 		`id="nodesList"`, `id="addNodeBtn"`, `id="nodeModal"`, `id="remoteDirModal"`, `id="jobRunsModal"`,
 		`id="sharePickerModal"`, `id="pickerList"`, `id="pickerSelectedList"`, `id="openSharePickerBtn"`, `id="pickerOnlyDirsBtn"`, `id="pickerConfirmBtn"`, `id="loadShareBtn"`, `id="tmdbSearchBtn"`, `id="tmdbSelected"`,
-		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`,
+		`id="shareSavePath"`, `data-dirpick="shareSavePath"`, `id="dirModal"`, `id="shareQuarkAccount"`, `id="shareMaxUpdateDays"`, `id="shareMaxUpdateDays" type="number"`,
 		`id="dirNewBtn"`, `id="dirRenameCurrentBtn"`, `id="shareViewList"`, `id="shareViewCard"`,
 		`id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`,
@@ -350,12 +375,13 @@ func TestShareModuleUI(t *testing.T) {
 		"工作台本地夸克账号仅用于分享转存", "夸克网盘账号（工作台本地）", "+ 添加本地夸克账号", "用于分享转存读取分享、保存文件",
 		"账号在该传输模块的「账号管理」中维护", "切换节点会重新读取该节点账号",
 		`<div class="field span2 hidden" id="jobCronField">`, `id="confirmModal"`, `id="confirmOkBtn"`,
+		"追更门控无需手动关联", "自动匹配所有节点上开启「外部追更门控」的传输任务",
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("share index.html missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="tianyiAccounts"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="tianyiLoginModal"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="legacy-node-box"`, `id="transferUrl"`, `id="transferToken"`, `id="saveTransferBtn"`, `id="testTransferBtn"`, "跟随全局 cron 定时", "旧版单节点连接"} {
+	for _, unwanted := range []string{`data-view="rename"`, "批量重命名", `id="renamePath"`, `id="accountScope"`, `id="accountNodeSelect"`, `id="localQuarkAccounts"`, `id="nodeQuarkAccounts"`, `id="nodeTianyiAccounts"`, `id="tianyiAccounts"`, `id="addTianyiAccountBtn"`, `id="accountTarget"`, `id="tianyiLoginModal"`, `id="addLocalQuarkBtn"`, `id="addNodeQuarkBtn"`, `id="addNodeTianyiBtn"`, `id="legacy-node-box"`, `id="transferUrl"`, `id="transferToken"`, `id="saveTransferBtn"`, `id="testTransferBtn"`, "跟随全局 cron 定时", "旧版单节点连接", `id="shareTransferJob"`, "关联传输任务（跨 VPS 聚合"} {
 		if strings.Contains(string(html), unwanted) {
 			t.Fatalf("workbench index.html must not contain removed batch rename %q", unwanted)
 		}
@@ -384,12 +410,18 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/dedupe-priority", "loadPriority", "renderPriority", "priorityTagModal", "openDirNameModal", "dirNameModal", "jobWashEnabled", "saveWashBtn", "updateTitleSourceHint",
 		"/transfer-settings", "openTransferSettingsModal", "jobModeSeg", "toggleJobMode", "data-job-mode",
 		"/api/accounts?scope=local", "设为默认", "添加本地夸克账号", "/default?scope=local", "编辑本地夸克账号", "尚未添加工作台本地夸克账号",
+		"FILE_QUEUE_TABS", "renderFileQueue", "renderQueueRow", "data-job-act=\"toggle-queue\"", "展开文件队列", "收起文件队列", "data-job-act=\"queue-tab\"",
+		"queue-pager", "data-queue-page-size", "data-queue-page-input", "第 ${from}–${to} 条 / 共 ${total} 条", "每页", "下一页", "上一页",
+		"QUEUE_PAGE_SIZES = [10, 20, 50, 100]", "q2s-queue-page-size", "state.queuePager", "queueJobKey", "nodeId + ':' + j.id",
+		"qScrolls[q.dataset.qkey]", "window.scrollTo(0, pageY)", "historyFiles", "ensureLastItems", "/api/transfer/jobs/${job.id}/runs?nodeId=${job.nodeId}", "function fmtSpeed(bps)", "function phaseLabel(phase)", "function etaText(eta)",
+		"CAS 生成 已生成 CAS", "progressBarHtml", "gateMatched", "t.casTotal", "t.casComplete", "relativeUpdateLabel", "今天更新", "天前更新",
+		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该分享任务已自动匹配门控任务", "确认完成并清理", "取消该分享任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken"} {
+	for _, unwanted := range []string{"/api/rename/preview", "/api/rename/apply", "renamePlan", "prompt(", "confirm(", "alert(", "openTianyiLogin", "/api/transfer/test", "transferUrl", "transferToken", "shareTransferJob", "loadTransferJobs"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain removed batch rename %q", unwanted)
 		}
@@ -515,6 +547,7 @@ func TestFollowSnapshotArchiveAPI(t *testing.T) {
 		t.Fatalf("create = %d %v", rec.Code, body)
 	}
 	id := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, id)
 	rec, _ = doJSONTest(t, handler, "POST", "/api/shares/"+fmt.Sprint(id)+"/complete", `{"complete":true}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("complete = %d %s", rec.Code, rec.Body.String())
@@ -533,6 +566,7 @@ func TestFollowSnapshotArchiveAPI(t *testing.T) {
 	}
 	snapID := int64(snaps[0]["id"].(float64))
 	// Delete the share task; snapshot must remain.
+	waitShareIdle(t, handler, ck, id)
 	rec, _ = doJSONTest(t, handler, "DELETE", "/api/shares/"+fmt.Sprint(id), ``, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete share = %d", rec.Code)
@@ -558,7 +592,8 @@ func TestShareMobileCSS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px", ".progress.season.big"} {
+	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px", ".progress.season.big",
+		".job-queue", ".queue-tabs", ".queue-tab", ".queue-pager", ".queue-page-input", "max-height: 420px; overflow-y: auto;", ".job-queue { max-height: 60vh; }", ".file-row-meta { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }", ".link-invalid-warning", ".badge.link_invalid"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("share style.css missing %q", want)
 		}
@@ -584,6 +619,7 @@ func TestShareScheduleAndIgnoreExtensionAPI(t *testing.T) {
 		t.Fatalf("create cron = %d %v", rec.Code, body)
 	}
 	id := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, id)
 	req, _ := http.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)
 	r := httptest.NewRecorder()
@@ -593,8 +629,8 @@ func TestShareScheduleAndIgnoreExtensionAPI(t *testing.T) {
 	if list[0]["triggerMode"] != "cron" || list[0]["cron"] != "0 */6 * * *" || list[0]["ignoreExtension"] != true {
 		t.Fatalf("task = %v", list[0])
 	}
-	if list[0]["lastCheckAt"].(float64) != 0 {
-		t.Fatalf("disabled task should not auto-run: %v", list[0])
+	if list[0]["lastCheckAt"].(float64) == 0 {
+		t.Fatalf("new task should auto-run first check: %v", list[0])
 	}
 	// explicit false accepted
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{

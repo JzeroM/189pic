@@ -47,6 +47,7 @@ type Server struct {
 
 	tmdbBase      string
 	tmdbImageBase string
+	cleanupMu     sync.Mutex
 }
 
 type shareToken struct {
@@ -68,6 +69,8 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	_ = st.EnsureBuiltinTemplates()
 	s.manager = share.New(st, logs, s.Quark)
 	s.manager.SetAccountResolver(s.QuarkFor)
+	s.manager.SetOnCheck(func(id int64) { go s.reconcileShareCleanups(id, false) })
+	go s.cleanupLoop()
 	s.routes()
 	return s
 }

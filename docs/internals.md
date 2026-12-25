@@ -99,14 +99,15 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - `internal/rename`：统一模板解析器支持 `{title}` `{year}` `{season:02}` `{episode:02}` `{episode_end:02}` `{date}` `{media_type:zh}` `{part}` `{quality}` `{release_group}` 等、`{if:变量}...{/if}` 条件块、`{{`/`}}` 转义、`{{var|default}}`?（通过 `:format|fallback` 写法）和旧变量/`$1` 正则捕获兼容。
 - 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
-- 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除任务不删除快照。
+- 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除分享任务只删除配置，保留快照、已转存记录和清理日志。
+- 分享链接失效：`share_tasks.link_invalid/link_invalid_reason/link_invalid_at` 持久化失效状态，检测跟随定时/立即/首次检查；失效条件为夸克返回链接失效类错误、所选链接目录为空、或超过 `max_update_days`（默认 7 天）无新转存；`last_new_at` 在首次创建与每次新增转存时更新，失败记录/日志保留；卡片显示相对更新天数（今天 / N 天前），编辑更换链接保存后重置基准并清除失效。
+- 工作台文件队列：从传输模块迁移到工作台任务卡片，运行中读取聚合任务的 `live.files`，已结束任务通过 `/api/transfer/jobs/{id}/runs?nodeId=` 取最近运行 `items` 并缓存；多节点用 `nodeId:jobId` 复合 key；每个任务每个页签独立分页（默认每页 10，可选 10/20/50/100，页码钳制，持久化 `q2s-queue-page-size`），轮询保持页码/页签/滚动位置。传输模块不再提供任务监控页面。
+- 追更门控：分享任务不再手工绑定节点任务；工作台通过节点 `/api/integration/v1/jobs` 按保存目录自动匹配开启 `externalGate + deleteSource` 的夸克任务，按季生成 `source_cleanup_tasks`（分享/节点/任务/季/目录去重），后台执行 `/api/integration/v1/jobs/{id}/cleanup-source`。自动清理要求该季已转存总数齐且节点目标目录符合规则源视频数严格等于季总集数、全部有 `done` CAS 记录，否则零删除（blocked）；开启逐层删目录时清理空的季/父目录但保护任务源根目录。手动标记完成经风险确认后以 `force=true` 跳过集数校验，仍只删已有 CAS 文件。节点离线/失败保持可重试，30 秒后台对账/重试；重新追更与删除分享任务取消未执行清理，已成功清理不回滚；清理成功不自动删除分享任务配置。节点侧 `/gate-progress` 在目录被清理后回退 `done` 记录计数保持 CAS 进度；跳过已有 CAS 分支对门控任务加 `!ExternalGate` 保护，门控释放前任何分支不删源。旧 `/progress` 保留兼容但不再触发清理。
 - 本地运行：工作台 `go run ./cmd/189pic-workbench`（默认 9697 / `./data-share`），传输模块仍为 `go run .`（9696 / `./data`）。账号分开管理：工作台「账号管理」只维护 `local_quark`（分享转存，不再自动生成空的本地默认占位账号；分享任务只列实际账号并保存具体 ID），各传输模块自带「账号管理」页维护本节点 `quark`/`tianyi` 多账号（天翼添加仅需名称/备注，认证通过扫码登录完成）；`cloud_accounts.is_default` 标记每类默认账号，`SetDefaultCloudAccount` 事务切换、删除默认自动提升；工作台创建传输任务时只读代理节点账号列表并选择节点账号。传输模块设置页不再配置网盘凭证、洗码与传输性能；洗码尾巴长度在工作台设置保存并通过集成接口 `/api/integration/v1/settings/wash` 同步到各节点，任务级 `wash_enabled` 控制是否洗码（新建默认开启）。传输与性能在各节点独立配置，工作台通过 `/api/nodes/{id}/transfer-settings` 代理节点集成接口 `/api/integration/v1/settings/transfer`；传输任务自身 cron 优先于全局 cron。
 
 - 重复优先级（`internal/dedupe`）：全局配置保存于 `Config.DedupePriority`；同目标目录、重命名后同主干文件始终归为一组只保留一个。大类固定 质量＞字节＞扩展名；质量小类 `order` 与各组别名标签（`/` 分隔同义别名共享同一排名）均可拖拽排序，匹配前去除扩展名并按 token/连续别名序列归一化匹配；字节支持 desc/asc；任务勾选 `IgnoreExtension` 时跳过扩展名大类，否则按扩展名标签顺序比较；全部相同随机保留。已转存记录按 DstPath 相对目录与 SavedName 主干生成去重键，跨检查跳过同前缀变体。
-- 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；创建启用任务会立即触发首次检查。
+- 调度：分享任务支持 `trigger_mode=interval|cron`，使用与传输模块相同的 cron 解析器；新建分享任务保存后立即异步触发首次检查，编辑保存不自动触发。
 - 重新追更：`reopen_pending=1` 时进度保留但完成态强制为等待新集（黄色 99% 上限），检查到新转存文件后清除；重置转存记录清空 share_saved 并清 manual/reopen 状态，归档快照保留。
 
 - 全局 cron：转存模块配置 `GlobalCron`，仅作低优先级兜底（旧任务 `trigger_mode=global` 或任务自身 cron 为空时使用，否则回退间隔模式）；新建/更新任务只接受 `interval`/`cron`；`NormalizeCron` 支持 5/6 段、`?`→`*`、`@descriptor`、7 段年份为 `*`/`?` 时忽略；非法表达式接口/输入框内提示。
 - 重新追更 `ReopenTask`：核对 Quark `savePath` 与每条 `share_saved` 的 DstPath/SavedName；目录缺失重建并清空记录，文件缺失删除对应记录，保留仍存在的文件记录；设置 `reopen_pending=1` 后立即检查只补缺失文件并重新转存；普通检查也会在保存根目录缺失时重建并清空失效记录。
-
-- 传输调度与停滞：任务自身 cron 优先于全局 cron；文件失败进入退避等待时释放并行文件槽并标记 `retrying`（UI 显示「等待重试」而不显示停滞徽标），退避结束后通过 attempt 信号量重新进入实际传输；`并行文件数 × 读并发 > maxConn` 时自动收敛读并发，避免单任务内连接超额导致部分文件长期零速；真实传输阶段 30s 无进度显示停滞提示、60s 无字节移动触发停滞重试。

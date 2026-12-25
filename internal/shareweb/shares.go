@@ -86,11 +86,21 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 
 type shareTaskView struct {
 	store.ShareTask
-	Running          bool           `json:"running"`
-	SavedCount       int            `json:"savedCount"`
-	Progress         share.Progress `json:"progress"`
-	QuarkAccountName string         `json:"quarkAccountName,omitempty"`
-	TransferNodeName string         `json:"transferNodeName,omitempty"`
+	Running          bool                      `json:"running"`
+	SavedCount       int                       `json:"savedCount"`
+	Progress         share.Progress            `json:"progress"`
+	QuarkAccountName string                    `json:"quarkAccountName,omitempty"`
+	TransferNodeName string                    `json:"transferNodeName,omitempty"`
+	LastUpdateAt     int64                     `json:"lastUpdateAt"`
+	GateMatched      bool                      `json:"gateMatched"`
+	MatchedJobs      []string                  `json:"matchedJobs,omitempty"`
+	CASHave          int                       `json:"casHave"`
+	CASTotal         int                       `json:"casTotal"`
+	CASPercent       float64                   `json:"casPercent"`
+	CASComplete      bool                      `json:"casComplete"`
+	Cleanups         []store.SourceCleanupTask `json:"cleanups,omitempty"`
+	CleanupStatus    string                    `json:"cleanupStatus,omitempty"`
+	CleanupError     string                    `json:"cleanupError,omitempty"`
 }
 
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
@@ -100,8 +110,15 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]shareTaskView, 0, len(tasks))
-	for _, t := range tasks {
-		v := shareTaskView{ShareTask: t, Running: s.manager.IsRunning(t.ID)}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	gateJobs := s.loadGateJobs(ctx)
+	for i := range tasks {
+		t := tasks[i]
+		saved, _ := s.st.ShareSavedList(t.ID)
+		prog := share.ComputeProgress(&t, saved)
+		v := s.buildShareGateView(ctx, &t, saved, prog, gateJobs)
+		v.Running = s.manager.IsRunning(t.ID)
 		if t.QuarkAccountID > 0 {
 			if a, err := s.st.CloudAccount(t.QuarkAccountID); err == nil {
 				v.QuarkAccountName = a.Name
@@ -112,9 +129,6 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 				v.TransferNodeName = n.Name
 			}
 		}
-		saved, _ := s.st.ShareSavedList(t.ID)
-		v.SavedCount = len(saved)
-		v.Progress = share.ComputeProgress(&t, saved)
 		out = append(out, v)
 	}
 	writeJSON(w, out)
@@ -131,6 +145,7 @@ type shareTaskInput struct {
 	Cron            string               `json:"cron"`
 	IgnoreExtension *bool                `json:"ignoreExtension"`
 	Enabled         bool                 `json:"enabled"`
+	MaxUpdateDays   int                  `json:"maxUpdateDays"`
 	RenamePattern   string               `json:"renamePattern"`
 	RenameTemplate  string               `json:"renameTemplate"`
 	SelectedItems   []store.SelectedItem `json:"selectedItems"`
@@ -194,6 +209,13 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	ignoreExt := true
 	if in.IgnoreExtension != nil {
 		ignoreExt = *in.IgnoreExtension
+	}
+	maxUpdateDays := in.MaxUpdateDays
+	if maxUpdateDays <= 0 {
+		maxUpdateDays = 7
+	}
+	if maxUpdateDays > 365 {
+		maxUpdateDays = 365
 	}
 	exts := strings.TrimSpace(in.Extensions)
 	if exts == "" {
@@ -269,7 +291,7 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	t := store.ShareTask{
 		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
 		Extensions: exts, IntervalMinutes: in.IntervalMinutes,
-		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, Enabled: in.Enabled,
+		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, Enabled: in.Enabled, MaxUpdateDays: maxUpdateDays,
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
 		TemplateID: in.TemplateID, QuarkAccountID: in.QuarkAccountID,
 		TransferJobID: in.TransferJobID, TransferNodeID: in.TransferNodeID,
@@ -324,10 +346,8 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.manager.ReloadScheduler()
-	if t.Enabled {
-		if err := s.manager.StartAsync(id); err != nil {
-			s.logs.Warn(0, "分享任务「%s」首次检查未启动: %v", t.Name, err)
-		}
+	if err := s.manager.StartAsync(id); err != nil {
+		s.logs.Warn(0, "分享任务「%s」首次检查未启动: %v", t.Name, err)
 	}
 	writeJSON(w, map[string]any{"id": id})
 }
@@ -358,6 +378,16 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	t.ID = id
 	t.ManualComplete = existing.ManualComplete
 	t.ReopenPending = existing.ReopenPending
+	t.LastNewAt = existing.LastNewAt
+	t.LinkInvalid = existing.LinkInvalid
+	t.LinkInvalidReason = existing.LinkInvalidReason
+	t.LinkInvalidAt = existing.LinkInvalidAt
+	if strings.TrimSpace(t.ShareURL) != strings.TrimSpace(existing.ShareURL) || strings.TrimSpace(t.Passcode) != strings.TrimSpace(existing.Passcode) {
+		t.LastNewAt = time.Now().Unix()
+		t.LinkInvalid = false
+		t.LinkInvalidReason = ""
+		t.LinkInvalidAt = 0
+	}
 	if _, err := s.st.SaveShareTask(&t); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -375,7 +405,8 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "分享任务正在检查，请先停止")
 		return
 	}
-	// Best-effort remove from transfer module so it no longer holds the gate.
+	_ = s.st.CancelSourceCleanupTasks(id)
+	// Best-effort remove legacy manual binding from transfer module.
 	if t, err := s.st.ShareTask(id); err == nil && t.TransferJobID > 0 {
 		s.unreport(t)
 	}
@@ -450,6 +481,7 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if !req.Complete {
+		_ = s.st.CancelSourceCleanupTasks(id)
 		res, err := s.manager.ReopenTask(ctx, id)
 		if err != nil {
 			if _, terr := s.st.ShareTask(id); terr != nil {
@@ -468,6 +500,9 @@ func (s *Server) completeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.manager.SetManualComplete(ctx, id, true)
+	if err == nil {
+		go s.reconcileShareCleanups(id, true)
+	}
 	if err != nil {
 		if _, terr := s.st.ShareTask(id); terr != nil {
 			writeErr(w, http.StatusNotFound, "分享任务不存在")

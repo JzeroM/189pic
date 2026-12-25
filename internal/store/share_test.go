@@ -56,8 +56,8 @@ func TestShareTaskAndSavedRecords(t *testing.T) {
 	}
 	var left int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM share_saved WHERE task_id=?`, id).Scan(&left)
-	if left != 0 {
-		t.Fatalf("saved records not cascaded: %d", left)
+	if left != 1 {
+		t.Fatalf("saved records must be retained after deleting config: %d", left)
 	}
 	if _, err := s.ShareTask(id); err == nil {
 		t.Fatal("deleted task still readable")

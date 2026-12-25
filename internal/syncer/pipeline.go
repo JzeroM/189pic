@@ -53,7 +53,7 @@ func clampReadConcurrency(n int) int {
 // update before it is flagged as stalled. It feeds BOTH the job-level stall
 // badge in the progress ticker and the per-file hint computed lazily in
 // ActiveRun.Snapshot, so the two can never disagree.
-const stallHintTimeout = 30 * time.Second
+const stallHintTimeout = 20 * time.Second
 
 // uploadJob is one hashed slice handed from the sequential reader to an upload
 // worker (upstream 189pc's Before → Do split).

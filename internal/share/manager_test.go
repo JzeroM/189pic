@@ -362,7 +362,7 @@ func TestShareCheckRecordsFailure(t *testing.T) {
 		t.Fatal("invalid share URL must fail")
 	}
 	task, _ := st.ShareTask(id)
-	if task.LastStatus != "failed" || task.LastMessage == "" || task.LastCheckAt == 0 {
+	if task.LastStatus != "link_invalid" || !task.LinkInvalid || task.LinkInvalidReason == "" || task.LastCheckAt == 0 {
 		t.Fatalf("task = %+v", task)
 	}
 }
@@ -496,6 +496,9 @@ func TestShareReportsProgressToTransferModule(t *testing.T) {
 	if _, err := m.CheckNow(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.reportProgress(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
 	mu.Lock()
 	if lastPath != "/api/integration/v1/progress/share-"+fmt.Sprint(id) || lastAuth != "Bearer tok" || lastBody.Status != "following" || lastBody.JobID != 7 || lastBody.TotalEpisodes != 8 || lastBody.SavedEpisodes == 0 {
 		mu.Unlock()
@@ -503,6 +506,9 @@ func TestShareReportsProgressToTransferModule(t *testing.T) {
 	}
 	mu.Unlock()
 	if err := m.SetManualComplete(context.Background(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.reportProgress(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -1032,5 +1038,74 @@ func TestShareTaskUsesBoundAccountAndNode(t *testing.T) {
 	defer mu.Unlock()
 	if gotAuth != "Bearer node-token" || gotPath != "/api/integration/v1/progress/share-"+fmt.Sprint(id) {
 		t.Fatalf("node report auth=%q path=%q", gotAuth, gotPath)
+	}
+}
+
+func TestShareLinkInvalidEmptySelectedDirectory(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.addShareDir("SF", "EMPTY", "empty")
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "空目录", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mp4,mkv", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{{FID: "EMPTY", Path: "/剧集/empty", Name: "empty", IsDir: true}},
+	})
+	if _, err := m.CheckNow(context.Background(), id); err == nil {
+		t.Fatal("empty selected directory must fail")
+	} else if !strings.Contains(err.Error(), "所选链接目录为空") {
+		t.Fatalf("err = %v", err)
+	}
+	task, _ := st.ShareTask(id)
+	if !task.LinkInvalid || !strings.Contains(task.LinkInvalidReason, "所选链接目录为空") || task.LastStatus != "link_invalid" {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+func TestShareLinkStaleUsesCustomMaxUpdateDays(t *testing.T) {
+	m, st, _, _ := newShareTestEnv(t)
+	old := time.Now().Add(-4 * 24 * time.Hour)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "长期未更新", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false, MaxUpdateDays: 3, LastNewAt: old.Unix(),
+		SelectedItems: []store.SelectedItem{{FID: "S1", Path: "/剧集/E01.mp4", Name: "E01.mp4"}},
+	})
+	if err := st.AddShareSaved(store.ShareSaved{
+		TaskID: id, SrcFID: "S1", SrcPath: "/剧集/E01.mp4", DstPath: "/E01.mp4",
+		FileName: "E01.mp4", SavedName: "E01.mp4", Size: 100, Season: 1, Episode: 1, SavedAt: old.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	task, _ := st.ShareTask(id)
+	if !task.LinkInvalid || !strings.Contains(task.LinkInvalidReason, "超过 3 天未更新新集") || task.LastStatus != "link_invalid" {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+func TestShareNewEpisodeUpdatesLastNewAtAndClearsInvalid(t *testing.T) {
+	m, st, _, _ := newShareTestEnv(t)
+	old := time.Now().Add(-10 * 24 * time.Hour).Unix()
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "恢复更新", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false, MaxUpdateDays: 3, LastNewAt: old,
+		LinkInvalid: true, LinkInvalidReason: "超过 3 天未更新新集", LinkInvalidAt: old,
+		SelectedItems: []store.SelectedItem{{FID: "S1", Path: "/剧集/E01.mp4", Name: "E01.mp4"}},
+	})
+	before := time.Now().Unix()
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	task, _ := st.ShareTask(id)
+	if task.LastNewAt < before || task.LinkInvalid || task.LinkInvalidReason != "" {
+		t.Fatalf("task after new save = %+v", task)
 	}
 }

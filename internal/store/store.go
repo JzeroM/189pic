@@ -336,6 +336,11 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN reopen_pending INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN transfer_node_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN max_update_days INTEGER NOT NULL DEFAULT 7`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN last_new_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
@@ -387,6 +392,11 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   transfer_node_id INTEGER NOT NULL DEFAULT 0,
   manual_complete INTEGER NOT NULL DEFAULT 0,
   reopen_pending INTEGER NOT NULL DEFAULT 0,
+  max_update_days INTEGER NOT NULL DEFAULT 7,
+  last_new_at INTEGER NOT NULL DEFAULT 0,
+  link_invalid INTEGER NOT NULL DEFAULT 0,
+  link_invalid_reason TEXT NOT NULL DEFAULT '',
+  link_invalid_at INTEGER NOT NULL DEFAULT 0,
   last_check_at INTEGER NOT NULL DEFAULT 0,
   last_status TEXT NOT NULL DEFAULT '',
   last_message TEXT NOT NULL DEFAULT '',
@@ -445,6 +455,25 @@ CREATE TABLE IF NOT EXISTS transfer_nodes (
   last_status TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_cleanup_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_task_id INTEGER NOT NULL,
+  node_id INTEGER NOT NULL,
+  job_id INTEGER NOT NULL,
+  job_name TEXT NOT NULL DEFAULT '',
+  season INTEGER NOT NULL DEFAULT 0,
+  source_path TEXT NOT NULL,
+  expected_episodes INTEGER NOT NULL DEFAULT 0,
+  force INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  deleted_files INTEGER NOT NULL DEFAULT 0,
+  deleted_dirs INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(share_task_id, node_id, job_id, season, source_path)
 );
 CREATE TABLE IF NOT EXISTS follow_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -58,6 +58,11 @@ type ShareTask struct {
 	TransferNodeID    int64          `json:"transferNodeId"`
 	ManualComplete    bool           `json:"manualComplete"`
 	ReopenPending     bool           `json:"reopenPending"`
+	MaxUpdateDays     int            `json:"maxUpdateDays"`
+	LastNewAt         int64          `json:"lastNewAt"`
+	LinkInvalid       bool           `json:"linkInvalid"`
+	LinkInvalidReason string         `json:"linkInvalidReason,omitempty"`
+	LinkInvalidAt     int64          `json:"linkInvalidAt,omitempty"`
 	LastCheckAt       int64          `json:"lastCheckAt"`
 	LastStatus        string         `json:"lastStatus"`
 	LastMessage       string         `json:"lastMessage"`
@@ -85,6 +90,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		trigger_mode, cron, ignore_extension, enabled, rename_pattern, rename_template, selected_items,
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
+		max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
 		last_check_at, last_status, last_message, created_at, updated_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
@@ -94,13 +100,14 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	out := make([]ShareTask, 0, 8)
 	for rows.Next() {
 		var t ShareTask
-		var enabled, ignoreExt, manual, reopen int
+		var enabled, ignoreExt, manual, reopen, invalid int
 		var selRaw, seasonsRaw string
 		var created, updated int64
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
 			&t.TriggerMode, &t.Cron, &ignoreExt, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
 			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.QuarkAccountID, &t.TransferJobID, &t.TransferNodeID, &manual, &reopen,
+			&t.MaxUpdateDays, &t.LastNewAt, &invalid, &t.LinkInvalidReason, &t.LinkInvalidAt,
 			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -111,6 +118,10 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		t.Enabled = enabled == 1
 		t.ManualComplete = manual == 1
 		t.ReopenPending = reopen == 1
+		t.LinkInvalid = invalid == 1
+		if t.MaxUpdateDays < 1 {
+			t.MaxUpdateDays = 7
+		}
 		if selRaw != "" {
 			_ = json.Unmarshal([]byte(selRaw), &t.SelectedItems)
 		}
@@ -160,6 +171,19 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	if t.IntervalMinutes < 1 {
 		t.IntervalMinutes = 30
 	}
+	if t.MaxUpdateDays < 1 {
+		t.MaxUpdateDays = 7
+	}
+	if t.MaxUpdateDays > 365 {
+		t.MaxUpdateDays = 365
+	}
+	invalid := 0
+	if t.LinkInvalid {
+		invalid = 1
+	}
+	if t.LastNewAt == 0 && t.ID == 0 {
+		t.LastNewAt = now
+	}
 	t.Cron = strings.TrimSpace(t.Cron)
 	sel := ""
 	if len(t.SelectedItems) > 0 {
@@ -181,12 +205,14 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 			 rename_pattern, rename_template, selected_items,
 			 tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
+			 max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
 			 created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 			t.RenamePattern, t.RenameTemplate, sel,
 			t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
 			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen,
+			t.MaxUpdateDays, t.LastNewAt, invalid, t.LinkInvalidReason, t.LinkInvalidAt,
 			now, now)
 		if err != nil {
 			return 0, err
@@ -196,28 +222,21 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 	_, err := s.db.Exec(`UPDATE share_tasks SET name=?, share_url=?, passcode=?, save_path=?, extensions=?,
 		interval_minutes=?, trigger_mode=?, cron=?, ignore_extension=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
 		tmdb_id=?, tmdb_media_type=?, tmdb_title=?, tmdb_original_title=?, tmdb_year=?, tmdb_poster_path=?,
-		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, quark_account_id=?, transfer_job_id=?, transfer_node_id=?, manual_complete=?, reopen_pending=?, updated_at=? WHERE id=?`,
+		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, quark_account_id=?, transfer_job_id=?, transfer_node_id=?, manual_complete=?, reopen_pending=?,
+		max_update_days=?, last_new_at=?, link_invalid=?, link_invalid_reason=?, link_invalid_at=?, updated_at=? WHERE id=?`,
 		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, enabled,
 		t.RenamePattern, t.RenameTemplate, sel,
 		t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
-		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen, now, t.ID)
+		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen,
+		t.MaxUpdateDays, t.LastNewAt, invalid, t.LinkInvalidReason, t.LinkInvalidAt, now, t.ID)
 	return t.ID, err
 }
 
-// DeleteShareTask deletes a share task and all of its saved-file records.
+// DeleteShareTask deletes only the share task configuration. Saved-file
+// records and cleanup logs are retained for auditing/recovery.
 func (s *Store) DeleteShareTask(id int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM share_saved WHERE task_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM share_tasks WHERE id=?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.db.Exec(`DELETE FROM share_tasks WHERE id=?`, id)
+	return err
 }
 
 // SetShareTaskResult records the outcome of a check run.
@@ -304,6 +323,33 @@ func (s *Store) AddShareSaved(rec ShareSaved) error {
 // ClearShareSaved forgets a task's saved-file records.
 func (s *Store) ClearShareSaved(taskID int64) error {
 	_, err := s.db.Exec(`DELETE FROM share_saved WHERE task_id=?`, taskID)
+	return err
+}
+
+// SetShareTaskLinkInvalid records or clears link-invalid state.
+func (s *Store) SetShareTaskLinkInvalid(id int64, invalid bool, reason string, at int64) error {
+	v := 0
+	if invalid {
+		v = 1
+	}
+	if invalid && at == 0 {
+		at = time.Now().Unix()
+	}
+	if !invalid {
+		reason = ""
+		at = 0
+	}
+	_, err := s.db.Exec(`UPDATE share_tasks SET link_invalid=?, link_invalid_reason=?, link_invalid_at=?, updated_at=? WHERE id=?`,
+		v, reason, at, time.Now().Unix(), id)
+	return err
+}
+
+// SetShareTaskLastNewAt records when new files/episodes were last saved.
+func (s *Store) SetShareTaskLastNewAt(id int64, at int64) error {
+	if at == 0 {
+		at = time.Now().Unix()
+	}
+	_, err := s.db.Exec(`UPDATE share_tasks SET last_new_at=?, updated_at=? WHERE id=?`, at, time.Now().Unix(), id)
 	return err
 }
 

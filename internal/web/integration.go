@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -512,17 +513,9 @@ func (s *Server) integrationPutProgress(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// A complete report releases the external gate. Cleanup runs in the
-	// background because it may traverse/delete many Quark entries.
-	if p.Status == "complete" && job.ExternalGate && job.DeleteSource {
-		go func(jobID int64, sourcePath string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
-			if _, _, err := s.engine.CleanupExternalSource(ctx, jobID, sourcePath); err != nil {
-				s.logs.Warn(0, "外部门控清理失败（job %d / %s）: %v", jobID, sourcePath, err)
-			}
-		}(p.JobID, p.SourcePath)
-	}
+	// Legacy progress reports are retained for compatibility, but cleanup is
+	// no longer triggered here: the workbench now calls the per-season
+	// cleanup-source endpoint with strict episode/CAS validation.
 	writeJSON(w, map[string]any{"ok": true, "gate": gateState(job, p)})
 }
 
@@ -673,4 +666,63 @@ func (s *Server) integrationPutTransferSettings(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "settings": norm})
+}
+
+func (s *Server) integrationGateProgress(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	sourcePath := strings.TrimSpace(r.URL.Query().Get("sourcePath"))
+	if sourcePath == "" {
+		writeErr(w, http.StatusBadRequest, "sourcePath 不能为空")
+		return
+	}
+	expected, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("expectedEpisodes")))
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	prog, err := s.engine.GateProgress(ctx, id, sourcePath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if expected > 0 {
+		prog.Ready = prog.Videos == expected && prog.CASDone == prog.Videos && prog.CASDone > 0
+		if !prog.Ready {
+			if prog.Videos != expected {
+				prog.Reason = fmt.Sprintf("源视频数量与总集数不一致（源视频 %d 个 / 期望 %d 集）", prog.Videos, expected)
+			} else {
+				prog.Reason = fmt.Sprintf("已完成 CAS %d / 总集数 %d", prog.CASDone, expected)
+			}
+		} else {
+			prog.Reason = ""
+		}
+	}
+	writeJSON(w, prog)
+}
+
+func (s *Server) integrationCleanupSource(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		SourcePath       string `json:"sourcePath"`
+		ExpectedEpisodes int    `json:"expectedEpisodes"`
+		Force            bool   `json:"force"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.SourcePath) == "" {
+		writeErr(w, http.StatusBadRequest, "sourcePath 不能为空")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	res, err := s.engine.CleanupSeasonSource(ctx, id, req.SourcePath, req.ExpectedEpisodes, req.Force)
+	if err != nil && res.Error == "" {
+		res.Error = err.Error()
+	}
+	writeJSON(w, res)
 }
