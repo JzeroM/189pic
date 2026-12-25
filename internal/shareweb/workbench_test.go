@@ -58,6 +58,8 @@ func (f *fakeNode) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `{"runId":5,"mode":"run"}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && strings.HasSuffix(path, "/stop"):
 			fmt.Fprint(w, `{"ok":true}`)
+		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && (strings.HasSuffix(path, "/files/retry") || strings.HasSuffix(path, "/files/abandon")):
+			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && r.Method == http.MethodPut:
 			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && r.Method == http.MethodDelete:
@@ -179,6 +181,14 @@ func TestWorkbenchNodesAccountsAndMultiNodeJobs(t *testing.T) {
 	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/transfer/jobs/101/stop?nodeId=%d", n2), ``, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("proxy stop = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/transfer/jobs/101/files/retry?nodeId=%d", n2), `{"path":"a.mkv"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy retry = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/transfer/jobs/101/files/abandon?nodeId=%d", n2), `{"path":"a.mkv"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy abandon = %d %s", rec.Code, rec.Body.String())
 	}
 	req, _ = http.NewRequest("GET", fmt.Sprintf("/api/transfer/jobs/1/runs?nodeId=%d", n1), nil)
 	req.AddCookie(ck)

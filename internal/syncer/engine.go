@@ -52,6 +52,9 @@ type ActiveRun struct {
 	// request can rebuild it exactly (FID, size, mtime).
 	resumeCh    chan string
 	pausedFiles map[string]sourceFile
+	// retryCh / abandonCh let the workbench resolve failed files manually.
+	retryCh   chan string
+	abandonCh chan string
 }
 
 // FileProgress is the live progress of one file inside a running job.
@@ -874,6 +877,114 @@ func (a *ActiveRun) pauseFile(rel string, f sourceFile, accepted int64) {
 func (a *ActiveRun) setResumeChan(ch chan string) {
 	a.mu.Lock()
 	a.resumeCh = ch
+	a.mu.Unlock()
+}
+
+// setFileActionChannels installs (or clears) channels for failed-file actions.
+func (a *ActiveRun) setFileActionChannels(retryCh, abandonCh chan string) {
+	a.mu.Lock()
+	a.retryCh = retryCh
+	a.abandonCh = abandonCh
+	a.mu.Unlock()
+}
+
+// requestFileRetry hands a failed file back to the scheduler for a priority
+// retry at the front of the waiting queue.
+func (a *ActiveRun) requestFileRetry(rel string) bool {
+	a.mu.Lock()
+	fp := a.files[rel]
+	ch := a.retryCh
+	if fp == nil || fp.Status != "failed" || ch == nil {
+		a.mu.Unlock()
+		return false
+	}
+	prevDetail := fp.Detail
+	fp.Detail = "正在重新排队（等待队列优先）…"
+	touchLocked(fp)
+	a.mu.Unlock()
+	select {
+	case ch <- rel:
+		return true
+	default:
+		a.mu.Lock()
+		if p := a.files[rel]; p != nil && p.Status == "failed" {
+			p.Detail = prevDetail
+		}
+		a.mu.Unlock()
+		return false
+	}
+}
+
+// requestFileAbandon hands a failed file to the scheduler so it moves to the
+// other/abandoned tab and is recorded as skipped for future runs.
+func (a *ActiveRun) requestFileAbandon(rel string) bool {
+	a.mu.Lock()
+	fp := a.files[rel]
+	ch := a.abandonCh
+	if fp == nil || fp.Status != "failed" || ch == nil {
+		a.mu.Unlock()
+		return false
+	}
+	a.mu.Unlock()
+	select {
+	case ch <- rel:
+		return true
+	default:
+		return false
+	}
+}
+
+// markQueuedForRetry resets a failed row to queued before the scheduler
+// starts it again.
+func (a *ActiveRun) markQueuedForRetry(rel string) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Status = "queued"
+		fp.Phase = "queued"
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+		fp.ETA = -1
+		fp.Stalled = false
+		fp.Detail = "等待重试（队列优先）"
+		touchLocked(fp)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// abandonFile marks a failed file as abandoned in the other tab and returns
+// its original failure detail.
+func (a *ActiveRun) abandonFile(rel string) string {
+	a.mu.Lock()
+	reason := ""
+	if fp := a.files[rel]; fp != nil {
+		reason = strings.TrimSpace(fp.Detail)
+		fp.Status = "abandoned"
+		fp.Phase = ""
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+		fp.ETA = 0
+		fp.Stalled = false
+		if reason != "" {
+			fp.Detail = "已放弃：" + reason
+		} else {
+			fp.Detail = "已放弃"
+		}
+		touchLocked(fp)
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+	return reason
+}
+
+// removeFailedResult adjusts run counters when a failed file is retried or
+// abandoned (optionally replacing the failure with a skipped count).
+func (a *ActiveRun) removeFailedResult(addSkipped bool) {
+	a.mu.Lock()
+	if a.failed > 0 {
+		a.failed--
+	}
+	if addSkipped {
+		a.skipped++
+	}
 	a.mu.Unlock()
 }
 

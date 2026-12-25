@@ -342,6 +342,16 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
+CREATE TABLE IF NOT EXISTS ignored_files (
+  job_id INTEGER NOT NULL,
+  src_path TEXT NOT NULL,
+  src_fid TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  src_updated INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(job_id, src_path)
+);
 CREATE TABLE IF NOT EXISTS done (
   job_id INTEGER NOT NULL,
   src_path TEXT NOT NULL,
@@ -687,6 +697,7 @@ func (s *Store) DeleteJob(id int64) error {
 		`DELETE FROM run_items WHERE run_id IN (SELECT id FROM runs WHERE job_id=?)`,
 		`DELETE FROM runs WHERE job_id=?`,
 		`DELETE FROM done WHERE job_id=?`,
+		`DELETE FROM ignored_files WHERE job_id=?`,
 		`DELETE FROM jobs WHERE id=?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -696,9 +707,12 @@ func (s *Store) DeleteJob(id int64) error {
 	return tx.Commit()
 }
 
-// ClearDone forgets all completed transfers of a job.
+// ClearDone forgets all completed transfers and abandoned-file records of a job.
 func (s *Store) ClearDone(jobID int64) error {
-	_, err := s.db.Exec(`DELETE FROM done WHERE job_id=?`, jobID)
+	if _, err := s.db.Exec(`DELETE FROM done WHERE job_id=?`, jobID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM ignored_files WHERE job_id=?`, jobID)
 	return err
 }
 

@@ -102,6 +102,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/jobs/{id}/stop", s.auth(s.stopJob))
 	s.mux.HandleFunc("POST /api/jobs/{id}/files/stop", s.auth(s.stopJobFile))
 	s.mux.HandleFunc("POST /api/jobs/{id}/files/resume", s.auth(s.resumeJobFile))
+	s.mux.HandleFunc("POST /api/jobs/{id}/files/retry", s.auth(s.retryJobFile))
+	s.mux.HandleFunc("POST /api/jobs/{id}/files/abandon", s.auth(s.abandonJobFile))
 	s.mux.HandleFunc("POST /api/jobs/{id}/forget", s.auth(s.forgetJob))
 
 	s.mux.HandleFunc("GET /api/runs", s.auth(s.listRuns))
@@ -139,6 +141,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/integration/v1/jobs/{id}", s.integrationAuth(s.integrationDeleteJob))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/run", s.integrationAuth(s.integrationRunJob))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/stop", s.integrationAuth(s.integrationStopJob))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/files/retry", s.integrationAuth(s.retryJobFile))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/files/abandon", s.integrationAuth(s.abandonJobFile))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/runs", s.integrationAuth(s.integrationJobRuns))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/gate-progress", s.integrationAuth(s.integrationGateProgress))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/cleanup-source", s.integrationAuth(s.integrationCleanupSource))
@@ -674,6 +678,45 @@ func (s *Server) resumeJobFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.ResumeFile(id, rel); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// retryJobFile moves a failed file to the front of the waiting queue.
+func (s *Server) retryJobFile(w http.ResponseWriter, r *http.Request) {
+	s.handleFailedFileAction(w, r, false)
+}
+
+// abandonJobFile moves a failed file to the other tab and skips it in future runs.
+func (s *Server) abandonJobFile(w http.ResponseWriter, r *http.Request) {
+	s.handleFailedFileAction(w, r, true)
+}
+
+func (s *Server) handleFailedFileAction(w http.ResponseWriter, r *http.Request, abandon bool) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	rel := strings.TrimSpace(req.Path)
+	if rel == "" {
+		writeErr(w, http.StatusBadRequest, "缺少文件路径")
+		return
+	}
+	var err error
+	if abandon {
+		err = s.engine.AbandonFile(id, rel)
+	} else {
+		err = s.engine.RetryFile(id, rel)
+	}
+	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}

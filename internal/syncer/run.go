@@ -25,6 +25,21 @@ type sourceFile struct {
 	src      string
 }
 
+// filterIgnoredFiles removes source files whose path+size+mtime fingerprint
+// matches a user-abandoned record. A changed source file is kept again.
+func filterIgnoredFiles(files []sourceFile, ignored map[string]store.IgnoredFile) ([]sourceFile, []string) {
+	kept := make([]sourceFile, 0, len(files))
+	var skipped []string
+	for _, f := range files {
+		if ig, ok := ignored[f.src]; ok && ig.Size == f.entry.Size && ig.SrcUpdated == f.entry.Modified.UnixMilli() {
+			skipped = append(skipped, f.src)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, skipped
+}
+
 type runState struct {
 	engine *Engine
 	job    *store.Job
@@ -142,6 +157,15 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		}
 		fatal = fmt.Errorf("扫描夸克目录失败: %w", err)
 		return
+	}
+	// Skip files the user explicitly abandoned in a previous run (same
+	// path+size+mtime fingerprint); a changed source file is eligible again.
+	if ignored, ierr := e.st.IgnoredFiles(job.ID); ierr == nil && len(ignored) > 0 {
+		var skipped []string
+		files, skipped = filterIgnoredFiles(files, ignored)
+		for _, src := range skipped {
+			e.logs.Info(ar.RunID, "跳过已放弃文件：%s", src)
+		}
 	}
 	videoExts := job.Exts
 	if strings.TrimSpace(videoExts) == "" {

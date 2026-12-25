@@ -98,6 +98,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - `internal/media`：规范化（全角/控制字符）→提取季集/日期/年份/质量/发布组/特别篇标记→标题剥离与目录回退→媒体类型打分（tv/movie/variety/anime）→输出结构化 `Info` 与置信度。
 - `internal/rename`：统一模板解析器支持 `{title}` `{year}` `{season:02}` `{episode:02}` `{episode_end:02}` `{date}` `{media_type:zh}` `{part}` `{quality}` `{release_group}` 等、`{if:变量}...{/if}` 条件块、`{{`/`}}` 转义、`{{var|default}}`?（通过 `:format|fallback` 写法）和旧变量/`$1` 正则捕获兼容。
 - 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；分享任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
+- 失败队列与人工处理：`runFileQueueWith` 对最终失败文件保留 `failed` 状态并在本轮等待人工决策（有失败文件时任务不结束）；`POST /api/jobs/{id}/files/retry|abandon`（集成接口同名）及工作台代理 `/api/transfer/jobs/{id}/files/retry|abandon` 分别触发队首重试（`retryQueue` 优先于原等待队列、清除冷却、复用断点）与放弃（状态 `abandoned` 进入其他页签、`ignored_files` 记录路径+大小+修改时间，后续扫描跳过直到源文件变化；`ClearDone`/删除任务清理该记录）。重试/放弃 UI 均使用统一确认弹窗，不恢复单文件停止/续传按钮；任务停止且 `resumable` 时工作台显示「续传」「从头开始」并按 `mode=resume|fresh` 调用运行接口。
 - 媒体识别：`media.Recognize` 提取标题/年份/季/集/范围/日期/画质/发布组；无明确集数标记时识别独立裸数字（标题后或开头无剧名），多裸数字过滤年份、画质/位深/编码及音频声道数字后取画质/发布信息前最后一个有效数字，连续数字槽位不进入标题，`08-09`/`08~09` 为集数范围；裸数字不推断季，季来自编号目录、Sxx/第N季/Season N、目录名或剧集默认第 1 季。模板预览 `{title}` 不读取模板名称，仅可用独立「预览任务名」模拟任务标题覆盖。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除分享任务只删除配置，保留快照、已转存记录和清理日志。

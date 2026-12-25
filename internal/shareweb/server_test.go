@@ -416,6 +416,8 @@ func TestShareModuleUI(t *testing.T) {
 		"qScrolls[q.dataset.qkey]", "window.scrollTo(0, pageY)", "historyFiles", "ensureLastItems", "/api/transfer/jobs/${job.id}/runs?nodeId=${job.nodeId}", "function fmtSpeed(bps)", "function phaseLabel(phase)", "function etaText(eta)",
 		"CAS 生成 已生成 CAS", "progressBarHtml", "gateMatched", "t.casTotal", "t.casComplete", "relativeUpdateLabel", "今天更新", "天前更新",
 		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该分享任务已自动匹配门控任务", "确认完成并清理", "取消该分享任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
+		"j.resumable", "data-job-act=\"resume\"", "data-job-act=\"fresh\"", "从头开始", "续传", "mode: 'resume'", "mode: 'fresh'", "已续传（已传分片不重传）", "cleared", "已从头开始",
+		"data-job-act=\"file-retry\"", "data-job-act=\"file-abandon\"", "file-retry-btn", "file-abandon-btn", "确认重试", "确认放弃", "已放弃该文件", "abandoned", "已放弃", "重试文件", "确认放弃该文件", "后续扫描也会跳过它",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("share app.js missing %q", want)

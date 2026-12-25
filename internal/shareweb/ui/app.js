@@ -9,7 +9,7 @@
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
     washBytes: 4096,
     nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null, shareTimer: null,
-    expandedJobs: {}, queueTab: {}, queuePager: {}, lastItems: {}, loadingHistory: {},
+    expandedJobs: {}, queueTab: {}, queuePager: {}, lastItems: {}, loadingHistory: {}, pendingFileActions: {},
     queueDefaultPageSize: (() => { try { const v = Number(localStorage.getItem('q2s-queue-page-size')); return [10,20,50,100].includes(v) ? v : 10; } catch (_) { return 10; } })(),
     accounts: [],
     transferJobs: [], remoteDir: null, tianyiTimer: null, tianyiAccount: null,
@@ -26,7 +26,7 @@
   function phaseLabel(phase) { return ({ download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中', stream: '⬇/⬆ 流式传输中', cas: '📝 生成 CAS', prepare: '🔍 准备中', link: '🔗 获取直链', retry: '⏳ 退避重试' }[phase] || ''); }
   function etaText(eta) { if (eta === undefined || eta === null || eta < 0) return ''; return ' · 剩余约 ' + fmtDuration(eta); }
 
-  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', cancelled: '已停止', skipped: '跳过', queued: '等待中', paused: '暂停', complete: '追更完成', following: '追更中', link_invalid: '链接失效', blocked: '校验阻塞', pending: '待清理', online: '在线', offline: '离线', unauthorized: 'Token 无效', error: '异常', ok: '正常', logged_in: '已登录', logged_out: '未登录', need_captcha: '需要验证码' }[s] || s || '—'); }
+  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', cancelled: '已停止', skipped: '跳过', queued: '等待中', paused: '暂停', complete: '追更完成', following: '追更中', link_invalid: '链接失效', blocked: '校验阻塞', pending: '待清理', abandoned: '已放弃', online: '在线', offline: '离线', unauthorized: 'Token 无效', error: '异常', ok: '正常', logged_in: '已登录', logged_out: '未登录', need_captcha: '需要验证码' }[s] || s || '—'); }
   function badge(s) { return `<span class="badge ${esc(s)}">${esc(statusLabel(s))}</span>`; }
   function toast(msg, isError = false) { const el = $('#toast'); el.textContent = msg; el.className = 'toast' + (isError ? ' error' : ''); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add('hidden'), 3500); }
   async function api(path, opts = {}) {
@@ -1831,7 +1831,7 @@
     { key: 'queued', label: '等待中', statuses: ['queued'] },
     { key: 'success', label: '成功', statuses: ['success'] },
     { key: 'failed', label: '失败', statuses: ['failed'] },
-    { key: 'other', label: '其他', statuses: ['skipped', 'canceled', 'cancelled', 'stopped'] },
+    { key: 'other', label: '其他', statuses: ['skipped', 'canceled', 'cancelled', 'stopped', 'abandoned'] },
   ];
   function queueJobKey(j) { return j.nodeId + ':' + j.id; }
   function fileQueueTab(status) {
@@ -1887,13 +1887,20 @@
     const path = f.path || f.name;
     const badgeClass = group === 'running' ? (paused ? 'paused' : 'running')
       : group === 'success' ? 'success' : group === 'failed' ? 'failed'
-        : (f.status === 'canceled' ? 'canceled' : 'skipped');
-    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}">
+        : (f.status === 'canceled' || f.status === 'abandoned' ? 'canceled' : 'skipped');
+    const actionKey = queueJobKey(job) + ':' + path;
+    const pending = !!state.pendingFileActions[actionKey];
+    const failedActions = job.running && f.status === 'failed'
+      ? `<button type="button" class="btn small primary file-retry-btn" data-job-act="file-retry" data-id="${job.id}" data-node-id="${job.nodeId}" data-path="${esc(path)}" ${pending ? 'disabled' : ''}>${pending ? '处理中…' : '重试'}</button>
+         <button type="button" class="btn small danger file-abandon-btn" data-job-act="file-abandon" data-id="${job.id}" data-node-id="${job.nodeId}" data-path="${esc(path)}" ${pending ? 'disabled' : ''}>放弃</button>`
+      : '';
+    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}${f.status === 'abandoned' ? ' abandoned' : ''}">
       <div class="file-row-head">
         <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
         <span class="file-row-actions">
           <span class="badge ${badgeClass}">${esc(paused ? '已停止' : statusLabel(f.status))}</span>
           <span class="file-pct">${pct}%</span>
+          ${failedActions}
         </span>
       </div>
       <div class="progress thin"><i style="width:${pct}%"></i></div>
@@ -1997,7 +2004,10 @@
         <div class="job-actions">
           ${j.running
             ? `<button class="btn small danger" data-job-act="stop" data-id="${j.id}" data-node-id="${j.nodeId}">停止</button>`
-            : `<button class="btn small primary" data-job-act="run" data-id="${j.id}" data-node-id="${j.nodeId}">立即运行</button>`}
+            : (j.resumable
+              ? `<button class="btn small primary" data-job-act="resume" data-id="${j.id}" data-node-id="${j.nodeId}">续传</button>
+                 <button class="btn small ghost" data-job-act="fresh" data-id="${j.id}" data-node-id="${j.nodeId}" title="删除断点检查点，从头重新传输全部文件">从头开始</button>`
+              : `<button class="btn small primary" data-job-act="run" data-id="${j.id}" data-node-id="${j.nodeId}">立即运行</button>`)}
           <button class="btn small ghost" data-job-act="runs" data-id="${j.id}" data-node-id="${j.nodeId}">运行记录</button>
           <button class="btn small ghost" data-job-act="edit" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>编辑</button>
           <button class="btn small danger" data-job-act="delete" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>删除</button>
@@ -2139,7 +2149,56 @@
         renderJobs();
       } else if (act === 'edit') { await openJobModal(job); }
       else if (act === 'run') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'run' } }); toast('已开始运行'); await loadJobs(); }
-      else if (act === 'stop') { await api(`/api/transfer/jobs/${id}/stop?nodeId=${nodeId}`, { method: 'POST' }); toast('已发送停止信号'); await loadJobs(); }
+      else if (act === 'resume') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'resume' } }); toast('已续传（已传分片不重传）'); await loadJobs(); }
+      else if (act === 'fresh') {
+        const ok = await uiConfirm({
+          title: '从头开始', danger: true, confirmText: '从头开始',
+          message: `确定从头开始任务「${job ? job.name : id}」？`,
+          sub: '将删除该任务全部断点检查点，已传分片会作废，所有未完成文件从头重新传输。',
+        });
+        if (!ok) return;
+        const res = await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'fresh' } });
+        toast(`已从头开始（清除 ${res && res.cleared ? res.cleared : 0} 个断点）`);
+        await loadJobs();
+      } else if (act === 'file-retry' || act === 'file-abandon') {
+        const rel = btn.dataset.path || '';
+        if (!rel) { toast('缺少文件路径', true); return; }
+        const liveFiles = job && job.live ? (job.live.files || []) : [];
+        const file = liveFiles.find(f => (f.path || f.name) === rel) || { name: rel, detail: '' };
+        const reason = (file.detail || '未知错误').trim();
+        const actionKey = nodeId + ':' + id + ':' + rel;
+        if (act === 'file-retry') {
+          const ok = await uiConfirm({
+            title: '重试文件', confirmText: '确认重试',
+            message: `将把文件「${file.name}」重新放入等待队列最前面，并复用已有断点检查点继续传输。\n原失败原因：${reason}`,
+          });
+          if (!ok) return;
+          state.pendingFileActions[actionKey] = true;
+          renderJobs();
+          try {
+            await api(`/api/transfer/jobs/${id}/files/retry?nodeId=${nodeId}`, { method: 'POST', body: { path: rel } });
+            toast('已移到等待队列开头');
+          } finally {
+            delete state.pendingFileActions[actionKey];
+            await loadJobs();
+          }
+        } else {
+          const ok = await uiConfirm({
+            title: '⚠ 确认放弃该文件', danger: true, confirmText: '确认放弃',
+            message: `确定放弃文件「${file.name}」？\n放弃后不会再自动重试或处理该文件，后续扫描也会跳过它（源文件变化除外）。\n原失败原因：${reason}`,
+          });
+          if (!ok) return;
+          state.pendingFileActions[actionKey] = true;
+          renderJobs();
+          try {
+            await api(`/api/transfer/jobs/${id}/files/abandon?nodeId=${nodeId}`, { method: 'POST', body: { path: rel } });
+            toast('已放弃该文件');
+          } finally {
+            delete state.pendingFileActions[actionKey];
+            await loadJobs();
+          }
+        }
+      } else if (act === 'stop') { await api(`/api/transfer/jobs/${id}/stop?nodeId=${nodeId}`, { method: 'POST' }); toast('已发送停止信号'); await loadJobs(); }
       else if (act === 'delete') {
         if (!(await uiConfirm({ title: '删除传输任务', message: `确定删除任务「${job ? job.name : id}」？`, sub: '任务运行记录与断点会一并清理。', confirmText: '删除任务', danger: true }))) return;
         await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'DELETE' }); toast('任务已删除'); await loadJobs();

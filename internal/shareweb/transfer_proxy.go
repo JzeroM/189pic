@@ -164,6 +164,24 @@ func (s *Server) transferStopJob(w http.ResponseWriter, r *http.Request) {
 	s.proxyToNode(w, r, nid, http.MethodPost, "/api/integration/v1/jobs/"+id+"/stop", body)
 }
 
+func (s *Server) transferRetryFile(w http.ResponseWriter, r *http.Request) {
+	s.transferFailedFileAction(w, r, "retry")
+}
+
+func (s *Server) transferAbandonFile(w http.ResponseWriter, r *http.Request) {
+	s.transferFailedFileAction(w, r, "abandon")
+}
+
+func (s *Server) transferFailedFileAction(w http.ResponseWriter, r *http.Request, action string) {
+	id := r.PathValue("id")
+	raw := readBody(r)
+	nid := queryInt64(r, "nodeId")
+	if nid <= 0 {
+		nid = extractNodeID(raw)
+	}
+	s.proxyToNode(w, r, nid, http.MethodPost, "/api/integration/v1/jobs/"+id+"/files/"+action, raw)
+}
+
 func (s *Server) transferJobRuns(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.proxyToNode(w, r, 0, http.MethodGet, "/api/integration/v1/jobs/"+id+"/runs", nil)

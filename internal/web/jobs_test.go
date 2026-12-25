@@ -408,6 +408,30 @@ func TestResumeFileAPI(t *testing.T) {
 	}
 }
 
+func TestFailedFileActionAPIValidation(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Handler()
+	ck := loginCookie(t, handler)
+	rec, body := doJSON(t, handler, "POST", "/api/jobs", `{
+		"name":"失败队列","sourcePath":"/a","targetPath":"/b",
+		"triggerMode":"interval","intervalMinutes":5,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	id := int64(body["id"].(float64))
+	for _, action := range []string{"retry", "abandon"} {
+		rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/"+action, `{}`, ck)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s missing path = %d, want 400", action, rec.Code)
+		}
+		rec, _ = doJSON(t, handler, "POST", "/api/jobs/"+itoa(id)+"/files/"+action, `{"path":"x.mkv"}`, ck)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s not running = %d, want 409", action, rec.Code)
+		}
+	}
+}
+
 // TestSettingsExposeEveryKnob: every configurable value must be returned by
 // GET /api/settings, otherwise the settings page silently resets it to 0 on
 // the next save (the readConcurrency bug).

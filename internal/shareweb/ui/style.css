@@ -222,9 +222,6 @@ main { max-width: 1180px; margin: 0 auto; padding: 26px 24px 60px; }
 .queue-tab b { font-variant-numeric: tabular-nums; }
 .queue-empty { padding: 18px 8px; text-align: center; }
 .file-row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.file-stop-btn { padding: 3px 9px; font-size: 11.5px; }
-.file-resume-btn { padding: 3px 9px; font-size: 11.5px; background: #e5f0ff; color: #245fae; border: 1px solid #c3daf9; }
-.file-resume-btn:hover { background: #d6e7ff; }
 .file-row.queue-file.paused .progress.thin i { background: #a9b8c8; }
 
 /* tables */
@@ -459,7 +456,6 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
   main { padding: 14px 10px 44px; }
   .card { padding: 14px 14px; }
   .speed-badge { font-size: 11px; padding: 2px 7px; }
-  .file-stop-btn { min-height: 28px; padding: 3px 9px; }
   .queue-tab { padding: 6px 11px; }
   /* 文件队列手机适配：提示/失败原因允许换行（单行省略会把
      「排队等待空闲名额」「⚠ 停滞·重试中」等关键信息全部截掉），
@@ -768,3 +764,9 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 [data-theme="dark"] .link-invalid-warning { background:#3a1f22; border-color:#6a3535; color:#ff9a9a; }
 .badge.link_invalid { background:#fdecec; color:#b93030; font-weight:700; }
 [data-theme="dark"] .badge.link_invalid { background:#43201f; color:#ff9a9a; }
+
+.file-row.queue-file.abandoned { opacity:.72; background:#f7f8fa; }
+.file-row-actions .file-retry-btn, .file-row-actions .file-abandon-btn { padding:3px 9px; font-size:11.5px; }
+@media (max-width: 560px) {
+  .file-row-actions { flex-wrap:wrap; }
+}

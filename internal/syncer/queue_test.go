@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -403,3 +404,237 @@ func TestStreamFileWithRetryNoRetryWhenSourceDeleted(t *testing.T) {
 
 // Keep sync import used by test helpers in this file when compiler flags vary.
 var _ = sync.Mutex{}
+
+func TestFailedFileRetryMovesToWaitingFront(t *testing.T) {
+	t.Setenv("Q2T_FILE_PARALLEL", "")
+	files := testQueueFiles("", "a.mkv", "b.mkv", "c.mkv", "d.mkv")
+	logs, _ := logx.New("")
+	e := &Engine{logs: logs, active: map[int64]*ActiveRun{}}
+	ar := &ActiveRun{JobID: 1, JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
+	ar.initFiles(files, 4)
+	st := &runState{job: &store.Job{ID: 1, FileParallel: 1}, ar: ar}
+	e.active[1] = ar
+
+	started := make(chan string, 16)
+	releaseB := make(chan struct{})
+	var aAttempts int32
+	process := func(ctx context.Context, _ *runState, f sourceFile) string {
+		name := f.entry.Name
+		started <- name
+		if name == "a.mkv" {
+			if atomic.AddInt32(&aAttempts, 1) == 1 {
+				ar.setFileDetail("a.mkv", "失败：下载超时", "")
+				return "failed"
+			}
+			return "success"
+		}
+		if name == "b.mkv" {
+			select {
+			case <-releaseB:
+			case <-ctx.Done():
+				return "canceled"
+			}
+			return "success"
+		}
+		return "success"
+	}
+	done := make(chan struct{})
+	go func() {
+		e.runFileQueueWith(context.Background(), st, files, process)
+		close(done)
+	}()
+	next := func() string {
+		t.Helper()
+		select {
+		case name := <-started:
+			return name
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for file start")
+			return ""
+		}
+	}
+	if got := next(); got != "a.mkv" {
+		t.Fatalf("first = %q, want a.mkv", got)
+	}
+	if got := next(); got != "b.mkv" {
+		t.Fatalf("second = %q, want b.mkv", got)
+	}
+	// Wait until a is in failed state and the scheduler is waiting for action.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		snap := ar.Snapshot()
+		failedReady := false
+		for _, fp := range snap.Files {
+			if fp.Path == "a.mkv" && fp.Status == "failed" && strings.Contains(fp.Detail, "下载超时") {
+				failedReady = true
+			}
+		}
+		if failedReady {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a did not enter failed state: %+v", snap.Files)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := e.RetryFile(1, "a.mkv"); err != nil {
+		t.Fatalf("RetryFile: %v", err)
+	}
+	// Give scheduler time to process retry; it must sit at the queue front
+	// (before c/d) and start as soon as b releases the slot.
+	time.Sleep(50 * time.Millisecond)
+	close(releaseB)
+	order := []string{next(), next(), next()}
+	if order[0] != "a.mkv" || order[1] != "c.mkv" || order[2] != "d.mkv" {
+		t.Fatalf("after retry order = %v, want [a.mkv c.mkv d.mkv]", order)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queue did not finish after retry")
+	}
+	snap := ar.Snapshot()
+	if snap.OK != 4 || snap.Failed != 0 || snap.Skipped != 0 {
+		t.Fatalf("counters = %+v", snap)
+	}
+	if atomic.LoadInt32(&aAttempts) != 2 {
+		t.Fatalf("a attempts = %d, want 2", aAttempts)
+	}
+}
+
+func TestFailedFileAbandonMovesToOtherAndPersistsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	jobID, err := st.SaveJob(&store.Job{Name: "q", SourcePath: "/src", TargetPath: "/dst", Exts: "mkv", Enabled: false, FileParallel: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("Q2T_FILE_PARALLEL", "")
+	files := testQueueFiles("", "a.mkv", "b.mkv")
+	files[0].src = "/src/a.mkv"
+	files[1].src = "/src/b.mkv"
+	files[0].entry.Modified = time.Unix(1700000000, 0)
+	logs, _ := logx.New("")
+	e := &Engine{st: st, logs: logs, active: map[int64]*ActiveRun{}}
+	ar := &ActiveRun{JobID: jobID, JobName: "q", Started: time.Now(), files: map[string]*FileProgress{}}
+	ar.initFiles(files, 4)
+	stt := &runState{job: &store.Job{ID: jobID, FileParallel: 1}, ar: ar}
+	e.active[jobID] = ar
+
+	started := make(chan string, 8)
+	process := func(ctx context.Context, _ *runState, f sourceFile) string {
+		started <- f.entry.Name
+		if f.entry.Name == "a.mkv" {
+			ar.setFileDetail("a.mkv", "失败：上传分片超时", "")
+			return "failed"
+		}
+		return "success"
+	}
+	done := make(chan struct{})
+	go func() {
+		e.runFileQueueWith(context.Background(), stt, files, process)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a did not start")
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("b did not start")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		snap := ar.Snapshot()
+		got := findFile(t, ar, "a.mkv")
+		if got.Status == "failed" {
+			_ = snap
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a did not fail: %+v", got)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := e.AbandonFile(jobID, "a.mkv"); err != nil {
+		t.Fatalf("AbandonFile: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queue did not finish after abandon")
+	}
+	got := findFile(t, ar, "a.mkv")
+	if got.Status != "abandoned" || !strings.Contains(got.Detail, "已放弃：失败：上传分片超时") {
+		t.Fatalf("abandoned row = %+v", got)
+	}
+	snap := ar.Snapshot()
+	if snap.OK != 1 || snap.Skipped != 1 || snap.Failed != 0 {
+		t.Fatalf("counters = %+v", snap)
+	}
+	ignored, err := st.IgnoredFiles(jobID)
+	if err != nil || len(ignored) != 1 {
+		t.Fatalf("ignored = %+v err=%v", ignored, err)
+	}
+	if _, ok := ignored[files[0].src]; !ok {
+		t.Fatalf("ignored source missing: %+v", ignored)
+	}
+	// Same fingerprint is skipped on next scan; changed size/mtime is kept.
+	kept, skipped := filterIgnoredFiles(files, ignored)
+	if len(kept) != 1 || len(skipped) != 1 || skipped[0] != files[0].src {
+		t.Fatalf("filter kept=%+v skipped=%v", kept, skipped)
+	}
+	changed := files[0]
+	changed.entry.Size++
+	kept, skipped = filterIgnoredFiles([]sourceFile{changed}, ignored)
+	if len(kept) != 1 || len(skipped) != 0 {
+		t.Fatalf("changed file should be kept: kept=%+v skipped=%v", kept, skipped)
+	}
+	if err := st.ClearDone(jobID); err != nil {
+		t.Fatal(err)
+	}
+	ignored, _ = st.IgnoredFiles(jobID)
+	if len(ignored) != 0 {
+		t.Fatalf("ignored not cleared by ClearDone: %+v", ignored)
+	}
+}
+
+func TestStopTaskReleasesFailedWait(t *testing.T) {
+	t.Setenv("Q2T_FILE_PARALLEL", "")
+	files := testQueueFiles("", "a.mkv")
+	logs, _ := logx.New("")
+	e := &Engine{logs: logs, active: map[int64]*ActiveRun{}}
+	ar := &ActiveRun{JobID: 2, JobName: "q2", Started: time.Now(), files: map[string]*FileProgress{}}
+	ar.initFiles(files, 2)
+	st := &runState{job: &store.Job{ID: 2, FileParallel: 1}, ar: ar}
+	e.active[2] = ar
+	process := func(ctx context.Context, _ *runState, f sourceFile) string {
+		ar.setFileDetail("a.mkv", "失败：原因", "")
+		return "failed"
+	}
+	runCtx, runCancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		e.runFileQueueWith(runCtx, st, files, process)
+		close(done)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for findFile(t, ar, "a.mkv").Status != "failed" {
+		if time.Now().After(deadline) {
+			t.Fatal("a did not fail")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runCancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled queue stayed waiting for failed decision")
+	}
+}

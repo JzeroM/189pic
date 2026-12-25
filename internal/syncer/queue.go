@@ -93,6 +93,34 @@ func (e *Engine) ResumeFile(jobID int64, rel string) error {
 	return nil
 }
 
+// RetryFile moves a failed file to the front of the waiting queue.
+func (e *Engine) RetryFile(jobID int64, rel string) error {
+	e.mu.Lock()
+	ar := e.active[jobID]
+	e.mu.Unlock()
+	if ar == nil {
+		return fmt.Errorf("任务未在运行")
+	}
+	if !ar.requestFileRetry(rel) {
+		return fmt.Errorf("文件当前不在失败队列")
+	}
+	return nil
+}
+
+// AbandonFile moves a failed file to the other tab without further processing.
+func (e *Engine) AbandonFile(jobID int64, rel string) error {
+	e.mu.Lock()
+	ar := e.active[jobID]
+	e.mu.Unlock()
+	if ar == nil {
+		return fmt.Errorf("任务未在运行")
+	}
+	if !ar.requestFileAbandon(rel) {
+		return fmt.Errorf("文件当前不在失败队列")
+	}
+	return nil
+}
+
 // runFileQueue schedules the scanned files with the job's own parallel limit.
 // A manually stopped file is requeued at the tail without consuming a result
 // or triggering a failure/cooldown.
@@ -150,10 +178,23 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 	resumeCh := make(chan string, buf)
 	ar.setResumeChan(resumeCh)
 	defer ar.setResumeChan(nil)
+	actionBuf := len(files) + parallel + 1
+	if actionBuf < 2 {
+		actionBuf = 2
+	}
+	retryCh := make(chan string, actionBuf)
+	abandonCh := make(chan string, actionBuf)
+	ar.setFileActionChannels(retryCh, abandonCh)
+	defer ar.setFileActionChannels(nil, nil)
 	running := 0
 	// paused holds the files stopped in place, keyed by rel, so a resume
 	// request can be matched back to its sourceFile.
 	paused := map[string]sourceFile{}
+	// failed holds files waiting for manual retry/abandon after the built-in
+	// retry ladder was exhausted. retryQueue is the priority front used by
+	// manual retries (FIFO among retried files, ahead of original waiting).
+	failed := map[string]sourceFile{}
+	var retryQueue []sourceFile
 
 	startFile := func(f sourceFile) {
 		rel := path.Join(f.relDir, f.entry.Name)
@@ -175,13 +216,28 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 		}(f, rel, fctx, cancel)
 	}
 
+	updateRun := func() {
+		snap := ar.Snapshot()
+		if e.st != nil {
+			_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
+		}
+	}
 	for {
-		for ctx.Err() == nil && running < parallel && len(queue) > 0 {
-			f := queue[0]
-			queue = queue[1:]
+		for ctx.Err() == nil && running < parallel && (len(retryQueue) > 0 || len(queue) > 0) {
+			var f sourceFile
+			if len(retryQueue) > 0 {
+				f = retryQueue[0]
+				retryQueue = retryQueue[1:]
+			} else {
+				f = queue[0]
+				queue = queue[1:]
+			}
 			startFile(f)
 		}
-		if running == 0 && len(paused) == 0 {
+		if ctx.Err() != nil {
+			break
+		}
+		if running == 0 && len(paused) == 0 && len(failed) == 0 {
 			break
 		}
 		select {
@@ -209,10 +265,36 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 			if status != "canceled" {
 				ar.addResult(status, res.f.entry.Size)
 			}
-			snap := ar.Snapshot()
-			if e.st != nil {
-				_ = e.st.UpdateRun(ar.RunID, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes)
+			if status == "failed" {
+				failed[res.rel] = res.f
 			}
+			updateRun()
+		case rel := <-retryCh:
+			f, ok := failed[rel]
+			if !ok || ctx.Err() != nil {
+				continue
+			}
+			delete(failed, rel)
+			e.clearCooldown(job.ID, f.entry.FID)
+			ar.removeFailedResult(false)
+			ar.markQueuedForRetry(rel)
+			retryQueue = append(retryQueue, f)
+			updateRun()
+		case rel := <-abandonCh:
+			f, ok := failed[rel]
+			if !ok || ctx.Err() != nil {
+				continue
+			}
+			delete(failed, rel)
+			ar.removeFailedResult(true)
+			reason := ar.abandonFile(rel)
+			if e.st != nil {
+				_ = e.st.AddIgnoredFile(store.IgnoredFile{
+					JobID: job.ID, SrcPath: f.src, SrcFID: f.entry.FID,
+					Size: f.entry.Size, SrcUpdated: f.entry.Modified.UnixMilli(), Reason: reason,
+				})
+			}
+			updateRun()
 		case rel := <-resumeCh:
 			f, ok := paused[rel]
 			if !ok || ctx.Err() != nil {
