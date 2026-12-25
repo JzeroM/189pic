@@ -81,6 +81,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 			}
 		}
 		_ = e.st.FinishRun(ar.RunID, status, snap.Total, snap.OK, snap.Skipped, snap.Failed, snap.Bytes, errMsg)
+		e.saveTransferSnapshot(ar, job, status, errMsg)
 		ar.mu.Lock()
 		ar.done = true
 		ar.progress = 100
@@ -382,23 +383,35 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	// stop cancels; neither counts as a failure.
 	stopOutcome := func(reason string) string {
 		sts := stopStatus(ctx)
-		msg := "已停止"
-		if reason != "" {
-			msg += "：" + reason
+		accepted := int64(0)
+		if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
+			accepted = cp.Accepted
 		}
-		// 断点续传：停止是「原地暂停」，已传分片仍在，点「续传」从断点继续。
+		msg := "已停止"
+		itemStatus := "canceled"
 		if sts == "stopped" {
-			if cp, _ := loadCheckpoint(e.dataDir, checkpointKey(f.src, f.entry.Size, f.entry.Modified.UnixMilli())); cp != nil && cp.Accepted > 0 {
-				msg += fmt.Sprintf("（已接受 %d 片，点击续传继续）", cp.Accepted)
+			if reason != "" {
+				msg += "：" + reason
+			}
+			if accepted > 0 {
+				msg += fmt.Sprintf("（已接受 %d 片，点击续传继续）", accepted)
 			} else {
 				msg += "（点击续传继续）"
 			}
 		} else {
-			msg += "：任务已停止"
+			itemStatus = "resumable"
+			if accepted > 0 {
+				msg = fmt.Sprintf("任务已停止（已接受 %d 片，可续传）", accepted)
+			} else {
+				msg = "任务已停止（可续传）"
+			}
 		}
 		ar.setFileDetail(rel, msg, "")
+		if itemID == 0 && e.st != nil {
+			itemID, _ = e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, targetPath, f.entry.Size)
+		}
 		if itemID > 0 {
-			_ = e.st.UpdateRunItem(itemID, "canceled", ar.Snapshot().Progress, msg, true)
+			_ = e.st.UpdateRunItem(itemID, itemStatus, ar.fileProgress(rel), msg, true)
 		}
 		return sts
 	}

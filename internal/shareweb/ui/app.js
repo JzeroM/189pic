@@ -8,7 +8,8 @@
     picker: null, tmdb: null, dir: null,
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
     washBytes: 4096,
-    nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null, shareTimer: null,
+    nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null, shareTimer: null, snapshotNodeFilter: 0,
+    snapshots: [], snapshotDetail: null, jobRuns: null,
     expandedJobs: {}, queueTab: {}, queuePager: {}, lastItems: {}, loadingHistory: {}, pendingFileActions: {},
     queueDefaultPageSize: (() => { try { const v = Number(localStorage.getItem('q2s-queue-page-size')); return [10,20,50,100].includes(v) ? v : 10; } catch (_) { return 10; } })(),
     accounts: [],
@@ -26,7 +27,7 @@
   function phaseLabel(phase) { return ({ download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中', stream: '⬇/⬆ 流式传输中', cas: '📝 生成 CAS', prepare: '🔍 准备中', link: '🔗 获取直链', retry: '⏳ 退避重试' }[phase] || ''); }
   function etaText(eta) { if (eta === undefined || eta === null || eta < 0) return ''; return ' · 剩余约 ' + fmtDuration(eta); }
 
-  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', cancelled: '已停止', skipped: '跳过', queued: '等待中', paused: '暂停', complete: '追更完成', following: '追更中', link_invalid: '链接失效', blocked: '校验阻塞', pending: '待清理', abandoned: '已放弃', online: '在线', offline: '离线', unauthorized: 'Token 无效', error: '异常', ok: '正常', logged_in: '已登录', logged_out: '未登录', need_captcha: '需要验证码' }[s] || s || '—'); }
+  function statusLabel(s) { return ({ running: '运行中', success: '成功', partial: '部分失败', failed: '失败', canceled: '已停止', cancelled: '已停止', skipped: '跳过', queued: '等待中', paused: '暂停', resumable: '可续传', config: '配置快照', complete: '追更完成', following: '追更中', link_invalid: '链接失效', blocked: '校验阻塞', pending: '待清理', abandoned: '已放弃', online: '在线', offline: '离线', unauthorized: 'Token 无效', error: '异常', ok: '正常', logged_in: '已登录', logged_out: '未登录', need_captcha: '需要验证码' }[s] || s || '—'); }
   function badge(s) { return `<span class="badge ${esc(s)}">${esc(statusLabel(s))}</span>`; }
   function toast(msg, isError = false) { const el = $('#toast'); el.textContent = msg; el.className = 'toast' + (isError ? ' error' : ''); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add('hidden'), 3500); }
   async function api(path, opts = {}) {
@@ -59,6 +60,7 @@
     if (v === 'priority') loadPriority();
     if (v === 'templates') loadTemplates();
     if (v === 'nodes') { loadSettings(); loadNodes(); }
+    if (v === 'snapshots') { loadNodes().then(loadSnapshots); }
     if (v === 'settings') { loadSettings(); }
     if (v === 'backup') { loadBackupState(); }
     if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
@@ -89,6 +91,7 @@
     const idx = modalStack.indexOf(id);
     if (idx >= 0) modalStack.splice(idx, 1);
     syncModalStack();
+    if (id === 'jobRunsModal') closeJobRuns();
   }
   function topModal() { return modalStack.length ? modalStack[modalStack.length - 1] : ''; }
   let confirmResolver = null;
@@ -916,17 +919,32 @@
   function renderTemplates() {
     const box = $('#templatesList');
     if (!box) return;
-    box.innerHTML = state.templates.map(t => `<div class="card share-card" style="padding:14px">
-      <div class="job-title">${esc(t.name)} ${t.builtin ? '<span class="badge">内置</span>' : '<span class="badge success">自定义</span>'} <span class="badge">${esc(mediaTypeZH(t.mediaType))}</span></div>
+    box.innerHTML = state.templates.map(t => `<div class="card share-card${t.enabled === false ? ' template-disabled' : ''}" style="padding:14px">
+      <div class="job-title">${esc(t.name)} ${t.builtin ? '<span class="badge">内置</span>' : '<span class="badge success">自定义</span>'} <span class="badge">${esc(mediaTypeZH(t.mediaType))}</span>${t.enabled === false ? ' <span class="badge canceled">已停用</span>' : ''}</div>
       <div class="muted small">${esc(t.description || '')}</div>
       <code style="word-break:break-all;background:rgba(127,127,127,.08);padding:6px;border-radius:6px;font-size:12px">${esc(t.template)}</code>
       ${t.pattern ? `<div class="muted small">正则：<code>${esc(t.pattern)}</code></div>` : ''}
+      <label class="check template-enable-toggle"><input type="checkbox" data-template-enabled="${t.id}" ${t.enabled !== false ? 'checked' : ''}><span>在新建追更任务中可选</span></label>
       <div class="share-card-actions" style="padding:0">
         <button class="btn small ghost" data-template-copy="${t.id}">复制为自定义</button>
         ${t.builtin ? '' : `<button class="btn small ghost" data-template-edit="${t.id}">编辑</button><button class="btn small danger" data-template-delete="${t.id}">删除</button>`}
       </div>
     </div>`).join('');
   }
+  on('#templatesList', 'change', async e => {
+    const cb = e.target.closest('[data-template-enabled]'); if (!cb) return;
+    const id = Number(cb.dataset.templateEnabled), enabled = cb.checked;
+    try {
+      await api(`/api/templates/${id}/enabled`, { method: 'PUT', body: { enabled } });
+      const tp = state.templates.find(x => x.id === id);
+      if (tp) tp.enabled = enabled;
+      toast(enabled ? '模板已启用，新建追更任务时可选' : '模板已停用，新建追更任务时不再显示');
+      const sel = $('#shareTemplateId');
+      const cur = sel ? Number(sel.value) || 0 : 0;
+      renderTemplates();
+      fillTemplateSelect(cur);
+    } catch (err) { cb.checked = !enabled; toast(err.message, true); }
+  });
   on('#templatesList', 'click', async e => {
     const b = e.target.closest('[data-template-copy],[data-template-edit],[data-template-delete]'); if (!b) return;
     try {
@@ -1024,9 +1042,16 @@
     const sel = $('#shareTemplateId'); if (!sel) return;
     let list = state.templates;
     if (!list.length) { try { list = (await api('/api/templates')) || []; state.templates = list; } catch (_) {} }
-    sel.innerHTML = '<option value="0">不使用模板</option>' + list.map(t => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '（内置）' : ''} · ${esc(mediaTypeZH(t.mediaType))}</option>`).join('');
-    sel.value = String(selectedId || 0);
-    if (sel.value !== String(selectedId || 0)) sel.value = '0';
+    const cur = Number(selectedId) || 0;
+    const enabled = list.filter(t => t.enabled !== false);
+    let opts = '<option value="0">不使用模板</option>' + enabled.map(t => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '（内置）' : ''} · ${esc(mediaTypeZH(t.mediaType))}</option>`).join('');
+    if (cur > 0 && !enabled.some(t => t.id === cur)) {
+      const disabled = list.find(t => t.id === cur);
+      if (disabled) opts += `<option value="${disabled.id}">${esc(disabled.name)}（已停用） · ${esc(mediaTypeZH(disabled.mediaType))}</option>`;
+    }
+    sel.innerHTML = opts;
+    sel.value = String(cur);
+    if (sel.value !== String(cur)) sel.value = '0';
     updateTempHint();
   }
   function updateTempHint() {
@@ -1716,6 +1741,7 @@
       else if (sel.options.length) sel.selectedIndex = 0;
     };
     fill($('#jobNodeFilter'), state.jobNodeFilter, '全部节点');
+    fill($('#snapshotNodeFilter'), state.snapshotNodeFilter, '全部节点');
     if ($('#jobNode')) {
       const prev = $('#jobNode').value;
       const jobId = $('#jobId') && $('#jobId').value;
@@ -1918,6 +1944,7 @@
   const FILE_QUEUE_TABS = [
     { key: 'running', label: '进行中', statuses: ['running', 'paused'] },
     { key: 'queued', label: '等待中', statuses: ['queued'] },
+    { key: 'resumable', label: '可续传', statuses: ['resumable'] },
     { key: 'success', label: '成功', statuses: ['success'] },
     { key: 'failed', label: '失败', statuses: ['failed'] },
     { key: 'other', label: '其他', statuses: ['skipped', 'canceled', 'cancelled', 'stopped', 'abandoned'] },
@@ -1972,9 +1999,12 @@
     if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
     const group = fileQueueTab(f.status);
     const paused = f.status === 'paused';
-    const stateText = group === 'running' ? (paused ? '已停止' : (phaseLabel(f.phase) || '传输中')) : statusLabel(f.status);
+    const resumable = f.status === 'resumable';
+    const stateText = group === 'running' ? (paused ? '已停止' : (phaseLabel(f.phase) || '传输中'))
+      : (resumable ? '可续传（任务续传后继续）' : statusLabel(f.status));
     const path = f.path || f.name;
     const badgeClass = group === 'running' ? (paused ? 'paused' : 'running')
+      : group === 'resumable' ? 'resumable'
       : group === 'success' ? 'success' : group === 'failed' ? 'failed'
         : (f.status === 'canceled' || f.status === 'abandoned' ? 'canceled' : 'skipped');
     const actionKey = queueJobKey(job) + ':' + path;
@@ -1983,7 +2013,7 @@
       ? `<button type="button" class="btn small primary file-retry-btn" data-job-act="file-retry" data-id="${job.id}" data-node-id="${job.nodeId}" data-path="${esc(path)}" ${pending ? 'disabled' : ''}>${pending ? '处理中…' : '重试'}</button>
          <button type="button" class="btn small danger file-abandon-btn" data-job-act="file-abandon" data-id="${job.id}" data-node-id="${job.nodeId}" data-path="${esc(path)}" ${pending ? 'disabled' : ''}>放弃</button>`
       : '';
-    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}${f.status === 'abandoned' ? ' abandoned' : ''}">
+    return `<div class="file-row queue-file${f.status === 'failed' ? ' bad' : ''}${paused ? ' paused' : ''}${resumable ? ' resumable' : ''}${f.status === 'abandoned' ? ' abandoned' : ''}">
       <div class="file-row-head">
         <span class="file-name" title="${esc(path)}">${esc(f.name)}</span>
         <span class="file-row-actions">
@@ -2030,8 +2060,28 @@
     </div>`;
     return `<div class="job-queue" data-qkey="${key}"><div class="queue-tabs">${tabs}</div>${body}${pager}</div>`;
   }
+  function liveSpeedBadges(a) {
+    if (!a) return '';
+    const parts = [];
+    if (a.downSpeed > 0) parts.push(`<span class="speed-badge">⬇ 总下载 ${fmtSpeed(a.downSpeed)}</span>`);
+    if (a.upSpeed > 0) parts.push(`<span class="speed-badge">⬆ 总上传 ${fmtSpeed(a.upSpeed)}</span>`);
+    if (a.rapid) parts.push('<span class="speed-badge rapid">⚡ 秒传</span>');
+    if (a.stalled) parts.push('<span class="speed-badge rapid">⚠ 停滞·重试中</span>');
+    return parts.join(' ');
+  }
   function renderJobs() {
     const box = $('#jobsList'); if (!box) return;
+    const summary = $('#jobLiveSummary');
+    if (summary) {
+      const running = (state.jobs || []).filter(j => j.running && j.live);
+      if (running.length) {
+        const down = running.reduce((n, j) => n + (Number(j.live.downSpeed) || 0), 0);
+        const up = running.reduce((n, j) => n + (Number(j.live.upSpeed) || 0), 0);
+        summary.innerHTML = `运行中 ${running.length} 个任务 · <span class="speed-badge">⬇ 总下载 ${fmtSpeed(down)}</span> <span class="speed-badge">⬆ 总上传 ${fmtSpeed(up)}</span>`;
+      } else {
+        summary.textContent = '当前没有运行中的传输任务';
+      }
+    }
     if (!state.jobs.length) {
       box.innerHTML = '<div class="empty-card">还没有传输任务。先在「设置 → 传输节点管理」添加 VPS 节点，再点击「新建夸克任务」。</div>';
       return;
@@ -2076,14 +2126,18 @@
             <span>🧵 ${j.threads || 8} 线程</span>
             <span>🧩 ${j.fileParallel || 4} 并行文件</span>
             <span>${j.deleteSource ? '🗑 完成后删除源文件' : '📌 保留源文件'}</span>
+            <span>${j.skipExistingCas ? '跳过已有 CAS' : '强制重新同步'}</span>
+            ${j.cleanupDirs ? '<span>🧹 逐层清理空目录</span>' : ''}
             ${j.includeRules ? `<span>🔎 包含：${esc(j.includeRules)}</span>` : ''}
             ${j.externalGate ? '<span>🔒 外部追更门控</span>' : ''}
             ${j.washEnabled ? '<span>🧼 启用洗码</span>' : ''}
             ${last ? `<span>上次：${fmtTime(last.startedAt)} · 成功 ${last.ok} / 失败 ${last.failed}</span>` : '<span>尚未运行</span>'}
+            ${(j.externalProgress || []).map(p => `<span>📈 ${esc(p.name || p.externalId)}：${p.status === 'complete' ? '追更完成' : ((p.savedEpisodes || 0) + '/' + (p.totalEpisodes || '?'))}${p.totalEpisodes ? ' 集' : ''}</span>`).join('')}
           </div>
           ${j.running && live ? `<div class="card-progress" style="margin-top:10px">
-            <div class="progress-row"><span class="muted small">${esc(live.current || live.phase || '准备中…')}</span><b class="progress-pct">${Math.round(pct)}%</b></div>
+            <div class="progress-row"><span class="muted small">${esc([phaseLabel(live.phase), live.current || ''].filter(Boolean).join(' ') || '准备中…')}${etaText(live.eta)}</span><b class="progress-pct">${Math.round(pct)}%</b></div>
             <div class="progress"><i style="width:${pct}%"></i></div>
+            ${liveSpeedBadges(live) ? `<div class="live-row" style="margin-top:6px">${liveSpeedBadges(live)}</div>` : ''}
           </div>` : ''}
           <div class="queue-toggle-row">
             <button class="btn small ghost" data-job-act="toggle-queue" data-id="${j.id}" data-node-id="${j.nodeId}">${expanded ? '收起文件队列' : '展开文件队列'}</button>
@@ -2099,6 +2153,7 @@
               : `<button class="btn small primary" data-job-act="run" data-id="${j.id}" data-node-id="${j.nodeId}">立即运行</button>`)}
           <button class="btn small ghost" data-job-act="runs" data-id="${j.id}" data-node-id="${j.nodeId}">运行记录</button>
           <button class="btn small ghost" data-job-act="edit" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>编辑</button>
+          <button class="btn small ghost" data-job-act="forget" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''} title="清空已完成与忽略记录，下次重新扫描">重置记录</button>
           <button class="btn small danger" data-job-act="delete" data-id="${j.id}" data-node-id="${j.nodeId}" ${j.running ? 'disabled' : ''}>删除</button>
         </div>
       </div>`;
@@ -2151,7 +2206,7 @@
     fillJobAccountSelects(list, job ? job.quarkAccountId : 0, job ? job.tianyiAccountId : 0);
     $('#jobSource').value = job ? (job.sourcePath || '') : '';
     $('#jobTarget').value = job ? (job.targetPath || '') : '';
-    $('#jobExts').value = job ? (job.exts || '') : '';
+    $('#jobExts').value = job ? (job.exts || '') : state.defaultExts;
     $('#jobIncludeRules').value = job ? (job.includeRules || '') : '';
     $('#jobThreads').value = job ? (job.threads || 8) : 8;
     $('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4;
@@ -2237,8 +2292,8 @@
         pg.page = Math.max(1, (Number(pg.page) || 1) + Number(btn.dataset.queueDir || 0));
         renderJobs();
       } else if (act === 'edit') { await openJobModal(job); }
-      else if (act === 'run') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'run' } }); toast('已开始运行'); await loadJobs(); }
-      else if (act === 'resume') { await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'resume' } }); toast('已续传（已传分片不重传）'); await loadJobs(); }
+      else if (act === 'run') { state.queueTab[key] = 'running'; await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'run' } }); toast('已开始运行'); await loadJobs(); }
+      else if (act === 'resume') { state.queueTab[key] = 'running'; await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'resume' } }); toast('已续传（已传分片不重传）'); await loadJobs(); }
       else if (act === 'fresh') {
         const ok = await uiConfirm({
           title: '从头开始', danger: true, confirmText: '从头开始',
@@ -2246,6 +2301,7 @@
           sub: '将删除该任务全部断点检查点，已传分片会作废，所有未完成文件从头重新传输。',
         });
         if (!ok) return;
+        state.queueTab[key] = 'running';
         const res = await api(`/api/transfer/jobs/${id}/run?nodeId=${nodeId}`, { method: 'POST', body: { mode: 'fresh' } });
         toast(`已从头开始（清除 ${res && res.cleared ? res.cleared : 0} 个断点）`);
         await loadJobs();
@@ -2289,8 +2345,13 @@
         }
       } else if (act === 'stop') { await api(`/api/transfer/jobs/${id}/stop?nodeId=${nodeId}`, { method: 'POST' }); toast('已发送停止信号'); await loadJobs(); }
       else if (act === 'delete') {
-        if (!(await uiConfirm({ title: '删除传输任务', message: `确定删除任务「${job ? job.name : id}」？`, sub: '任务运行记录与断点会一并清理。', confirmText: '删除任务', danger: true }))) return;
+        if (!(await uiConfirm({ title: '删除传输任务', message: `确定删除任务「${job ? job.name : id}」？`, sub: '任务运行记录与断点会一并清理；历史传输快照仍会保留。', confirmText: '删除任务', danger: true }))) return;
         await api(`/api/transfer/jobs/${id}?nodeId=${nodeId}`, { method: 'DELETE' }); toast('任务已删除'); await loadJobs();
+      } else if (act === 'forget') {
+        const ok = await uiConfirm({ title: '重置记录', message: `确定清空任务「${job ? job.name : id}」的已完成与忽略记录？`, sub: '仅清空完成/忽略记录，不影响历史传输快照；下次运行会重新扫描目标目录与源目录。', confirmText: '重置记录', danger: true });
+        if (!ok) return;
+        await api(`/api/transfer/jobs/${id}/forget?nodeId=${nodeId}`, { method: 'POST' });
+        toast('完成记录已清空'); await loadJobs();
       } else if (act === 'runs') { await openJobRuns(job, nodeId); }
     } catch (err) { toast(err.message, true); }
   });
@@ -2320,25 +2381,167 @@
     const inp = e.target.closest('[data-queue-page-input]'); if (!inp) return;
     e.preventDefault(); queueJumpPage(inp);
   });
-  async function openJobRuns(job, nodeId) {
-    $('#jobRunsTitle').textContent = '运行记录 · ' + (job ? job.name : '');
-    $('#jobRunsBody').innerHTML = '<span class="muted small">加载中…</span>';
-    showModal('jobRunsModal');
-    try {
-      const runs = await api(`/api/transfer/jobs/${job.id}/runs?nodeId=${nodeId}`);
-      if (!runs || !runs.length) { $('#jobRunsBody').innerHTML = '<div class="empty-card">还没有运行记录</div>'; return; }
-      $('#jobRunsBody').innerHTML = runs.map(r => {
-        const items = r.items || [];
-        const liveFiles = r.live && r.live.files ? r.live.files : [];
-        const files = liveFiles.length ? liveFiles : items.map(it => ({ name: it.name, progress: it.progress, status: it.status, detail: it.error || '', size: it.size }));
-        return `<div class="job-run-item">
-          <div class="job-run-head">${badge(r.live ? 'running' : r.status)} <b>#${r.id}</b> <span class="muted small">${fmtTime(r.startedAt)}</span></div>
-          <div class="job-run-meta">成功 ${r.ok} · 跳过 ${r.skipped} · 失败 ${r.failed} · 流量 ${fmtBytes(r.bytes)}${r.error ? ' · ' + esc(r.error) : ''}</div>
-          ${files.length ? `<div class="table-wrap job-runs-table"><table><thead><tr><th>文件</th><th>状态</th><th>进度</th><th>说明</th></tr></thead><tbody>${files.map(f => `<tr><td>${esc(f.name || '')}</td><td>${esc(statusLabel(f.status))}</td><td>${f.progress || 0}%</td><td>${esc(f.detail || f.error || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
-        </div>`;
-      }).join('');
-    } catch (err) { $('#jobRunsBody').innerHTML = `<div class="error-text">${esc(err.message)}</div>`; }
+  function runTriggerLabel(t) {
+    return ({ manual: '手动运行', cron: '定时触发', startup: '启动触发', resume: '续传', fresh: '从头开始', delete: '删除前', run: '运行' }[t] || t || '—');
   }
+  function transferCell(it) {
+    if (!it) return '';
+    if (it.rapid) return '<span class="speed-badge rapid">⚡ 秒传</span>';
+    const bits = [];
+    if (it.downloadSpeed > 0) bits.push('⬇ ' + fmtSpeed(it.downloadSpeed));
+    if (it.uploadSpeed > 0) bits.push('⬆ ' + fmtSpeed(it.uploadSpeed));
+    return bits.length ? `<span class="mono small">${bits.join(' → ')}</span>` : '';
+  }
+  function stopJobRunsTimer() {
+    const ctx = state.jobRuns;
+    if (ctx && ctx.timer) { clearInterval(ctx.timer); ctx.timer = null; }
+  }
+  function closeJobRuns() {
+    stopJobRunsTimer();
+    state.jobRuns = null;
+  }
+  function jobRunLogsHtml(entries) {
+    return (entries || []).map(e => {
+      const lv = (e.level || 'INFO').toLowerCase();
+      const cls = lv === 'error' ? 'error' : lv === 'warn' ? 'warn' : '';
+      const t = new Date(e.time * 1000);
+      const p = x => String(x).padStart(2, '0');
+      return `<span class="${cls}">[${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}] ${esc(e.message)}</span>`;
+    }).join('\n');
+  }
+  async function fetchJobRunLogs(ctx) {
+    if (!ctx || !ctx.selectedId) return;
+    const runId = ctx.selectedId;
+    if (ctx.logsRunId !== runId) { ctx.logsRunId = runId; ctx.logsSince = 0; ctx.logHtml = ''; }
+    const pre = $('#jobRunLogs');
+    try {
+      const res = await api(`/api/transfer/jobs/${ctx.jobId}/logs?nodeId=${ctx.nodeId}&runId=${runId}&since=${ctx.logsSince}`);
+      if (state.jobRuns !== ctx || ctx.selectedId !== runId) return;
+      const entries = res.entries || [];
+      if (entries.length) {
+        const el = $('#jobRunLogs');
+        const stick = !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+        const html = jobRunLogsHtml(entries);
+        ctx.logHtml = (ctx.logHtml ? ctx.logHtml + '\n' : '') + html;
+        if (el) { el.innerHTML = ctx.logHtml; if (stick) el.scrollTop = el.scrollHeight; }
+      }
+      ctx.logsSince = Number(res.last) || ctx.logsSince;
+    } catch (_) { /* keep previous logs */ }
+    const el = $('#jobRunLogs');
+    if (el && !el.innerHTML && !ctx.logHtml) el.textContent = '暂无日志';
+    void pre;
+  }
+  function renderJobRunsList(ctx) {
+    const box = $('#jobRunsList'); if (!box) return;
+    if (!ctx.runs.length) { box.innerHTML = '<div class="empty-card">还没有运行记录</div>'; return; }
+    box.innerHTML = ctx.runs.map(r => {
+      const cur = Number(r.id) === Number(ctx.selectedId);
+      const dur = r.finishedAt ? (r.finishedAt - r.startedAt) : (r.live ? Math.floor(Date.now() / 1000) - r.startedAt : 0);
+      return `<button type="button" class="job-run-row${cur ? ' active' : ''}" data-run-select="${r.id}">
+        <div class="job-run-row-head">${badge(r.live ? 'running' : r.status)} <b>#${r.id}</b> <span class="muted small">${fmtTime(r.startedAt)}</span></div>
+        <div class="muted small">耗时 ${fmtDuration(dur)} · 成功 ${r.ok} / 跳过 ${r.skipped} / 失败 ${r.failed} · ${fmtBytes(r.bytes)}</div>
+        ${r.error ? `<div class="error-text small">${esc(r.error)}</div>` : ''}
+      </button>`;
+    }).join('');
+  }
+  function renderJobRunsDetail(ctx) {
+    const box = $('#jobRunsDetail'); if (!box) return;
+    const r = ctx.runs.find(x => Number(x.id) === Number(ctx.selectedId));
+    if (!r) { box.innerHTML = '<div class="empty-card">请选择左侧运行记录</div>'; return; }
+    const live = r.live;
+    const dur = r.finishedAt ? (r.finishedAt - r.startedAt) : (live ? Math.floor(Date.now() / 1000) - r.startedAt : 0);
+    const liveFiles = live && live.files && live.files.length ? live.files : null;
+    const files = liveFiles
+      ? liveFiles.map(f => ({
+          name: f.name, sourcePath: f.path, size: f.size, status: f.status, progress: f.progress,
+          downloadSpeed: f.downSpeed || 0, uploadSpeed: f.upSpeed || 0, rapid: f.rapid,
+          error: f.detail || '',
+        }))
+      : (r.items || []);
+    const fileRows = files.length ? `<div class="table-wrap job-runs-table"><table>
+      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>传输</th><th>说明</th></tr></thead>
+      <tbody>${files.map(it => `<tr>
+        <td class="mono">${esc(it.name || '')}<div class="muted small">${esc(it.sourcePath || '')}</div></td>
+        <td>${badge(it.status)}</td>
+        <td class="num">${fmtBytes(it.size || 0)}</td>
+        <td class="num">${it.progress || 0}%</td>
+        <td>${transferCell(it)}</td>
+        <td class="muted small">${esc(it.error || '')}</td>
+      </tr>`).join('')}</tbody></table></div>` : '<div class="empty-card">暂无文件明细（任务可能尚未扫描到文件）</div>';
+    box.innerHTML = `<div class="run-summary job-run-summary">
+        <div><b>${badge(live ? 'running' : r.status)}</b><span>状态</span></div>
+        <div><b>${esc(runTriggerLabel(r.trigger))}</b><span>触发方式</span></div>
+        <div><b>${fmtDuration(dur)}</b><span>耗时</span></div>
+        <div><b>${r.total || 0}</b><span>文件总数</span></div>
+        <div><b>${r.ok || 0}</b><span>成功</span></div>
+        <div><b>${r.skipped || 0}</b><span>跳过</span></div>
+        <div><b>${r.failed || 0}</b><span>失败</span></div>
+        <div><b>${fmtBytes(r.bytes || 0)}</b><span>流量</span></div>
+      </div>
+      ${r.error ? `<p class="error-text">${esc(r.error)}</p>` : ''}
+      ${live ? `<div class="card-progress job-run-live">
+        <div class="progress-row"><span class="muted small">${esc([phaseLabel(live.phase), live.current || ''].filter(Boolean).join(' ') || '准备中…')}${etaText(live.eta)}</span><b class="progress-pct">${Math.round(live.progress || 0)}%</b></div>
+        <div class="progress"><i style="width:${Math.max(0, Math.min(100, live.progress || 0))}%"></i></div>
+        ${liveSpeedBadges(live) ? `<div class="live-row" style="margin-top:6px">${liveSpeedBadges(live)}</div>` : ''}
+      </div>` : ''}
+      ${fileRows}
+      <div class="job-run-logs-wrap">
+        <div class="card-head between"><span>运行日志</span><span class="muted small">运行中每 2 秒自动增量刷新</span></div>
+        <pre id="jobRunLogs" class="logs">${ctx.logHtml || ''}</pre>
+      </div>`;
+  }
+  async function loadJobRuns(ctx) {
+    if (!ctx || state.jobRuns !== ctx) return;
+    try {
+      const runs = (await api(`/api/transfer/jobs/${ctx.jobId}/runs?nodeId=${ctx.nodeId}`)) || [];
+      if (state.jobRuns !== ctx) return;
+      ctx.runs = runs;
+      if (!runs.length) {
+        ctx.selectedId = 0;
+        renderJobRunsList(ctx);
+        $('#jobRunsDetail').innerHTML = '<div class="empty-card">还没有运行记录</div>';
+        stopJobRunsTimer();
+        return;
+      }
+      if (!runs.some(r => Number(r.id) === Number(ctx.selectedId))) {
+        ctx.selectedId = Number(runs[0].id);
+        ctx.logsRunId = 0; ctx.logsSince = 0; ctx.logHtml = '';
+      }
+      renderJobRunsList(ctx);
+      renderJobRunsDetail(ctx);
+      await fetchJobRunLogs(ctx);
+      if (!runs.some(r => r.live)) stopJobRunsTimer();
+    } catch (err) {
+      if (state.jobRuns === ctx) $('#jobRunsDetail').innerHTML = `<div class="error-text">${esc(err.message)}</div>`;
+    }
+  }
+  async function openJobRuns(job, nodeId) {
+    stopJobRunsTimer();
+    const ctx = {
+      jobId: Number(job ? job.id : 0), nodeId: Number(nodeId), jobName: job ? job.name : '',
+      runs: [], selectedId: 0, logsRunId: 0, logsSince: 0, logHtml: '', timer: null,
+    };
+    state.jobRuns = ctx;
+    $('#jobRunsTitle').textContent = '运行记录 · ' + ctx.jobName;
+    $('#jobRunsList').innerHTML = '<span class="muted small">加载中…</span>';
+    $('#jobRunsDetail').innerHTML = '';
+    showModal('jobRunsModal');
+    await loadJobRuns(ctx);
+    if (state.jobRuns === ctx && ctx.runs.some(r => r.live) && !ctx.timer) {
+      ctx.timer = setInterval(() => { if (state.jobRuns === ctx) loadJobRuns(ctx); else stopJobRunsTimer(); }, 2000);
+    }
+  }
+  on('#jobRunsList', 'click', e => {
+    const row = e.target.closest('[data-run-select]'); if (!row) return;
+    const ctx = state.jobRuns; if (!ctx) return;
+    const id = Number(row.dataset.runSelect);
+    if (ctx.selectedId === id) return;
+    ctx.selectedId = id;
+    ctx.logsRunId = 0; ctx.logsSince = 0; ctx.logHtml = '';
+    renderJobRunsList(ctx);
+    renderJobRunsDetail(ctx);
+    fetchJobRunLogs(ctx);
+  });
   // remote directory picker for transfer task form
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-remote-browse]'); if (!b) return;
@@ -2391,6 +2594,170 @@
     hideModal('remoteDirModal');
   });
 
+
+  // ---------- transfer snapshots ----------
+  function snapshotUnix(s) {
+    if (s && s.createdAt) {
+      const d = new Date(s.createdAt);
+      if (!isNaN(d.getTime())) return Math.floor(d.getTime() / 1000);
+    }
+    return Number((s && s.startedAt) || 0);
+  }
+  function snapshotDuration(s) {
+    const a = Number(s.startedAt || 0), b = Number(s.finishedAt || 0);
+    return b > a ? b - a : 0;
+  }
+  function transferSnapshotDelete(id, nodeId, snap) {
+    return uiConfirm({
+      title: '删除传输快照',
+      message: `确定删除传输快照「${snap ? (snap.jobName || '未知任务') : id}」？`,
+      sub: `节点：${snap && snap.nodeName ? snap.nodeName : ('节点 #' + nodeId)} · 运行时间：${fmtTime(snap ? snapshotUnix(snap) : 0)} · 仅删除该历史快照，不影响传输任务、运行记录及已完成记录；删除后无法恢复。`,
+      confirmText: '确认删除', danger: true,
+    });
+  }
+  function renderSnapshots() {
+    const box = $('#snapshotsList'); if (!box) return;
+    if (!state.snapshots.length) {
+      box.innerHTML = '<div class="empty-card">暂无传输快照。传输任务运行结束（或删除任务）后会在对应节点自动生成快照。</div>';
+      return;
+    }
+    box.innerHTML = state.snapshots.map(s => {
+      const nodeLabel = s.nodeName || ('节点 #' + s.nodeId);
+      const target = s.status === 'config' ? '删除前配置快照' : '';
+      return `<div class="job-card snapshot-card" data-snapshot-id="${s.id}" data-node-id="${s.nodeId || 0}">
+        <div>
+          <div class="job-title">${esc(s.jobName || '未知任务')}
+            <span class="job-node-tag">🖥 ${esc(nodeLabel)}</span>
+            ${badge(s.status)}
+            <span class="badge">${esc(runTriggerLabel(s.trigger))}</span>
+            ${target ? `<span class="muted small">${esc(target)}</span>` : ''}
+          </div>
+          <div class="job-meta">
+            <span>🕒 ${fmtTime(snapshotUnix(s))}</span>
+            <span>⏱ 耗时 ${fmtDuration(snapshotDuration(s))}</span>
+            <span>📄 总数 ${s.total || 0}</span>
+            <span>✅ ${s.ok || 0}</span>
+            <span>⏭ ${s.skipped || 0}</span>
+            <span>❌ ${s.failed || 0}</span>
+            <span>📦 ${fmtBytes(s.bytes || 0)}</span>
+            ${s.error ? `<span class="error-text">${esc(s.error)}</span>` : ''}
+          </div>
+        </div>
+        <div class="job-actions">
+          <button class="btn small ghost" data-snap-act="view" data-id="${s.id}" data-node-id="${s.nodeId || 0}">查看详情</button>
+          <button class="btn small danger" data-snap-act="delete" data-id="${s.id}" data-node-id="${s.nodeId || 0}">删除快照</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  async function loadSnapshots() {
+    try {
+      const nodeId = Number(state.snapshotNodeFilter || 0);
+      const list = await api('/api/transfer/snapshots' + (nodeId > 0 ? `?nodeId=${nodeId}` : ''));
+      state.snapshots = list || [];
+      renderSnapshots();
+    } catch (err) {
+      const box = $('#snapshotsList'); if (box) box.innerHTML = `<div class="empty-card">${esc(err.message)}</div>`;
+    }
+  }
+  function runConfigHtml(task, run) {
+    if (!task) return '';
+    const mode = task.triggerMode === 'cron' ? ('cron: ' + (task.cron || '—')) : (task.intervalMinutes === 0 ? '不间断监控' : ('每 ' + (task.intervalMinutes || '—') + ' 分钟'));
+    const rows = [
+      ['夸克源目录', task.sourcePath || '—'], ['天翼目标目录', task.targetPath || '—'],
+      ['视频扩展名', task.exts || '默认'], ['包含规则', task.includeRules || '无'],
+      ['上传线程', String(task.threads || 8)], ['并行文件数', String(task.fileParallel || 4)],
+      ['运行方式', mode],
+      ['完成后删除源', task.deleteSource ? '是' : '否'],
+      ['逐层清理空目录', task.cleanupDirs ? '是' : '否'],
+      ['外部追更门控', task.externalGate ? '是' : '否'],
+      ['启用洗码', task.washEnabled ? '是' : '否'],
+      ['跳过已有 CAS', task.skipExistingCas ? '是' : '否'],
+    ];
+    return `<div class="card snapshot-config"><div class="card-head">任务配置快照</div><div class="snapshot-config-grid">${rows.map(([k, v]) => `<div><span class="muted small">${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div></div>`;
+  }
+  function renderTransferSnapshot(detail) {
+    const snap = detail || {};
+    const data = snap.data || {};
+    const run = data.run || snap;
+    const files = data.files || [];
+    const dur = run.finishedAt ? (new Date(run.finishedAt) - new Date(run.startedAt)) / 1000 : 0;
+    const durationSec = Number.isFinite(dur) && dur > 0 ? dur : snapshotDuration(snap);
+    const fileTable = files.length ? `<div class="table-wrap job-runs-table"><table>
+      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>传输</th><th>说明</th></tr></thead>
+      <tbody>${files.map(it => `<tr>
+        <td class="mono">${esc(it.name || '')}<div class="muted small">${esc(it.sourcePath || '')}</div></td>
+        <td>${badge(it.status)}</td>
+        <td class="num">${fmtBytes(it.size || 0)}</td>
+        <td class="num">${it.progress || 0}%</td>
+        <td>${transferCell({ downloadSpeed: it.downloadSpeed, uploadSpeed: it.uploadSpeed, rapid: it.rapid })}</td>
+        <td class="muted small">${esc(it.error || '')}</td>
+      </tr>`).join('')}</tbody></table></div>` : '<div class="empty-card">该快照未包含文件明细（删除前配置快照或运行未扫描到文件）</div>';
+    $('#transferSnapshotBody').innerHTML = `<div class="run-summary job-run-summary">
+        <div><b>${badge(snap.status)}</b><span>状态</span></div>
+        <div><b>${esc(runTriggerLabel(snap.trigger))}</b><span>触发方式</span></div>
+        <div><b>${fmtDuration(durationSec)}</b><span>耗时</span></div>
+        <div><b>${snap.total || 0}</b><span>文件总数</span></div>
+        <div><b>${snap.ok || 0}</b><span>成功</span></div>
+        <div><b>${snap.skipped || 0}</b><span>跳过</span></div>
+        <div><b>${snap.failed || 0}</b><span>失败</span></div>
+        <div><b>${fmtBytes(snap.bytes || 0)}</b><span>流量</span></div>
+      </div>
+      ${snap.error ? `<p class="error-text">${esc(snap.error)}</p>` : ''}
+      ${runConfigHtml(data.task, run)}
+      <div class="card snapshot-files"><div class="card-head">文件明细</div>${fileTable}</div>`;
+  }
+  async function openTransferSnapshot(id, nodeId) {
+    try {
+      const detail = await api(`/api/transfer/snapshots/${id}?nodeId=${nodeId}`);
+      const snap = state.snapshots.find(x => Number(x.id) === Number(id) && Number(x.nodeId) === Number(nodeId)) || {};
+      detail.nodeId = Number(nodeId);
+      detail.nodeName = snap.nodeName || ('节点 #' + nodeId);
+      state.snapshotDetail = detail;
+      $('#transferSnapshotTitle').textContent = `传输快照 · ${detail.jobName || snap.jobName || id}`;
+      renderTransferSnapshot(detail);
+      showModal('transferSnapshotModal');
+    } catch (err) { toast(err.message, true); }
+  }
+  async function deleteTransferSnapshot(id, nodeId, snap) {
+    if (!(await transferSnapshotDelete(id, nodeId, snap))) return false;
+    try {
+      await api(`/api/transfer/snapshots/${id}?nodeId=${nodeId}`, { method: 'DELETE' });
+      if (state.snapshotDetail && Number(state.snapshotDetail.id) === Number(id) && Number(state.snapshotDetail.nodeId) === Number(nodeId)) {
+        state.snapshotDetail = null;
+        hideModal('transferSnapshotModal');
+      }
+      toast('快照已删除');
+      await loadSnapshots();
+      return true;
+    } catch (err) { toast(err.message, true); return false; }
+  }
+  on('#snapshotNodeFilter', 'change', () => {
+    state.snapshotNodeFilter = Number($('#snapshotNodeFilter').value) || 0;
+    loadSnapshots();
+  });
+  on('#snapshotRefreshBtn', 'click', () => loadSnapshots());
+  on('#snapshotsList', 'click', async e => {
+    const btn = e.target.closest('[data-snap-act]'); if (!btn) return;
+    const id = Number(btn.dataset.id), nodeId = Number(btn.dataset.nodeId);
+    if (btn.dataset.snapAct === 'view') {
+      await openTransferSnapshot(id, nodeId);
+    } else if (btn.dataset.snapAct === 'delete') {
+      const snap = state.snapshots.find(x => Number(x.id) === id && Number(x.nodeId) === nodeId);
+      await deleteTransferSnapshot(id, nodeId, snap);
+    }
+  });
+  on('#transferSnapshotExportBtn', 'click', () => {
+    const d = state.snapshotDetail; if (!d) return;
+    const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `189pic-transfer-snapshot-${d.id}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('快照 JSON 已导出');
+  });
+  on('#transferSnapshotDeleteBtn', 'click', async () => {
+    const d = state.snapshotDetail; if (!d) return;
+    await deleteTransferSnapshot(d.id, d.nodeId, d);
+  });
 
   // ---------- backup & restore / WebDAV ----------
   function backupFormPayload() {

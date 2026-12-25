@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,7 +71,7 @@ func (s *Server) jobViewFor(j *store.Job) jobView {
 		}
 	}
 	if !v.Running && v.LastRun != nil && v.LastRun.Status == "canceled" {
-		v.Resumable = s.engine.HasCheckpoints(j.ID)
+		v.Resumable = s.jobResumable(j.ID, v.LastRun)
 	}
 	v.External, _ = s.st.ExternalProgressForJob(j.ID)
 	return v
@@ -725,4 +726,83 @@ func (s *Server) integrationCleanupSource(w http.ResponseWriter, r *http.Request
 		res.Error = err.Error()
 	}
 	writeJSON(w, res)
+}
+
+func (s *Server) integrationForgetJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.st.Job(id); err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if s.engine.IsRunning(id) {
+		writeErr(w, http.StatusConflict, "任务正在运行，请先停止")
+		return
+	}
+	if err := s.st.ClearDone(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) integrationLogs(w http.ResponseWriter, r *http.Request) {
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	runID, _ := strconv.ParseInt(r.URL.Query().Get("runId"), 10, 64)
+	entries, last := s.logs.Entries(since, runID, 500)
+	writeJSON(w, map[string]any{"entries": entries, "last": last})
+}
+
+func (s *Server) integrationSnapshots(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.TransferSnapshots()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) integrationSnapshot(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	snap, err := s.st.TransferSnapshot(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "快照不存在")
+		return
+	}
+	out := map[string]any{
+		"id": snap.ID, "jobId": snap.JobID, "jobName": snap.JobName,
+		"trigger": snap.Trigger, "status": snap.Status,
+		"startedAt": snap.StartedAt, "finishedAt": snap.FinishedAt,
+		"total": snap.Total, "ok": snap.OK, "skipped": snap.Skipped, "failed": snap.Failed,
+		"bytes": snap.Bytes, "createdAt": snap.CreatedAt,
+	}
+	if snap.Error != "" {
+		out["error"] = snap.Error
+	}
+	var data any
+	if json.Unmarshal([]byte(snap.SnapshotJSON), &data) == nil {
+		out["data"] = data
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) integrationDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.st.DeleteTransferSnapshot(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, "快照不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

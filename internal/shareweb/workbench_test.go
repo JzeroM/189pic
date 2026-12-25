@@ -60,6 +60,16 @@ func (f *fakeNode) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && (strings.HasSuffix(path, "/files/retry") || strings.HasSuffix(path, "/files/abandon")):
 			fmt.Fprint(w, `{"ok":true}`)
+		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && strings.HasSuffix(path, "/forget"):
+			fmt.Fprint(w, `{"ok":true}`)
+		case path == "/api/integration/v1/logs":
+			fmt.Fprint(w, `{"entries":[{"seq":1,"time":1700000000,"level":"INFO","runId":5,"message":"测试日志"}],"last":1}`)
+		case path == "/api/integration/v1/snapshots" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `[{"id":9,"jobId":1,"jobName":"快照任务","trigger":"manual","status":"success","startedAt":100,"finishedAt":160,"total":1,"ok":1,"skipped":0,"failed":0,"bytes":10,"createdAt":"2026-12-25T10:00:00Z"}]`)
+		case strings.HasPrefix(path, "/api/integration/v1/snapshots/") && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"id":9,"jobId":1,"jobName":"快照任务","trigger":"manual","status":"success","startedAt":100,"finishedAt":160,"total":1,"ok":1,"skipped":0,"failed":0,"bytes":10,"data":{"task":{"name":"快照任务","sourcePath":"/a","targetPath":"/b"},"run":{"status":"success"},"files":[{"name":"a.mp4","status":"success","size":10,"progress":100}]}}`)
+		case strings.HasPrefix(path, "/api/integration/v1/snapshots/") && r.Method == http.MethodDelete:
+			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && r.Method == http.MethodPut:
 			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && r.Method == http.MethodDelete:

@@ -303,12 +303,16 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 			delete(paused, rel)
 			startFile(f)
 		case <-ctx.Done():
-			// Task stopped with files still paused: give them back as canceled
-			// so the queue can drain (nothing will resume them any more).
-			for rel := range paused {
+			// Files that were paused (stopped in place) or actively running when
+			// the task stops go to the resumable queue instead of "other".
+			for rel, f := range paused {
 				delete(paused, rel)
 				ar.pausedFilesForget(rel)
-				ar.finishFile(rel, "canceled")
+				accepted := e.checkpointAccepted(f)
+				ar.finishResumable(rel, accepted)
+				if e.st != nil {
+					_ = e.st.UpdateRunItemBySource(ar.RunID, f.src, "resumable", ar.fileProgress(rel), resumableDetail(accepted))
+				}
 			}
 			// Wait for the in-flight attempts to return their results so no
 			// goroutine is left writing into doneCh.
@@ -316,16 +320,32 @@ func (e *Engine) runFileQueueWith(ctx context.Context, st *runState, files []sou
 				out := <-doneCh
 				running--
 				ar.clearFileCancel(out.res.rel)
-				ar.finishFile(out.res.rel, "canceled")
+				if out.res.status == "success" {
+					ar.finishFile(out.res.rel, "success")
+					ar.addResult("success", out.res.f.entry.Size)
+				} else if out.res.status == "skipped" {
+					ar.finishFile(out.res.rel, "skipped")
+					ar.addResult("skipped", out.res.f.entry.Size)
+				} else {
+					accepted := e.checkpointAccepted(out.res.f)
+					ar.finishResumable(out.res.rel, accepted)
+					if e.st != nil {
+						_ = e.st.UpdateRunItemBySource(ar.RunID, out.res.f.src, "resumable", ar.fileProgress(out.res.rel), resumableDetail(accepted))
+					}
+				}
 			}
 		}
 	}
 	if ctx.Err() != nil {
 		ar.cancelQueued("任务已停止")
 	}
-	// Files still paused when the task ends are reported as canceled.
-	for rel := range paused {
-		ar.finishFile(rel, "canceled")
+	// Files still paused when the task ends are resumable too.
+	for rel, f := range paused {
+		accepted := e.checkpointAccepted(f)
+		ar.finishResumable(rel, accepted)
+		if e.st != nil {
+			_ = e.st.UpdateRunItemBySource(ar.RunID, f.src, "resumable", ar.fileProgress(rel), resumableDetail(accepted))
+		}
 	}
 	ar.clearPaused()
 }
@@ -428,6 +448,13 @@ func (e *Engine) checkpointAccepted(f sourceFile) int64 {
 		return 0
 	}
 	return cp.Accepted
+}
+
+func resumableDetail(accepted int64) string {
+	if accepted > 0 {
+		return fmt.Sprintf("任务已停止（已接受 %d 片，可续传）", accepted)
+	}
+	return "任务已停止（可续传）"
 }
 
 // stopStatus maps a canceled context to the queue outcome: a per-file stop

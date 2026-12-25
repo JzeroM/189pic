@@ -15,13 +15,14 @@ type RenameTemplate struct {
 	Pattern     string    `json:"pattern"`
 	Template    string    `json:"template"`
 	Builtin     bool      `json:"builtin"`
+	Enabled     bool      `json:"enabled"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 // RenameTemplates returns all templates (built-ins first).
 func (s *Store) RenameTemplates() ([]RenameTemplate, error) {
-	rows, err := s.db.Query(`SELECT id, name, description, media_type, pattern, template, builtin, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at
 		FROM rename_templates ORDER BY builtin DESC, id`)
 	if err != nil {
 		return nil, err
@@ -30,12 +31,13 @@ func (s *Store) RenameTemplates() ([]RenameTemplate, error) {
 	out := make([]RenameTemplate, 0, 8)
 	for rows.Next() {
 		var t RenameTemplate
-		var builtin int
+		var builtin, enabled int
 		var created, updated int64
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.MediaType, &t.Pattern, &t.Template, &builtin, &created, &updated); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.MediaType, &t.Pattern, &t.Template, &builtin, &enabled, &created, &updated); err != nil {
 			return nil, err
 		}
 		t.Builtin = builtin == 1
+		t.Enabled = enabled == 1
 		t.CreatedAt = time.Unix(created, 0)
 		t.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, t)
@@ -57,12 +59,13 @@ func (s *Store) RenameTemplate(id int64) (*RenameTemplate, error) {
 	return nil, sql.ErrNoRows
 }
 
-// SaveRenameTemplate inserts or updates a custom template.
+// SaveRenameTemplate inserts or updates a custom template. New templates are
+// enabled by default; edits preserve the existing enabled toggle.
 func (s *Store) SaveRenameTemplate(t *RenameTemplate) (int64, error) {
 	now := time.Now().Unix()
 	if t.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, created_at, updated_at)
-			VALUES(?,?,?,?,?,0,?,?)`,
+		res, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at)
+			VALUES(?,?,?,?,?,0,1,?,?)`,
 			t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now)
 		if err != nil {
 			return 0, err
@@ -78,6 +81,23 @@ func (s *Store) SaveRenameTemplate(t *RenameTemplate) (int64, error) {
 		return 0, errors.New("模板不存在或为内置模板（不可修改）")
 	}
 	return t.ID, nil
+}
+
+// SetRenameTemplateEnabled toggles whether a template is selectable for new
+// tasks. Built-in and custom templates can both be toggled.
+func (s *Store) SetRenameTemplateEnabled(id int64, enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	res, err := s.db.Exec(`UPDATE rename_templates SET enabled=?, updated_at=? WHERE id=?`, v, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("模板不存在")
+	}
+	return nil
 }
 
 // DeleteRenameTemplate removes a custom template and clears task references.
@@ -162,8 +182,8 @@ func (s *Store) EnsureBuiltinTemplates() error {
 		if existing[t.Name] {
 			continue
 		}
-		if _, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, created_at, updated_at)
-			VALUES(?,?,?,?,?,1,?,?)`, t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO rename_templates(name, description, media_type, pattern, template, builtin, enabled, created_at, updated_at)
+			VALUES(?,?,?,?,?,1,1,?,?)`, t.Name, t.Description, t.MediaType, t.Pattern, t.Template, now, now); err != nil {
 			return err
 		}
 	}

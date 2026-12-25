@@ -76,7 +76,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 续传流程：读取检查点 → 校验源文件未变（大小 / 修改时间）→ 尝试 `RestoreUploadSession` 复用 189 会话 → 跳过已接受分片，只重传未完成部分；
 - 会话失效兜底：若 189 侧返回会话/分片已作废，丢弃检查点并自动回退全量重传（日志出现「断点会话已失效」/「丢弃检查点后重试」），不牺牲正确性；
 - 洗码计划必须跨重试复用（时间戳尾巴变了已传分片全部作废），检查点中保存 `WashPlan`，续传时沿用；
-- 调度层：单文件「停止」进入 `paused`（留在进行中页签、不占并发名额），「续传」通过调度器 `resumeCh` 重新投入；总任务「停止」后自动触发暂停，「续传」新建运行记录并清除暂停标记、恢复调度。
+- 调度层：单文件「停止」进入 `paused`（留在进行中页签、不占并发名额），「续传」通过调度器 `resumeCh` 重新投入；总任务「停止」后自动触发暂停，进行中/暂停中的文件转为 `resumable` 写入 `run_items` 并进入工作台「可续传队列」（保留文件进度与已接受分片提示），等待中未开始文件保持 `canceled` 进入「其他」；任务停止且存在检查点或最近运行含 `resumable` 文件时即显示「续传/从头开始」；「续传」新建运行记录、清除暂停标记并恢复调度，文件队列自动切回「进行中」。
 
 ## 跨设备追更接口与外部源清理
 
@@ -98,7 +98,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - `internal/media`：规范化（全角/控制字符）→提取季集/日期/年份/质量/发布组/特别篇标记→标题剥离与目录回退→媒体类型打分（tv/movie/variety/anime）→输出结构化 `Info` 与置信度。
 - `internal/rename`：统一模板解析器支持 `{title}` `{year}` `{season:02}` `{episode:02}` `{episode_end:02}` `{date}` `{media_type:zh}` `{part}` `{quality}` `{release_group}` 等、`{if:变量}...{/if}` 条件块、`{{`/`}}` 转义、`{{var|default}}`?（通过 `:format|fallback` 写法）和旧变量/`$1` 正则捕获兼容。
 - 模板社区：`rename_templates` 表，内置四类模板只读，可复制/自定义/导入导出；追更任务保存 `template_id`，临时模板字段（`rename_pattern/rename_template`）优先级最高；模板删除时引用任务回退。
-- 失败队列与人工处理：`runFileQueueWith` 对最终失败文件保留 `failed` 状态并在本轮等待人工决策（有失败文件时任务不结束）；`POST /api/jobs/{id}/files/retry|abandon`（集成接口同名）及工作台代理 `/api/transfer/jobs/{id}/files/retry|abandon` 分别触发队首重试（`retryQueue` 优先于原等待队列、清除冷却、复用断点）与放弃（状态 `abandoned` 进入其他页签、`ignored_files` 记录路径+大小+修改时间，后续扫描跳过直到源文件变化；`ClearDone`/删除任务清理该记录）。重试/放弃 UI 均使用统一确认弹窗，不恢复单文件停止/续传按钮；任务停止且 `resumable` 时工作台显示「续传」「从头开始」并按 `mode=resume|fresh` 调用运行接口。
+- 失败队列与人工处理：`runFileQueueWith` 对最终失败文件保留 `failed` 状态并在本轮等待人工决策（有失败文件时任务不结束）；`POST /api/jobs/{id}/files/retry|abandon`（集成接口同名）及工作台代理 `/api/transfer/jobs/{id}/files/retry|abandon` 分别触发队首重试（`retryQueue` 优先于原等待队列、清除冷却、复用断点）与放弃（状态 `abandoned` 进入其他页签、`ignored_files` 记录路径+大小+修改时间，后续扫描跳过直到源文件变化；`ClearDone`/删除任务清理该记录）。重试/放弃 UI 均使用统一确认弹窗，不恢复单文件停止/续传按钮；任务停止且存在检查点或最近运行含 `resumable` 文件时工作台显示「续传」「从头开始」并按 `mode=resume|fresh` 调用运行接口。重置记录通过集成接口 `POST /api/integration/v1/jobs/{id}/forget` 与工作台代理 `/api/transfer/jobs/{id}/forget` 调用 `ClearDone`（运行中拒绝）。
 - 媒体识别：`media.Recognize` 提取标题/年份/季/集/范围/日期/画质/发布组；无明确集数标记时识别独立裸数字（标题后或开头无剧名），多裸数字过滤年份、画质/位深/编码及音频声道数字后取画质/发布信息前最后一个有效数字，连续数字槽位不进入标题，`08-09`/`08~09` 为集数范围；裸数字不推断季，季来自编号目录、Sxx/第N季/Season N、目录名或剧集默认第 1 季。模板预览 `{title}` 不读取模板名称，仅可用独立「预览任务名」模拟任务标题覆盖。
 - 编号映射：`selected_items.number` 全局唯一，转存遍历时跟踪最近编号祖先，编号目录目标路径重置为 `Season N`（顶层平铺），子编号目录内容从父编号目录排除；识别/编号结果写入 `share_saved.season/episode`，进度按 `(季,集)` 去重、多季总集数叠加。
 - 追更快照：`follow_snapshots` 保存不可变 JSON（任务、目录编号、TMDB 季快照、进度、文件清单），完成状态转变时自动/手动生成；删除追更任务只删除配置，保留快照、已转存记录和清理日志。
@@ -119,3 +119,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - Docker 双镜像：`Dockerfile.transfer` 构建传输模块 `miuior/189pic_transfer`（端口 9696，容器 `/data` 挂载 `./data:/data`）；`Dockerfile.bench` 构建工作台 `miuior/189pic_bench`（端口 9697，容器 `/data-bench` 挂载 `./data-bench:/data-bench`）。两镜像相互独立，可单独部署或同机组合；CI 分别构建并烟测 `/healthz`，Release 标签矩阵推送 `latest`、`vX.Y.Z`、`sha-<短提交>` 双架构镜像。
 - 备份还原（`internal/backup`）：导出以 SQLite `VACUUM INTO` 生成一致快照并打包 zip（`manifest.json` 含格式版本/模块/版本/时间/DB SHA-256 + `data.db`）。导入校验 zip 条目白名单、模块匹配、校验和、`PRAGMA integrity_check`、必要表与配置 JSON，并以 `store.Open` 对暂存副本执行 schema 迁移校验；生成 `DATA_DIR/backups/pre-restore-*.zip` 安全备份后写入 `restore-pending.json` 与暂存库。进程收到重启请求后优雅关闭 HTTP、关闭 DB/日志并 `syscall.Exec` 自身（Docker 由 restart 策略拉起）；下次启动在 `store.Open` 前由 `ApplyPendingRestore` 原子替换 `data.db` 并清理 WAL/SHM。备份范围覆盖 settings/config、账号、任务、运行/完成/忽略记录、模板、快照、清理队列、WebDAV 配置；不含日志、checkpoints、spill。还原后随机会话密钥重建且管理密码以备份为准，需要重新登录。
 - WebDAV 定时同步：`internal/backup` 内置轻量 WebDAV 客户端（Basic Auth、`PROPFIND Depth:1` 列目录、`MKCOL` 逐级建目录、`PUT`、`MOVE` 原子改名/失败回退直接 PUT、`DELETE`、保留份数按模块前缀清理），配置持久化在 `Config.BackupWebDAV`（密码不 API 回显，留空保持）；两个模块各自启动独立调度器，支持间隔（默认 1440 分钟）与 5/6 段 cron，手动「立即同步」与定时同步共用 `syncRunning` 原子锁避免并发；同步状态（时间/成功失败/文件名/错误）持久化并在页面展示，定时同步失败不影响本地数据。
+
+- 工作台运行记录与传输模块精简：传输模块新增集成接口 `GET /api/integration/v1/logs?runId=&since=`（日志增量）、`POST /api/integration/v1/jobs/{id}/forget`（重置记录）；工作台代理 `/api/transfer/jobs/{id}/logs`、`/api/transfer/jobs/{id}/forget`。工作台任务「运行记录」弹窗支持运行列表选择、运行汇总、实时进度/总下载总上传速度/ETA、文件明细（大小/平均速度/秒传/说明）与日志增量刷新（运行中约 2 秒轮询，关闭弹窗停止）；任务卡片与顶部汇总展示聚合 `live.downSpeed/upSpeed`。传输模块 UI 移除运行记录页/弹窗及概览「正在运行/最近运行」，仅保留容量、运行概况统计、网络测速、账号管理、设置与备份还原。
+- 传输快照：`transfer_snapshots` 表保存每次运行结束的不可变快照（任务配置、运行汇总、文件明细 JSON + 摘要字段）；`DeleteJob` 保留快照并在无快照时写入配置型删除前快照。集成接口 `GET/DELETE /api/integration/v1/snapshots[/{id}]`，工作台代理 `/api/transfer/snapshots`（指定节点或全部节点聚合并附带 nodeId/nodeName）与详情/删除，工作台「传输快照」页签支持节点筛选、详情、导出 JSON 与带统一确认弹窗的手动删除。
+- 模板可选开关：`rename_templates.enabled` 默认 1（存量迁移默认勾选），`PUT /api/templates/{id}/enabled` 允许内置与自定义模板切换；内置内容仍不可编辑/删除；新建追更任务仅可选 `enabled=1` 模板，编辑已有任务保留已停用的原模板引用（服务端拒绝新建/切换至停用模板）。

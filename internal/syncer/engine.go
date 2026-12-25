@@ -70,7 +70,7 @@ type FileProgress struct {
 	DownSpeed float64 `json:"downSpeed"` // bytes/sec
 	UpSpeed   float64 `json:"upSpeed"`   // bytes/sec
 	Rapid     bool    `json:"rapid"`
-	Status    string  `json:"status"` // queued / running / success / skipped / failed / canceled
+	Status    string  `json:"status"` // queued / running / success / skipped / failed / canceled / resumable
 	Detail    string  `json:"detail"`
 	// UpdatedAt is the unix-ms time of the last write to this file (progress,
 	// detail or phase). Snapshot uses it to flag a running file that has gone
@@ -1183,12 +1183,50 @@ func (a *ActiveRun) finishFile(rel, status string) {
 			if fp.Detail == "" {
 				fp.Detail = "已停止"
 			}
+		} else if status == "resumable" {
+			fp.Phase = "resumable"
+			fp.ETA = -1
+			fp.Stalled = false
+			if fp.Detail == "" {
+				fp.Detail = "任务已停止（可续传）"
+			}
 		} else if status == "failed" && fp.Detail == "" {
 			// Never leave a failed file without a reason: every failure path
 			// writes one, but a missing reason is worse than an honest "unknown".
 			fp.Detail = "失败（原因未记录）"
 		}
 		fp.DownSpeed, fp.UpSpeed = 0, 0
+	}
+	a.aggregateLocked()
+	a.mu.Unlock()
+}
+
+// fileProgress returns one file's current progress percentage.
+func (a *ActiveRun) fileProgress(rel string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if fp := a.files[rel]; fp != nil {
+		return fp.Progress
+	}
+	return 0
+}
+
+// finishResumable marks a file that was in progress when the task stopped as
+// resumable, preserving its progress and checkpoint detail.
+func (a *ActiveRun) finishResumable(rel string, accepted int64) {
+	a.mu.Lock()
+	if fp := a.files[rel]; fp != nil {
+		fp.Status = "resumable"
+		fp.Phase = "resumable"
+		fp.DownSpeed, fp.UpSpeed = 0, 0
+		fp.ETA = -1
+		fp.Stalled = false
+		if accepted > 0 {
+			fp.Detail = fmt.Sprintf("任务已停止（已接受 %d 片，可续传）", accepted)
+		} else {
+			fp.Detail = "任务已停止（可续传）"
+		}
+		touchLocked(fp)
 	}
 	a.aggregateLocked()
 	a.mu.Unlock()

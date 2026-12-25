@@ -284,11 +284,15 @@ func TestRunFileQueueTaskStopCancelsQueued(t *testing.T) {
 	}
 	snap := ar.Snapshot()
 	if snap.OK != 0 || snap.Failed != 0 || snap.Skipped != 0 {
-		t.Fatalf("canceled files must not be counted: %+v", snap)
+		t.Fatalf("stopped files must not be counted: %+v", snap)
 	}
 	for _, f := range snap.Files {
-		if f.Status != "canceled" {
-			t.Fatalf("file %s status = %s, want canceled", f.Name, f.Status)
+		want := "canceled"
+		if f.Name == "a.mkv" {
+			want = "resumable"
+		}
+		if f.Status != want {
+			t.Fatalf("file %s status = %s, want %s", f.Name, f.Status, want)
 		}
 	}
 }

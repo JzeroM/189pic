@@ -381,6 +381,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE rename_templates ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS ignored_files (
   job_id INTEGER NOT NULL,
@@ -474,6 +475,7 @@ CREATE TABLE IF NOT EXISTS rename_templates (
   pattern TEXT NOT NULL DEFAULT '',
   template TEXT NOT NULL DEFAULT '',
   builtin INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -547,6 +549,24 @@ CREATE TABLE IF NOT EXISTS external_progress (
   percent REAL NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS transfer_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL DEFAULT 0,
+  job_name TEXT NOT NULL DEFAULT '',
+  trigger TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL DEFAULT 0,
+  finished_at INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  snapshot_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_snapshots_job ON transfer_snapshots(job_id, id DESC);
 `)
 	return err
 }
@@ -732,13 +752,31 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	return j.ID, err
 }
 
-// DeleteJob removes a job and its related state.
+// DeleteJob removes a job and its related state. Transfer snapshots are kept
+// permanently; if the job never produced a snapshot, a config-only pre-delete
+// snapshot is created so the deleted task still leaves a record.
 func (s *Store) DeleteJob(id int64) error {
+	job, jobErr := s.Job(id)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if jobErr == nil && job != nil {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM transfer_snapshots WHERE job_id=?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			now := time.Now().Unix()
+			data := TransferSnapshotData{Task: *job, Run: Run{JobID: id, JobName: job.Name, Trigger: "delete", Status: "config", StartedAt: time.Unix(now, 0), FinishedAt: func() *time.Time { t := time.Unix(now, 0); return &t }()}, Files: []RunItem{}}
+			raw, _ := json.Marshal(data)
+			if _, err := tx.Exec(`INSERT INTO transfer_snapshots(job_id, job_name, trigger, status, started_at, finished_at, total, ok, skipped, failed, bytes, error, snapshot_json, created_at)
+				VALUES(?,?,?,?,?,?,0,0,0,0,0,'',?,?)`, id, job.Name, "delete", "config", now, now, string(raw), now); err != nil {
+				return err
+			}
+		}
+	}
 	for _, q := range []string{
 		`DELETE FROM run_items WHERE run_id IN (SELECT id FROM runs WHERE job_id=?)`,
 		`DELETE FROM runs WHERE job_id=?`,
@@ -849,6 +887,15 @@ func (s *Store) UpdateRunItemEx(id int64, status string, progress int, errMsg st
 	return err
 }
 
+// UpdateRunItemBySource updates the latest run item matching a source path.
+// Used when a task stops while a file was paused and its status must flip to
+// resumable even though the item id is not tracked by the queue.
+func (s *Store) UpdateRunItemBySource(runID int64, srcPath, status string, progress int, errMsg string) error {
+	_, err := s.db.Exec(`UPDATE run_items SET status=?, progress=?, error=?, finished_at=? WHERE run_id=? AND source_path=?`,
+		status, progress, errMsg, time.Now().Unix(), runID, srcPath)
+	return err
+}
+
 // FinishRunItem closes an item and records its transfer summary.
 func (s *Store) FinishRunItem(id int64, status, errMsg string, rapid bool, downSpeed, upSpeed int64) error {
 	rapidInt := 0
@@ -949,6 +996,14 @@ func (s *Store) RunItems(runID int64) ([]RunItem, error) {
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// RunHasResumableItems reports whether a run has files that were in progress
+// when the task was stopped and can be resumed.
+func (s *Store) RunHasResumableItems(runID int64) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM run_items WHERE run_id=? AND status='resumable'`, runID).Scan(&n)
+	return n > 0, err
 }
 
 // Summary aggregates overall counters for the dashboard.

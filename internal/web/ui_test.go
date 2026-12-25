@@ -32,37 +32,36 @@ func TestMobileResponsiveUI(t *testing.T) {
 	}
 }
 
-// TestParallelFilesProgressUI pins the per-file live progress rendering:
-// the overview "running now" card and the run-detail modal still render every
-// file inline, while the running job card must not — the expandable file queue
-// replaced that inline list.
-func TestParallelFilesProgressUI(t *testing.T) {
+// TestTransferRunUIRemoved pins that run records and live/recent run lists
+// moved to the workbench; the transfer module only keeps capacity/stats/speed
+// test on its overview page.
+func TestTransferRunUIRemoved(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{`data-view="runs"`, `id="view-runs"`, `id="runsList"`, `id="runModal"`, `id="activeList"`, `id="recentRuns"`, "任务监控"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("transfer index.html must not contain run UI %q", unwanted)
+		}
+	}
+	for _, want := range []string{`id="quarkCard"`, `id="tianyiCard"`, `id="statFiles"`, `id="statBytes"`, `id="statRuns"`, `id="speedTestBtn"`, `id="uptime"`} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("transfer index.html missing overview item %q", want)
+		}
+	}
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"const modalStack = []",
-		"syncModalStack",
-		"topModal",
-		"function renderFiles(files)",
-		"renderFiles(live.files)",
-		"renderFiles(a.files)",
-	} {
+	for _, want := range []string{"const modalStack = []", "syncModalStack", "topModal"} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
 		}
 	}
-	if strings.Contains(string(js), "renderFiles(j.live.files)") {
-		t.Fatal("running job card must not inline renderFiles(j.live.files); use the file queue")
-	}
-	css, err := uiFS.ReadFile("ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{".file-rows", ".file-row", ".progress.thin", ".file-row-meta"} {
-		if !strings.Contains(string(css), want) {
-			t.Fatalf("style.css missing %q", want)
+	for _, unwanted := range []string{"function renderFiles", "function renderActive", "function renderRecentRuns", "function openRun", "function refreshRun", "function appendLogs", "/api/runs", "/api/logs", "runTimer", "runModal"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js must not contain removed run UI %q", unwanted)
 		}
 	}
 }
@@ -218,27 +217,17 @@ func TestIncludeRulesUI(t *testing.T) {
 	}
 }
 
-// TestFilePhaseLabelsUI pins the extra file phases: preparation, link fetch
-// and retry back-off each get a label, and a running file that stops updating
-// shows the per-file stall badge next to its speeds.
-func TestFilePhaseLabelsUI(t *testing.T) {
+// TestTransferNoRunRemnants pins that no run-modal/log-only styling or hooks
+// remain in the transfer UI script.
+func TestTransferNoRunRemnants(t *testing.T) {
 	js, err := uiFS.ReadFile("ui/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"prepare: '🔍 准备中'",
-		"link: '🔗 获取直链'",
-		"retry: '⏳ 退避重试'",
-		"⚠ 停滞·重试中",
-		"f.stalled",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Fatalf("app.js missing %q", want)
+	for _, unwanted := range []string{"renderRunItems", "appendLogs", "loadRuns", "runFilter", "recentRuns", "activeList", "speedBadge", "phaseLabel"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("transfer app.js still references removed run UI %q", unwanted)
 		}
-	}
-	if strings.Count(string(js), "f.stalled") < 1 {
-		t.Fatal("renderFiles must render the stall badge")
 	}
 }
 

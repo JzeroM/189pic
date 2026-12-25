@@ -232,7 +232,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/stop", s.auth(s.transferStopJob))
 	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/files/retry", s.auth(s.transferRetryFile))
 	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/files/abandon", s.auth(s.transferAbandonFile))
+	s.mux.HandleFunc("POST /api/transfer/jobs/{id}/forget", s.auth(s.transferForgetJob))
 	s.mux.HandleFunc("GET /api/transfer/jobs/{id}/runs", s.auth(s.transferJobRuns))
+	s.mux.HandleFunc("GET /api/transfer/jobs/{id}/logs", s.auth(s.transferJobLogs))
+	s.mux.HandleFunc("GET /api/transfer/snapshots", s.auth(s.transferSnapshots))
+	s.mux.HandleFunc("GET /api/transfer/snapshots/{id}", s.auth(s.transferSnapshotGet))
+	s.mux.HandleFunc("DELETE /api/transfer/snapshots/{id}", s.auth(s.transferSnapshotDelete))
 	s.mux.HandleFunc("GET /api/transfer/browse", s.auth(s.transferBrowse))
 
 	s.mux.HandleFunc("GET /api/nodes", s.auth(s.listNodes))
@@ -274,6 +279,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/templates/{id}", s.auth(s.updateTemplate))
 	s.mux.HandleFunc("DELETE /api/templates/{id}", s.auth(s.deleteTemplate))
 	s.mux.HandleFunc("POST /api/templates/{id}/copy", s.auth(s.copyTemplate))
+	s.mux.HandleFunc("PUT /api/templates/{id}/enabled", s.auth(s.setTemplateEnabled))
 	s.mux.HandleFunc("GET /api/templates/export", s.auth(s.exportTemplates))
 	s.mux.HandleFunc("POST /api/templates/import", s.auth(s.importTemplates))
 

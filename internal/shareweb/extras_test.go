@@ -1,0 +1,170 @@
+package shareweb
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestWorkbenchTransferExtrasProxy(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	f := &fakeNode{name: "vps1", goodTok: "tok1", jobs: []map[string]any{{"id": 1, "name": "任务1"}}}
+	srv := f.server(t)
+	nid := addNodeAPI(t, handler, ck, "节点1", srv.URL, "tok1")
+
+	// Reset records proxy.
+	rec, _ := doJSONTest(t, handler, "POST", fmt.Sprintf("/api/transfer/jobs/1/forget?nodeId=%d", nid), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forget proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	// Logs proxy.
+	rec, body := doJSONTest(t, handler, "GET", fmt.Sprintf("/api/transfer/jobs/1/logs?nodeId=%d&runId=5&since=0", nid), ``, ck)
+	if rec.Code != http.StatusOK || body["last"].(float64) != 1 || !strings.Contains(rec.Body.String(), "测试日志") {
+		t.Fatalf("logs proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	// Snapshot aggregate across nodes carries nodeId/nodeName.
+	rec, _ = doJSONTest(t, handler, "GET", "/api/transfer/snapshots", ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"nodeName":"节点1"`) || !strings.Contains(rec.Body.String(), `"jobName":"快照任务"`) {
+		t.Fatalf("snapshots aggregate = %d %s", rec.Code, rec.Body.String())
+	}
+	var snaps []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &snaps)
+	if len(snaps) != 1 || int64(snaps[0]["nodeId"].(float64)) != nid {
+		t.Fatalf("snapshots = %v", snaps)
+	}
+	rec, _ = doJSONTest(t, handler, "GET", fmt.Sprintf("/api/transfer/snapshots?nodeId=%d", nid), ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"nodeName":"节点1"`) {
+		t.Fatalf("snapshots by node = %d %s", rec.Code, rec.Body.String())
+	}
+	// Detail and delete by node.
+	rec, _ = doJSONTest(t, handler, "GET", fmt.Sprintf("/api/transfer/snapshots/9?nodeId=%d", nid), ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sourcePath":"/a"`) {
+		t.Fatalf("snapshot detail = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSONTest(t, handler, "DELETE", fmt.Sprintf("/api/transfer/snapshots/9?nodeId=%d", nid), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshot delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doJSONTest(t, handler, "GET", "/api/transfer/snapshots/9", ``, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("snapshot detail without node = %d", rec.Code)
+	}
+	f.mu.Lock()
+	calls := strings.Join(f.calls, "\n")
+	f.mu.Unlock()
+	if !strings.Contains(calls, "POST /api/integration/v1/jobs/1/forget") || !strings.Contains(calls, "GET /api/integration/v1/logs?") || !strings.Contains(calls, "DELETE /api/integration/v1/snapshots/9") {
+		t.Fatalf("node calls = %s", calls)
+	}
+}
+
+func TestTemplateEnabledAPIAndTaskValidation(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, _ := doJSONTest(t, handler, "GET", "/api/templates", ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("templates = %d", rec.Code)
+	}
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) == 0 {
+		t.Fatal("no builtin templates")
+	}
+	for _, tp := range list {
+		if tp["enabled"] != true {
+			t.Fatalf("template %v must default enabled", tp["name"])
+		}
+	}
+	disabledID := int64(list[0]["id"].(float64))
+	enabledID := int64(list[1]["id"].(float64))
+	rec, body := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", disabledID), `{"enabled":false}`, ck)
+	if rec.Code != http.StatusOK || body["enabled"] != false {
+		t.Fatalf("disable = %d %v", rec.Code, body)
+	}
+	if rec, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", disabledID), `{}`, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing enabled = %d", rec.Code)
+	}
+	if rec, _ := doJSONTest(t, handler, "PUT", "/api/templates/999999/enabled", `{"enabled":true}`, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing template = %d", rec.Code)
+	}
+	// Disabled template cannot be selected for a new task.
+	rec, _ = doJSONTest(t, handler, "POST", "/api/shares", fmt.Sprintf(`{
+		"name":"禁用模板任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"intervalMinutes":30,"enabled":false,"templateId":%d
+	}`, disabledID), ck)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "模板已停用") {
+		t.Fatalf("create with disabled template = %d %s", rec.Code, rec.Body.String())
+	}
+	// Enabled template works.
+	rec, body = doJSONTest(t, handler, "POST", "/api/shares", fmt.Sprintf(`{
+		"name":"启用模板任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"intervalMinutes":30,"enabled":false,"templateId":%d
+	}`, enabledID), ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create with enabled template = %d %s", rec.Code, rec.Body.String())
+	}
+	shareID := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, shareID)
+	// Disable the template later; editing the existing task may keep it.
+	if rec, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", enabledID), `{"enabled":false}`, ck); rec.Code != http.StatusOK {
+		t.Fatalf("disable enabled template = %d", rec.Code)
+	}
+	rec, _ = doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/shares/%d", shareID), fmt.Sprintf(`{
+		"name":"启用模板任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"intervalMinutes":30,"enabled":false,"templateId":%d
+	}`, enabledID), ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit keeping disabled template = %d %s", rec.Code, rec.Body.String())
+	}
+	// Switching to another disabled template is rejected.
+	if rec, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/shares/%d", shareID), fmt.Sprintf(`{
+		"name":"启用模板任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4",
+		"intervalMinutes":30,"enabled":false,"templateId":%d
+	}`, disabledID), ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "模板已停用") {
+		t.Fatalf("edit switching to disabled template = %d %s", rec.Code, rec.Body.String())
+	}
+	// Re-enable builtin works and custom delete/copy unaffected.
+	if rec, _ := doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/templates/%d/enabled", enabledID), `{"enabled":true}`, ck); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable = %d", rec.Code)
+	}
+}
+
+func TestNewWorkbenchUIExtras(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-view="snapshots"`, `id="view-snapshots"`, `id="snapshotNodeFilter"`, `id="snapshotsList"`,
+		`id="transferSnapshotModal"`, `id="transferSnapshotBody"`, `id="transferSnapshotExportBtn"`, `id="transferSnapshotDeleteBtn"`,
+		`id="jobLiveSummary"`, `id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("workbench index missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"总下载", "总上传", "liveSpeedBadges", "jobLiveSummary", "live.downSpeed", "live.upSpeed",
+		"skipExistingCas", "cleanupDirs", "externalProgress", "forget", "重置记录",
+		"可续传", "resumable", "state.queueTab[key] = 'running'",
+		"jobRunsList", "jobRunsDetail", "jobRunLogs", "/api/transfer/jobs/${ctx.jobId}/logs", "fetchJobRunLogs", "setInterval",
+		"loadSnapshots", "renderSnapshots", "openTransferSnapshot", "deleteTransferSnapshot", "/api/transfer/snapshots", "删除传输快照", "仅删除该历史快照", "uiConfirm",
+		"data-template-enabled", "在新建追更任务中可选", "/enabled", "enabled !== false", "（已停用）",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("workbench app.js missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"jobCronPreset", "cronPreset"} {
+		if strings.Contains(string(js), unwanted) || strings.Contains(string(html), unwanted) {
+			t.Fatalf("workbench must not restore task cron preset %q", unwanted)
+		}
+	}
+	// Existing task cron preset for follow tasks is still named shareCronPreset.
+	if !strings.Contains(string(html), "shareCronPreset") {
+		t.Fatal("shareCronPreset should remain for share tasks")
+	}
+}

@@ -159,6 +159,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/files/retry", s.integrationAuth(s.retryJobFile))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/files/abandon", s.integrationAuth(s.abandonJobFile))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/runs", s.integrationAuth(s.integrationJobRuns))
+	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/forget", s.integrationAuth(s.integrationForgetJob))
+	s.mux.HandleFunc("GET /api/integration/v1/logs", s.integrationAuth(s.integrationLogs))
+	s.mux.HandleFunc("GET /api/integration/v1/snapshots", s.integrationAuth(s.integrationSnapshots))
+	s.mux.HandleFunc("GET /api/integration/v1/snapshots/{id}", s.integrationAuth(s.integrationSnapshot))
+	s.mux.HandleFunc("DELETE /api/integration/v1/snapshots/{id}", s.integrationAuth(s.integrationDeleteSnapshot))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/gate-progress", s.integrationAuth(s.integrationGateProgress))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/cleanup-source", s.integrationAuth(s.integrationCleanupSource))
 	s.mux.HandleFunc("GET /api/integration/v1/browse", s.integrationAuth(s.integrationBrowse))
@@ -384,12 +389,30 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 			v.Live = &live
 		}
 		if !v.Running && v.LastRun != nil && v.LastRun.Status == "canceled" {
-			v.Resumable = s.engine.HasCheckpoints(j.ID)
+			v.Resumable = s.jobResumable(j.ID, v.LastRun)
 		}
 		v.External, _ = s.st.ExternalProgressForJob(j.ID)
 		out = append(out, v)
 	}
 	writeJSON(w, out)
+}
+
+// jobResumable reports whether a stopped run can be resumed: either from
+// checkpoints on disk or because the stopped run has in-progress files moved
+// to the resumable queue (even when no checkpoint was written yet).
+func (s *Server) jobResumable(jobID int64, last *store.Run) bool {
+	if last == nil {
+		return false
+	}
+	if s.engine.HasCheckpoints(jobID) {
+		return true
+	}
+	if last.ID > 0 {
+		if ok, err := s.st.RunHasResumableItems(last.ID); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 type jobInput struct {

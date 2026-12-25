@@ -779,3 +779,33 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .syntax-grid code { font-size:11.5px; }
 .tag-group { margin-top:8px; }
 .tag-group-title { font-size:12px; font-weight:650; color:var(--muted); margin-bottom:4px; }
+
+/* ---------- job live summary / complete run records / snapshots ---------- */
+.job-live-summary { margin: -4px 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.job-runs-layout { display:grid; grid-template-columns: 300px 1fr; gap:14px; align-items:start; }
+.job-runs-list { display:flex; flex-direction:column; gap:8px; max-height: 68vh; overflow:auto; }
+.job-run-row { text-align:left; border:1px solid var(--line); background:var(--bg-elev); border-radius:10px; padding:9px 10px; cursor:pointer; font:inherit; color:inherit; }
+.job-run-row:hover { border-color: var(--primary); }
+.job-run-row.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+.job-run-row-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px; }
+.job-runs-detail { min-width:0; }
+.job-run-summary { padding-bottom:8px; gap:14px 20px; }
+.job-run-live { margin: 8px 0 10px; }
+.job-run-logs-wrap { margin-top: 12px; }
+.job-run-logs-wrap .logs { max-height: 260px; overflow:auto; margin-top:6px; }
+.snapshot-card { align-items:flex-start; }
+.snapshot-config { margin-top:10px; }
+.snapshot-config-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:8px 14px; }
+.snapshot-config-grid div { display:flex; flex-direction:column; gap:2px; word-break:break-all; }
+.snapshot-files { margin-top:10px; }
+.badge.resumable { background:#e5f0ff; color:#0b63c5; }
+.file-row.queue-file.resumable .progress.thin i { background:#5b9bd5; }
+.file-row.queue-file.resumable { border-color:#b9d5f2; }
+.template-disabled { opacity:.72; }
+.template-enable-toggle { margin:8px 0 4px; }
+@media (max-width: 900px) {
+  .job-runs-layout { grid-template-columns: 1fr; }
+  .job-runs-list { max-height: 30vh; }
+}
+[data-theme="dark"] .badge.resumable { background:#17314f; color:#8fd8ff; }
+[data-theme="dark"] .file-row.queue-file.resumable { border-color:#25476b; }

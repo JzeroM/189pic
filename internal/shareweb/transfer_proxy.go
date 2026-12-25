@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -191,4 +193,127 @@ func (s *Server) transferBrowse(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	q.Del("nodeId")
 	s.proxyToNode(w, r, 0, http.MethodGet, "/api/integration/v1/browse?"+q.Encode(), nil)
+}
+
+func (s *Server) transferForgetJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	nid := queryInt64(r, "nodeId")
+	s.proxyToNode(w, r, nid, http.MethodPost, "/api/integration/v1/jobs/"+id+"/forget", nil)
+}
+
+func (s *Server) transferJobLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	q.Del("nodeId")
+	s.proxyToNode(w, r, 0, http.MethodGet, "/api/integration/v1/logs?"+q.Encode(), nil)
+}
+
+func (s *Server) transferSnapshots(w http.ResponseWriter, r *http.Request) {
+	nid := queryInt64(r, "nodeId")
+	nodes, err := s.st.TransferNodes()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	targets := make([]store.TransferNode, 0, len(nodes))
+	for _, n := range nodes {
+		if nid > 0 {
+			if n.ID == nid {
+				targets = append(targets, n)
+			}
+		} else if n.Enabled {
+			targets = append(targets, n)
+		}
+	}
+	if nid > 0 && len(targets) == 0 {
+		writeErr(w, http.StatusNotFound, "传输节点不存在")
+		return
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	out := make([]map[string]any, 0)
+	var singleErr error
+	var singleStatus int
+	var singleRaw []byte
+	for i := range targets {
+		n := targets[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			status, raw, err := callNodeRaw(ctx, &n, http.MethodGet, "/api/integration/v1/snapshots", nil)
+			if nid > 0 && (err != nil || status != http.StatusOK) {
+				mu.Lock()
+				singleErr, singleStatus, singleRaw = err, status, raw
+				mu.Unlock()
+				return
+			}
+			if err != nil || status != http.StatusOK {
+				return
+			}
+			var list []map[string]any
+			if json.Unmarshal(raw, &list) != nil {
+				return
+			}
+			for _, item := range list {
+				if item == nil {
+					continue
+				}
+				item["nodeId"] = n.ID
+				item["nodeName"] = n.Name
+			}
+			mu.Lock()
+			out = append(out, list...)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if nid > 0 && singleErr != nil && singleStatus == 0 {
+		writeErr(w, http.StatusBadGateway, "传输节点不可用: "+singleErr.Error())
+		return
+	}
+	if nid > 0 && singleStatus != 0 && singleStatus != http.StatusOK {
+		proxyNodeError(w, &targets[0], singleStatus, singleRaw, nil)
+		return
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ci, _ := out[i]["createdAt"].(string)
+		cj, _ := out[j]["createdAt"].(string)
+		if ci != cj {
+			return ci > cj
+		}
+		return queryInt64Map(out[i], "id") > queryInt64Map(out[j], "id")
+	})
+	writeJSON(w, out)
+}
+
+func queryInt64Map(m map[string]any, key string) int64 {
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v)
+	case string:
+		n, _ := strconv.ParseInt(v, 10, 64)
+		return n
+	}
+	return 0
+}
+
+func (s *Server) transferSnapshotGet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	nid := queryInt64(r, "nodeId")
+	if nid <= 0 {
+		writeErr(w, http.StatusBadRequest, "缺少传输节点")
+		return
+	}
+	s.proxyToNode(w, r, nid, http.MethodGet, "/api/integration/v1/snapshots/"+id, nil)
+}
+
+func (s *Server) transferSnapshotDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	nid := queryInt64(r, "nodeId")
+	if nid <= 0 {
+		writeErr(w, http.StatusBadRequest, "缺少传输节点")
+		return
+	}
+	s.proxyToNode(w, r, nid, http.MethodDelete, "/api/integration/v1/snapshots/"+id, nil)
 }

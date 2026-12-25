@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261231">
+<link rel="stylesheet" href="/style.css?v=20261233">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -42,7 +42,6 @@
     </div>
     <nav class="tabs">
       <button class="tab active" data-view="overview">概览</button>
-      <button class="tab" data-view="runs">运行记录</button>
       <button class="tab" data-view="accounts">账号管理</button>
       <button class="tab" data-view="backup">备份还原</button>
       <button class="tab" data-view="settings">设置</button>
@@ -91,32 +90,11 @@
 
       <div class="card">
         <div class="card-head between">
-          <span>正在运行</span>
+          <span>服务状态</span>
           <span class="muted small" id="uptime"></span>
         </div>
-        <div id="activeList" class="active-list empty">暂无运行中的任务</div>
+        <div class="muted small">传输运行记录、文件明细与实时日志已统一迁移到工作台查看。</div>
       </div>
-
-      <div class="card">
-        <div class="card-head between">
-          <span>最近运行</span>
-          <button class="btn ghost small" data-goto="runs">查看全部</button>
-        </div>
-        <div id="recentRuns" class="table-wrap"></div>
-      </div>
-    </section>
-
-    <section id="view-runs" class="view">
-      <div class="section-head">
-        <div>
-          <h2>运行记录</h2>
-          <p class="muted">点击记录查看每个文件的处理结果与实时日志。</p>
-        </div>
-        <select id="runFilter" class="input compact">
-          <option value="0">全部任务</option>
-        </select>
-      </div>
-      <div id="runsList" class="table-wrap card"></div>
     </section>
 
     <section id="view-accounts" class="view">
@@ -215,29 +193,6 @@
   </main>
 </div>
 
-<!-- 运行详情 -->
-<div id="runModal" class="modal hidden">
-  <div class="modal-card extra-wide">
-    <div class="modal-head">
-      <h3 id="runModalTitle">运行详情</h3>
-      <button type="button" class="icon-btn" data-close="runModal">×</button>
-    </div>
-    <div class="modal-body">
-      <div id="runSummary" class="run-summary"></div>
-      <div class="split">
-        <div>
-          <h4>文件</h4>
-          <div id="runItems" class="table-wrap scroll"></div>
-        </div>
-        <div>
-          <h4>日志</h4>
-          <pre id="runLogs" class="logs"></pre>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- 目录浏览 -->
 <div id="browseModal" class="modal hidden">
   <div class="modal-card">
@@ -328,6 +283,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261232"></script>
+<script src="/app.js?v=20261234"></script>
 </body>
 </html>

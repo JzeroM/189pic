@@ -1,0 +1,147 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func TestRenameTemplateEnabledToggle(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.EnsureBuiltinTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.RenameTemplates()
+	if err != nil || len(list) == 0 {
+		t.Fatalf("builtin templates = %d err=%v", len(list), err)
+	}
+	for _, tp := range list {
+		if !tp.Enabled {
+			t.Fatalf("builtin template %q must default enabled", tp.Name)
+		}
+	}
+	builtinID := list[0].ID
+	if err := st.SetRenameTemplateEnabled(builtinID, false); err != nil {
+		t.Fatalf("disable builtin: %v", err)
+	}
+	got, _ := st.RenameTemplate(builtinID)
+	if got == nil || got.Enabled {
+		t.Fatalf("builtin after disable = %+v", got)
+	}
+	// Builtin content is still protected.
+	got.Name = "hacked"
+	if _, err := st.SaveRenameTemplate(got); err == nil {
+		t.Fatal("builtin content update must fail")
+	}
+	// Custom template defaults enabled; editing content preserves toggle state.
+	id, err := st.SaveRenameTemplate(&RenameTemplate{Name: "自定义", Template: "{title}.{ext}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom, _ := st.RenameTemplate(id)
+	if custom == nil || !custom.Enabled {
+		t.Fatalf("custom default enabled = %+v", custom)
+	}
+	if err := st.SetRenameTemplateEnabled(id, false); err != nil {
+		t.Fatal(err)
+	}
+	custom.Name = "自定义改名"
+	if _, err := st.SaveRenameTemplate(custom); err != nil {
+		t.Fatal(err)
+	}
+	custom2, _ := st.RenameTemplate(id)
+	if custom2.Enabled || custom2.Name != "自定义改名" {
+		t.Fatalf("custom after edit = %+v", custom2)
+	}
+	if err := st.SetRenameTemplateEnabled(99999, true); err == nil {
+		t.Fatal("unknown template toggle must fail")
+	}
+}
+
+func TestTransferSnapshotsCRUDAndSurviveJobDelete(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	jobID, err := st.SaveJob(&Job{Name: "快照任务", SourcePath: "/src", TargetPath: "/dst", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapID, err := st.SaveTransferSnapshot(&TransferSnapshot{
+		JobID: jobID, JobName: "快照任务", Trigger: "manual", Status: "success",
+		StartedAt: 100, FinishedAt: 160, Total: 2, OK: 2, Bytes: 2048,
+		SnapshotJSON: `{"task":{"name":"快照任务"},"run":{"status":"success"},"files":[]}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.TransferSnapshots()
+	if err != nil || len(list) != 1 || list[0].ID != snapID || list[0].Status != "success" || list[0].SnapshotJSON != "" {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	full, err := st.TransferSnapshot(snapID)
+	if err != nil || full.SnapshotJSON == "" || full.OK != 2 {
+		t.Fatalf("detail = %+v err=%v", full, err)
+	}
+	// Deleting the job must preserve existing snapshots.
+	if err := st.DeleteJob(jobID); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = st.TransferSnapshots()
+	if len(list) != 1 || list[0].JobID != jobID {
+		t.Fatalf("snapshot after job delete = %+v", list)
+	}
+	// Deleting a job with no snapshot creates a config-only pre-delete snapshot.
+	job2, _ := st.SaveJob(&Job{Name: "无快照任务", SourcePath: "/src2", TargetPath: "/dst2", Enabled: true})
+	if err := st.DeleteJob(job2); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = st.TransferSnapshots()
+	if len(list) != 2 {
+		t.Fatalf("pre-delete snapshot missing: %+v", list)
+	}
+	var pre *TransferSnapshot
+	for i := range list {
+		if list[i].JobID == job2 {
+			pre = &list[i]
+		}
+	}
+	if pre == nil || pre.Status != "config" || pre.Trigger != "delete" || pre.JobName != "无快照任务" {
+		t.Fatalf("pre-delete snapshot = %+v", pre)
+	}
+	if err := st.DeleteTransferSnapshot(snapID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.TransferSnapshot(snapID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted snapshot err = %v", err)
+	}
+	if err := st.DeleteTransferSnapshot(snapID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("delete missing snapshot err = %v", err)
+	}
+}
+
+func TestRunHasResumableItems(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	jobID, _ := st.SaveJob(&Job{Name: "j", SourcePath: "/s", TargetPath: "/t"})
+	runID, _ := st.CreateRun(jobID, "manual")
+	id, _ := st.AddRunItem(runID, "a.mkv", "/s/a.mkv", "/t/a.mkv.cas", 100)
+	if ok, err := st.RunHasResumableItems(runID); err != nil || ok {
+		t.Fatalf("fresh run resumable = %v err=%v", ok, err)
+	}
+	if err := st.UpdateRunItem(id, "resumable", 42, "任务已停止（可续传）", true); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.RunHasResumableItems(runID); err != nil || !ok {
+		t.Fatalf("resumable run = %v err=%v", ok, err)
+	}
+}

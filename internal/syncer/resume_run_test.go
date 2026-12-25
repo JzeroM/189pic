@@ -68,7 +68,7 @@ func TestResumeSeedsProgressFromCheckpoint(t *testing.T) {
 	}
 }
 
-// 任务停止时仍处于 paused 的文件，在队列结束时被收尾为 canceled，
+// 任务停止时仍处于 paused 的文件，在队列结束时转入可续传队列，
 // 不会残留在「进行中」标签页里。
 func TestPausedFilesCanceledWhenTaskEnds(t *testing.T) {
 	t.Setenv("Q2T_FILE_PARALLEL", "")
@@ -126,7 +126,7 @@ func TestPausedFilesCanceledWhenTaskEnds(t *testing.T) {
 		t.Fatal("queue did not finish")
 	}
 	snap := ar.Snapshot()
-	if snap.Files[0].Status != "canceled" {
-		t.Fatalf("paused file after task end = %s, want canceled", snap.Files[0].Status)
+	if snap.Files[0].Status != "resumable" {
+		t.Fatalf("paused file after task end = %s, want resumable", snap.Files[0].Status)
 	}
 }

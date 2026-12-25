@@ -340,6 +340,13 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if t.TemplateID > 0 {
+		tp, _ := s.st.RenameTemplate(t.TemplateID)
+		if tp != nil && !tp.Enabled {
+			writeErr(w, http.StatusBadRequest, "所选模板已停用，请重新选择")
+			return
+		}
+	}
 	id, err := s.st.SaveShareTask(&t)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -374,6 +381,13 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if t.TemplateID > 0 && t.TemplateID != existing.TemplateID {
+		tp, _ := s.st.RenameTemplate(t.TemplateID)
+		if tp != nil && !tp.Enabled {
+			writeErr(w, http.StatusBadRequest, "所选模板已停用，请重新选择")
+			return
+		}
 	}
 	t.ID = id
 	t.ManualComplete = existing.ManualComplete

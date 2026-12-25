@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic 工作台</title>
-<link rel="stylesheet" href="/style.css?v=20261229">
+<link rel="stylesheet" href="/style.css?v=20261235">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -23,6 +23,7 @@
     <div class="brand"><span class="brand-mark small">189</span><div><strong>189pic 工作台</strong><small>控制端 · 多 VPS 调度</small></div></div>
     <nav class="tabs">
       <button class="tab active" data-view="jobs">传输任务</button>
+      <button class="tab" data-view="snapshots">传输快照</button>
       <button class="tab" data-view="shares">转存追更</button>
       <button class="tab" data-view="priority">重复优先级</button>
       <button class="tab" data-view="templates">模板社区</button>
@@ -47,7 +48,22 @@
           <button id="newQuarkJobBtn" class="btn primary">新建夸克任务</button>
         </div>
       </div>
+      <div id="jobLiveSummary" class="job-live-summary muted small"></div>
       <div id="jobsList" class="jobs-list"></div>
+    </section>
+
+    <section id="view-snapshots" class="view">
+      <div class="section-head">
+        <div>
+          <h2>传输快照</h2>
+          <p class="muted">每次传输运行结束自动保存快照，保存在对应传输节点上；删除传输任务后历史快照仍会保留。</p>
+        </div>
+        <div class="share-toolbar">
+          <select id="snapshotNodeFilter" class="input compact"><option value="0">全部节点</option></select>
+          <button id="snapshotRefreshBtn" class="btn ghost small" type="button">刷新</button>
+        </div>
+      </div>
+      <div id="snapshotsList"></div>
     </section>
 
     <section id="view-shares" class="view">
@@ -558,7 +574,12 @@
 <div id="jobRunsModal" class="modal hidden">
   <div class="modal-card extra-wide">
     <div class="modal-head"><h3 id="jobRunsTitle">运行记录</h3><button type="button" class="icon-btn" data-close="jobRunsModal">×</button></div>
-    <div class="modal-body"><div id="jobRunsBody" class="muted small">加载中…</div></div>
+    <div class="modal-body">
+      <div class="job-runs-layout">
+        <div id="jobRunsList" class="job-runs-list"><span class="muted small">加载中…</span></div>
+        <div id="jobRunsDetail" class="job-runs-detail"></div>
+      </div>
+    </div>
     <div class="modal-foot"><button type="button" class="btn primary" data-close="jobRunsModal">关闭</button></div>
   </div>
 </div>
@@ -598,6 +619,19 @@
   </div>
 </div>
 
+<!-- 传输快照详情 -->
+<div id="transferSnapshotModal" class="modal hidden">
+  <div class="modal-card extra-wide">
+    <div class="modal-head"><h3 id="transferSnapshotTitle">传输快照</h3><button type="button" class="icon-btn" data-close="transferSnapshotModal">×</button></div>
+    <div class="modal-body"><div id="transferSnapshotBody"></div></div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="transferSnapshotExportBtn">导出 JSON</button>
+      <button type="button" class="btn danger" id="transferSnapshotDeleteBtn">删除快照</button>
+      <button type="button" class="btn ghost" data-close="transferSnapshotModal">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- 通用确认弹窗 -->
 <div id="confirmModal" class="modal confirm-modal hidden">
   <div class="modal-card small">
@@ -613,6 +647,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261230"></script>
+<script src="/app.js?v=20261236"></script>
 </body>
 </html>

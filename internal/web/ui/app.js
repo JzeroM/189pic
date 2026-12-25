@@ -4,15 +4,10 @@
 
   const state = {
     view: 'overview',
-    jobs: [],
-    runs: [],
     settings: null,
     status: null,
     stats: null,
-    runId: null,
-    runTimer: null,
     qrTimer: null,
-    logSince: 0,
     overviewTimer: null,
     statsAt: 0,
     browse: null,
@@ -119,7 +114,7 @@
   function statusLabel(s) {
     return ({
       running: '运行中', paused: '已停止', success: '成功', partial: '部分失败', failed: '失败',
-      canceled: '已停止', skipped: '跳过', queued: '等待中',
+      canceled: '已停止', skipped: '跳过', queued: '等待中', resumable: '可续传', config: '配置快照',
     }[s] || s || '—');
   }
 
@@ -163,7 +158,6 @@
     $('#loginPage').classList.add('hidden');
     $('#app').classList.remove('hidden');
     refreshOverview();
-    loadRunFilterJobs();
     startOverviewTimers();
   }
 
@@ -208,7 +202,6 @@
     state.view = view;
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
     $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-    if (view === 'runs') loadRuns();
     if (view === 'accounts') loadAccounts();
     if (view === 'settings') loadSettings();
     if (view === 'backup') loadBackupState();
@@ -232,8 +225,6 @@
       $('#statBytes').textContent = fmtBytes(status.summary?.bytes ?? 0);
       $('#statRuns').textContent = status.summary?.runs ?? 0;
       $('#uptime').textContent = '已运行 ' + fmtDuration(status.uptime);
-      renderActive(status.active || []);
-      renderRecentRuns(status.recentRuns || []);
         if (refreshStats || !state.stats || Date.now() - state.statsAt > 60000) {
         loadStats();
       }
@@ -264,92 +255,10 @@
       <small>已用 ${pct.toFixed(1)}%</small>`;
   }
 
-  // renderFiles renders the per-file live progress rows of a running job, so
-  // parallel transfers show every file instead of only the last one updated.
-  function renderFiles(files) {
-    const list = (files || []).filter(f => f.status === 'running' || f.status === 'failed');
-    if (list.length < 2) return '';
-    return `<div class="file-rows">` + list.map(f => {
-      const pct = Math.max(0, Math.min(100, f.progress || 0));
-      const speeds = [];
-      if (f.downSpeed > 0) speeds.push(`⬇ ${fmtSpeed(f.downSpeed)}`);
-      if (f.upSpeed > 0) speeds.push(`⬆ ${fmtSpeed(f.upSpeed)}`);
-      const state = f.status === 'failed'
-        ? '<span class="speed-badge rapid">失败</span>'
-        : phaseLabel(f.phase);
-      const stall = f.stalled ? ' <span class="speed-badge rapid">⚠ 停滞·重试中</span>' : '';
-      return `<div class="file-row${f.status === 'failed' ? ' bad' : ''}">
-        <div class="file-row-head">
-          <span class="file-name" title="${esc(f.path || f.name)}">${esc(f.name)}</span>
-          <span class="file-pct">${pct}%</span>
-        </div>
-        <div class="progress thin"><i style="width:${pct}%"></i></div>
-        <div class="file-row-meta">${state} ${speeds.join(' ')}${stall}${etaText(f.eta)}${f.detail ? ' · ' + esc(f.detail) : ''}</div>
-      </div>`;
-    }).join('') + `</div>`;
-  }
-
-  function renderActive(active) {
-    const box = $('#activeList');
-    if (!active.length) {
-      box.className = 'active-list empty';
-      box.textContent = '暂无运行中的任务';
-      return;
-    }
-    box.className = 'active-list';
-    box.innerHTML = active.map(a => `
-      <div class="active-run">
-        <div class="line1">
-          <span class="name">${esc(a.jobName)}</span>
-          <span class="pct">${a.progress || 0}%</span>
-        </div>
-        <div class="meta">${phaseLabel(a.phase)} ${esc(a.current || '准备中…')}</div>
-        <div class="live-row">
-          <div class="progress"><i style="width:${a.progress || 0}%"></i></div>
-          ${speedBadge(a)}
-        </div>
-        ${renderFiles(a.files)}
-        <div class="meta">成功 ${a.ok} · 跳过 ${a.skipped} · 失败 ${a.failed} · ${fmtBytes(a.bytes)}${etaText(a.eta)}</div>
-      </div>`).join('');
-  }
-
-  function runTable(runs, compact = false) {
-    if (!runs.length) return `<div class="empty-state">还没有运行记录</div>`;
-    return `<table>
-      <thead><tr>
-        <th>任务</th><th>状态</th><th>开始时间</th>
-        ${compact ? '' : '<th>耗时</th>'}
-        <th>成功</th><th>跳过</th><th>失败</th><th>流量</th>
-      </tr></thead>
-      <tbody>${runs.map(r => {
-        const dur = r.finishedAt ? (r.finishedAt - r.startedAt) : (r.live ? (Math.floor(Date.now() / 1000) - r.startedAt) : 0);
-        return `<tr data-run="${r.id}" style="cursor:pointer">
-          <td>${esc(r.jobName || ('#' + r.jobId))}</td>
-          <td>${badge(r.live ? 'running' : r.status)}</td>
-          <td class="num">${fmtTime(r.startedAt)}</td>
-          ${compact ? '' : `<td class="num">${fmtDuration(dur)}</td>`}
-          <td class="num">${r.ok}</td>
-          <td class="num">${r.skipped}</td>
-          <td class="num">${r.failed}</td>
-          <td class="num">${fmtBytes(r.bytes)}</td>
-        </tr>`;
-      }).join('')}</tbody></table>`;
-  }
-
-  function renderRecentRuns(runs) {
-    $('#recentRuns').innerHTML = runTable(runs.slice(0, 6), true);
-  }
-
-  on('#recentRuns', 'click', e => {
-    const tr = e.target.closest('[data-run]');
-    if (tr) openRun(Number(tr.dataset.run));
-  });
-
   function startOverviewTimers() {
     stopOverviewTimers();
     state.overviewTimer = setInterval(() => {
       if (state.view === 'overview') refreshOverview(false);
-      else if (state.view === 'runs') loadRuns();
     }, 4000);
   }
   function stopOverviewTimers() {
@@ -358,49 +267,8 @@
   }
 
   // ---------- jobs (run filter) ----------
-  async function loadRunFilterJobs() {
-    try {
-      state.jobs = (await api('/api/jobs')) || [];
-      syncRunFilter();
-    } catch (_) {}
-  }
-
   function fmtSpeed(bps) {
     return fmtBytes(bps) + '/s';
-  }
-
-  // Constant speed strip next to the progress bar (both directions at once
-  // in the streamed pipeline).
-  function speedBadge(a) {
-    if (!a) return '';
-    const parts = [];
-    if (a.downSpeed > 0) parts.push(`<span class="speed-badge">⬇ ${fmtSpeed(a.downSpeed)}</span>`);
-    if (a.upSpeed > 0) parts.push(`<span class="speed-badge">⬆ ${fmtSpeed(a.upSpeed)}</span>`);
-    if (a.rapid) parts.push('<span class="speed-badge rapid">⚡ 秒传</span>');
-    if (a.stalled) parts.push('<span class="speed-badge rapid">⚠ 停滞·重试中</span>');
-    return parts.join(' ');
-  }
-
-  // Historical per-file transfer summary for the run detail table.
-  function transferCell(it) {
-    if (it.rapid) return '<span class="speed-badge rapid">⚡ 秒传</span>';
-    const bits = [];
-    if (it.downloadSpeed > 0) bits.push('⬇ ' + fmtSpeed(it.downloadSpeed));
-    if (it.uploadSpeed > 0) bits.push('⬆ ' + fmtSpeed(it.uploadSpeed));
-    return bits.length ? `<span class="mono small">${bits.join(' → ')}</span>` : '';
-  }
-
-  function phaseLabel(phase) {
-    return {
-      download: '⬇ 下载中', hash: '# 计算哈希', upload: '⬆ 上传中',
-      stream: '⬇/⬆ 流式传输中', cas: '📝 生成 CAS',
-      prepare: '🔍 准备中', link: '🔗 获取直链', retry: '⏳ 退避重试',
-    }[phase] || '';
-  }
-
-  function etaText(eta) {
-    if (eta === undefined || eta === null || eta < 0) return '';
-    return ' · 剩余约 ' + fmtDuration(eta);
   }
 
   function triggerLabel(j) {
@@ -408,118 +276,6 @@
       return j.intervalMinutes === 0 ? '不间断监控' : '间隔调用';
     }
     return '定时调用';
-  }
-
-  // ---------- runs ----------
-  function syncRunFilter() {
-    const sel = $('#runFilter');
-    const cur = sel.value;
-    sel.innerHTML = '<option value="0">全部任务</option>' +
-      state.jobs.map(j => `<option value="${j.id}">${esc(j.name)}</option>`).join('');
-    sel.value = state.jobs.some(j => String(j.id) === cur) ? cur : '0';
-  }
-
-  on('#runFilter', 'change', loadRuns);
-
-  async function loadRuns() {
-    const jobId = Number($('#runFilter').value) || 0;
-    try {
-      state.runs = (await api(`/api/runs?jobId=${jobId}&limit=100`)) || [];
-      $('#runsList').innerHTML = runTable(state.runs);
-    } catch (err) {
-      toast(err.message, true);
-    }
-  }
-
-  on('#runsList', 'click', e => {
-    const tr = e.target.closest('[data-run]');
-    if (tr) openRun(Number(tr.dataset.run));
-  });
-
-  async function openRun(id) {
-    state.runId = id;
-    state.logSince = 0;
-    $('#runItems').innerHTML = '<div class="empty-state">加载中…</div>';
-    $('#runLogs').innerHTML = '';
-    $('#runModalTitle').textContent = `运行详情 #${id}`;
-    showModal('runModal');
-    await refreshRun();
-    clearInterval(state.runTimer);
-    state.runTimer = setInterval(refreshRun, 2000);
-  }
-
-  async function refreshRun() {
-    const id = state.runId;
-    if (!id) return;
-    try {
-      const data = await api(`/api/runs/${id}`);
-      const run = data.run;
-      const live = data.live;
-      state.runId = id;
-      const dur = run.finishedAt ? (run.finishedAt - run.startedAt)
-        : (live ? Math.floor(Date.now() / 1000) - run.startedAt : 0);
-      $('#runModalTitle').textContent = `${run.jobName || '运行'} #${id}`;
-      $('#runSummary').innerHTML = `
-        <div><b>${badge(live ? 'running' : run.status)}</b><span>状态</span></div>
-        <div><b>${fmtDuration(dur)}</b><span>耗时</span></div>
-        <div><b>${run.total}</b><span>文件总数</span></div>
-        <div><b>${run.ok}</b><span>成功</span></div>
-        <div><b>${run.skipped}</b><span>跳过</span></div>
-        <div><b>${run.failed}</b><span>失败</span></div>
-        <div><b>${fmtBytes(run.bytes)}</b><span>流量</span></div>
-        ${live ? `<div style="flex:1;min-width:180px"><b>${live.progress}%</b><span>${esc(live.current || '')}</span>
-          <div class="live-row">
-            <div class="progress"><i style="width:${live.progress}%"></i></div>
-            ${speedBadge(live)}
-          </div>
-          ${renderFiles(live.files)}</div>` : ''}
-        ${run.error ? `<div style="flex-basis:100%"><b class="error-text">${esc(run.error)}</b></div>` : ''}`;
-
-      const items = (await api(`/api/runs/${id}/items`)) || [];
-      renderRunItems(items);
-      const logs = await api(`/api/logs?runId=${id}&since=${state.logSince}`);
-      state.logSince = logs.last;
-      appendLogs(logs.entries);
-      if (!live) {
-        clearInterval(state.runTimer);
-        state.runTimer = null;
-      }
-    } catch (err) {
-      clearInterval(state.runTimer);
-      state.runTimer = null;
-    }
-  }
-
-  function renderRunItems(items) {
-    if (!items.length) {
-      $('#runItems').innerHTML = '<div class="empty-state">暂无文件记录</div>';
-      return;
-    }
-    $('#runItems').innerHTML = `<table>
-      <thead><tr><th>文件</th><th>状态</th><th>大小</th><th>进度</th><th>传输</th><th>说明</th></tr></thead>
-      <tbody>${items.map(it => `<tr>
-        <td class="mono">${esc(it.name)}<div class="muted small">${esc(it.sourcePath)}</div></td>
-        <td>${badge(it.status)}</td>
-        <td class="num">${fmtBytes(it.size)}</td>
-        <td class="num">${it.progress || 0}%</td>
-        <td>${transferCell(it)}</td>
-        <td class="muted small">${esc(it.error || '')}</td>
-      </tr>`).join('')}</tbody></table>`;
-  }
-
-  function appendLogs(entries) {
-    if (!entries || !entries.length) return;
-    const el = $('#runLogs');
-    const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
-    const html = entries.map(e => {
-      const lv = (e.level || 'INFO').toLowerCase();
-      const cls = lv === 'error' ? 'error' : lv === 'warn' ? 'warn' : '';
-      const t = new Date(e.time * 1000);
-      const p = x => String(x).padStart(2, '0');
-      return `<span class="${cls}">[${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}] ${esc(e.message)}</span>`;
-    }).join('\n');
-    el.innerHTML += (el.innerHTML ? '\n' : '') + html;
-    if (stick) el.scrollTop = el.scrollHeight;
   }
 
   // ---------- settings ----------
@@ -845,11 +601,6 @@
     const idx = modalStack.indexOf(id);
     if (idx >= 0) modalStack.splice(idx, 1);
     syncModalStack();
-    if (id === 'runModal') {
-      clearInterval(state.runTimer);
-      state.runTimer = null;
-      state.runId = null;
-    }
     if (id === 'tianyiLoginModal') stopTianyiTimer();
   }
   function topModal() { return modalStack.length ? modalStack[modalStack.length - 1] : ''; }
