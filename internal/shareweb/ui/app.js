@@ -879,6 +879,7 @@
       { label: 'HDR', token: '{hdr}', tip: 'HDR10+ / HDR / DV / SDR' },
       { label: '位深', token: '{bit_depth}', tip: '10bit / 8bit' },
       { label: '片源', token: '{source}', tip: 'WEB-DL / BluRay / HDTV' },
+      { label: '平台', token: '{platform}', tip: '流媒体平台，如 HMAX / NF / DSNP' },
     ]},
     { title: '编码与音频', tags: [
       { label: '视频编码', token: '{video_codec}', tip: 'x265 / HEVC / H.264' },
@@ -886,6 +887,7 @@
       { label: '音频编码', token: '{audio_codec}', tip: 'DTS-HD MA / AAC / TrueHD' },
       { label: '音频别名', token: '{audio}', tip: '同 {audio_codec}' },
       { label: '声道', token: '{audio_channels}', tip: '7.1 / 5.1 / 2.0' },
+      { label: '完整音频', token: '{audio_tag}', tip: '编码+声道+Atmos，如 DDP5.1 Atmos' },
     ]},
     { title: '版本与发布', tags: [
       { label: '版本', token: '{edition}', tip: 'EXTENDED / UNRATED / IMAX' },

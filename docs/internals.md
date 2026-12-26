@@ -125,5 +125,5 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 模板可选开关：`rename_templates.enabled` 默认 0（存量迁移一次性默认取消勾选），`PUT /api/templates/{id}/enabled` 允许内置与自定义模板切换；内置内容仍不可编辑/删除；新建追更任务仅可选 `enabled=1` 模板，编辑已有任务保留已停用的原模板引用（服务端拒绝新建/切换至停用模板）。
 
 - 工作台主题：`internal/shareweb/ui/index.html` 在 CSS 前用内联脚本读取 `localStorage['q2s-theme']`（无记录时跟随 `prefers-color-scheme`）设置 `data-theme`，顶部 `#themeToggle` 切换并持久化；传输模块继续使用独立 `q2t-theme`，两模块主题互不影响。
-- 模板别名与校验：重命名引擎 `canonicalVar` 支持 `{video_format}`→`resolution`、`{codec}`→`video_codec`、`{audio}`→`audio_codec`（及驼峰别名）；`EnsureBuiltinTemplates` 先 `Rule.Validate()` 所有内置模板（全部为不建目录、只输出首集、不含 CAS 条件的文件名模板），并按名称修复已存在内置模板内容（保留 enabled 勾选状态）；复制模板同样走 `validateTemplateInput` 校验。模板复选框默认未勾选，存量库通过 `settings.template_enabled_default_v1` 一次性置 0。
+- 模板别名与校验：重命名引擎 `canonicalVar` 支持 `{video_format}`→`resolution`、`{codec}`→`video_codec`、`{audio}`→`audio_codec`、`{audioTag}`→`audio_tag`（及驼峰别名）；支持 `{platform}`（HMAX/NF/DSNP 等流媒体平台）与 `{audio_tag}`（如 DDP5.1 Atmos）；`EnsureBuiltinTemplates` 先 `Rule.Validate()` 所有内置模板（全部为不建目录、只输出首集、不含 CAS 条件的文件名模板），并按名称修复已存在内置模板内容（保留 enabled 勾选状态）；复制模板同样走 `validateTemplateInput` 校验。模板复选框默认未勾选，存量库通过 `settings.template_enabled_default_v1` 一次性置 0。
 - 追更任务表单：运行方式与传输任务一致（间隔/cron 分段 + 文本框，无 cron 预设下拉）；`maxUpdateDays` 未填默认 10 天。

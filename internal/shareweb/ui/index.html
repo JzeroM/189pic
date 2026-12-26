@@ -400,8 +400,8 @@
           <div><b>标题与 TMDB</b><br><code>{title}</code> 标题、<code>{original_title}</code> 原名、<code>{task}</code> 任务名、<code>{tmdbid}</code> TMDB ID、<code>{original_name}</code> 原文件名。</div>
           <div><b>季集与日期</b><br><code>{season:02}</code> 季、<code>{episode:02}</code> 集、<code>{date:yyyyMMdd}</code> 日期、<code>{part:02}</code> 分卷。</div>
           <div><b>集数范围（自定义模板可用）</b><br><code>{episode_end}</code> 多集结束集（单集为空）；<code>{season_episode}</code> 自动输出单集 <code>S01E08</code> 或多集 <code>S01E08-E09</code>；也可写 <code>{title} - S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{file_ext}</code>。支持 <code>S01E01-E02</code>、<code>S01E01-02</code>、<code>E01-E02</code>、<code>08-09</code>、<code>08~09</code>；内置模板只输出首集。</div>
-          <div><b>画质与片源</b><br><code>{resolution}</code> 分辨率、<code>{source}</code> 片源、<code>{hdr}</code> 动态范围、<code>{bit_depth}</code> 位深、<code>{video_codec:upper}</code> 编码转大写。</div>
-          <div><b>音频与版本</b><br><code>{audio_codec}</code>、<code>{audio_channels}</code>、<code>{edition}</code>、<code>{customization}</code>、<code>{release_group}</code>。</div>
+          <div><b>画质与片源</b><br><code>{resolution}</code> 分辨率、<code>{source}</code> 片源（如 WEB-DL）、<code>{platform}</code> 平台（如 HMAX / NF / DSNP）、<code>{hdr}</code> 动态范围、<code>{bit_depth}</code> 位深、<code>{video_codec:upper}</code> 编码转大写。</div>
+          <div><b>音频与版本</b><br><code>{audio_codec}</code> 主编码（如 DDP）、<code>{audio_channels}</code> 声道（如 5.1）、<code>{audio_tag}</code> 完整音频（如 DDP5.1 Atmos）、<code>{edition}</code>、<code>{customization}</code>、<code>{release_group}</code>。</div>
           <div><b>文件与序号</b><br><code>{file_ext}</code> 带点扩展名、<code>{ext}</code> 无点扩展名、<code>{name}</code> 原文件名主体、<code>{seq:02}</code> 序号。</div>
           <div><b>条件</b><br><code>{if:year}.{year}{/if}</code> 有值才输出；支持嵌套，必须用 <code>{/if}</code> 闭合。</div>
           <div><b>包含 / 不包含条件（自定义模板可用）</b><br><code>{if:original_name~[CAS]} [CAS]{/if}</code> 原文件名包含指定文本时输出；<code>{if:original_name!~[CAS]}...{/if}</code> 不包含时输出；可使用任意标签，区分大小写，支持嵌套。内置模板不使用这些条件。</div>

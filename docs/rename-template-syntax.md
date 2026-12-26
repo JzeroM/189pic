@@ -56,6 +56,7 @@
 | `{resolution}` / `{video_format}` | 分辨率 | `2160p`、`1080p` |
 | `{quality}` | 兼容别名，同分辨率 | `1080p` |
 | `{source}` | 片源 | `WEB-DL`、`BluRay`、`HDTV` |
+| `{platform}` | 流媒体平台 | `HMAX`、`NF`、`DSNP`、`AMZN`、`ATVP`、`iQIYI` |
 | `{hdr}` | 动态范围 | `HDR10+`、`DV`、`SDR` |
 | `{bit_depth}` | 位深 | `10bit`、`8bit` |
 | `{video_codec}` / `{codec}` | 视频编码 | `x265`、`HEVC`、`H.264` |
@@ -65,8 +66,9 @@
 
 | 标签 | 含义 | 示例 |
 | --- | --- | --- |
-| `{audio_codec}` / `{audio}` | 音频编码 | `DTS-HD MA`、`AAC` |
+| `{audio_codec}` / `{audio}` | 主音频编码 | `DDP`、`DTS-HD MA`、`AAC` |
 | `{audio_channels}` | 声道 | `7.1`、`5.1`、`2.0` |
+| `{audio_tag}` / `{audioTag}` | 组合音频（编码+声道+Atmos） | `DDP5.1`、`DDP5.1 Atmos`、`DTS-HD MA 7.1` |
 | `{edition}` | 版本 | `EXTENDED`、`UNRATED`、`IMAX` |
 | `{customization}` | 修正标记 | `PROPER`、`REPACK`、`REMASTERED` |
 | `{release_group}` | 发布组 | 方括号组或 `-GROUP` |

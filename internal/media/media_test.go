@@ -88,11 +88,11 @@ func TestHarryPotterRangeAndTechnicalTags(t *testing.T) {
 	if info.Title != "Harry.Potter" || info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 0 {
 		t.Fatalf("single episode info = %+v", info)
 	}
-	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.VideoCodec != "H.265" || info.AudioCodec != "Atmos" || info.AudioChannels != "5.1" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.Platform != "HMAX" || info.VideoCodec != "H.265" || info.AudioCodec != "DDP" || info.AudioChannels != "5.1" || info.AudioTag != "DDP5.1 Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
 		t.Fatalf("tech info = %+v", info)
 	}
 	info = Recognize("Harry.Potter.S01E01-02.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv", "", "", "")
-	if info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 2 || info.Title != "Harry.Potter" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+	if info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 2 || info.Title != "Harry.Potter" || info.Platform != "HMAX" || info.AudioTag != "DDP5.1 Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
 		t.Fatalf("range info = %+v", info)
 	}
 	info = Recognize("Show.E01.2160p.WEB-DL.mkv", "", "", "")
@@ -107,5 +107,37 @@ func TestHarryPotterRangeAndTechnicalTags(t *testing.T) {
 	info = Recognize("Show.S01E01-02.mkv", "", "", "")
 	if info.Episode != 1 || info.EpisodeEnd != 2 || info.ReleaseGroup != "" {
 		t.Fatalf("range suffix leaked into release group: %+v", info)
+	}
+}
+
+func TestPlatformAndAudioTagRecognition(t *testing.T) {
+	cases := []struct{ name, platform string }{
+		{"Movie.2024.2160p.HMAX.WEB-DL.DDP5.1.mkv", "HMAX"},
+		{"Movie.2024.2160p.WEB-DL.HBO Max.mkv", "HMAX"},
+		{"Movie.2024.2160p.NF.WEB-DL.mkv", "NF"},
+		{"Movie.2024.2160p.DSNP.WEB-DL.mkv", "DSNP"},
+		{"Movie.2024.2160p.AMZN.WEB-DL.mkv", "AMZN"},
+		{"Movie.2024.2160p.ATVP.WEB-DL.mkv", "ATVP"},
+		{"Movie.2024.2160p.爱奇艺.WEB-DL.mkv", "iQIYI"},
+		{"Movie.2024.2160p.WEB-DL.mkv", ""},
+	}
+	for _, c := range cases {
+		info := Recognize(c.name, "", "", "")
+		if info.Platform != c.platform {
+			t.Fatalf("%s platform = %q, want %q (%+v)", c.name, info.Platform, c.platform, info)
+		}
+	}
+	audioCases := []struct{ name, codec, tag string }{
+		{"Movie.2024.1080p.DDP5.1.mkv", "DDP", "DDP5.1"},
+		{"Movie.2024.1080p.DDP5.1.Atmos.mkv", "DDP", "DDP5.1 Atmos"},
+		{"Movie.2024.1080p.DTS-HD.MA.7.1.mkv", "DTS-HD MA", "DTS-HD MA 7.1"},
+		{"Movie.2024.1080p.AAC2.0.mkv", "AAC", "AAC2.0"},
+		{"Movie.2024.1080p.TrueHD.7.1.Atmos.mkv", "TrueHD", "TrueHD 7.1 Atmos"},
+	}
+	for _, c := range audioCases {
+		info := Recognize(c.name, "", "", "")
+		if info.AudioCodec != c.codec || info.AudioTag != c.tag {
+			t.Fatalf("%s audio = codec %q tag %q, want %q/%q (%+v)", c.name, info.AudioCodec, info.AudioTag, c.codec, c.tag, info)
+		}
 	}
 }

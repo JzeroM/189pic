@@ -232,7 +232,7 @@ DATA_DIR=./data-bench PORT=9697 ADMIN_PASSWORD=admin ./189pic-bench
 
 - 内置标准模板及电影/剧集/动漫/综艺规格模板（均只修改文件名，不自动创建目录）；支持自定义模板、导入导出与按名称幂等补齐。
 - 模板优先级：`临时模板 > 模板社区模板 > 不重命名`。
-- 支持 `{title}`、`{tmdbid}`、`{original_name}`、`{file_ext}`、`{season_episode}`、`{resolution}`/`{video_format}`、`{source}`、`{video_codec}`、`{bit_depth}`、`{hdr}`、`{audio_codec}`、`{audio_channels}`、`{edition}`、`{customization}`、`{release_group}` 等标签。
+- 支持 `{title}`、`{tmdbid}`、`{original_name}`、`{file_ext}`、`{season_episode}`、`{resolution}`/`{video_format}`、`{source}`、`{platform}`、`{video_codec}`、`{bit_depth}`、`{hdr}`、`{audio_codec}`、`{audio_channels}`、`{audio_tag}`、`{edition}`、`{customization}`、`{release_group}` 等标签。
 - 格式修饰：`{season:02}`、`{season:02|01}`、`{video_codec:upper}`、`{title:lower}`、`{date:yyyyMMdd}`、`{media_type:zh}`。
 - 条件：`{if:year}`、`{if:original_name~[CAS]}`、`{if:original_name!~[CAS]}`，支持嵌套；集数范围 `{episode_end}` / `{season_episode}` 与包含条件语法保留给自定义模板使用，内置模板只输出首集且不含 CAS 条件；模板含 `/` 时仍支持手动创建多级目录（内置模板均不含路径）。
 - 完整说明与示例见 [docs/rename-template-syntax.md](docs/rename-template-syntax.md)。

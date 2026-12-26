@@ -39,8 +39,8 @@ var validVars = map[string]bool{
 	"title": true, "original_title": true, "media_type": true,
 	"year": true, "season": true, "episode": true, "episode_end": true,
 	"date": true, "part": true, "quality": true, "resolution": true,
-	"source": true, "video_codec": true, "bit_depth": true, "hdr": true,
-	"audio_codec": true, "audio_channels": true, "edition": true,
+	"source": true, "platform": true, "video_codec": true, "bit_depth": true, "hdr": true,
+	"audio_codec": true, "audio_channels": true, "audio_tag": true, "edition": true,
 	"customization": true, "release_group": true, "tmdbid": true,
 	"original_name": true, "file_ext": true, "season_episode": true,
 }
@@ -57,6 +57,8 @@ func canonicalVar(name string) string {
 		return "audio_codec"
 	case "audioChannels":
 		return "audio_channels"
+	case "audioTag":
+		return "audio_tag"
 	case "releaseGroup":
 		return "release_group"
 	case "fileExt":
@@ -162,6 +164,8 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 		return info.Quality, nil
 	case "source":
 		return info.Source, nil
+	case "platform":
+		return info.Platform, nil
 	case "video_codec":
 		return info.VideoCodec, nil
 	case "bit_depth":
@@ -172,6 +176,8 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 		return info.AudioCodec, nil
 	case "audio_channels":
 		return info.AudioChannels, nil
+	case "audio_tag":
+		return info.AudioTag, nil
 	case "edition":
 		return info.Edition, nil
 	case "customization":

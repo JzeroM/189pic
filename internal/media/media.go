@@ -26,11 +26,13 @@ type Info struct {
 	Quality       string  `json:"quality,omitempty"`
 	Resolution    string  `json:"resolution,omitempty"`
 	Source        string  `json:"source,omitempty"`
+	Platform      string  `json:"platform,omitempty"`
 	VideoCodec    string  `json:"videoCodec,omitempty"`
 	BitDepth      string  `json:"bitDepth,omitempty"`
 	HDR           string  `json:"hdr,omitempty"`
 	AudioCodec    string  `json:"audioCodec,omitempty"`
 	AudioChannels string  `json:"audioChannels,omitempty"`
+	AudioTag      string  `json:"audioTag,omitempty"`
 	Edition       string  `json:"edition,omitempty"`
 	Customization string  `json:"customization,omitempty"`
 	ReleaseGroup  string  `json:"releaseGroup,omitempty"`
@@ -156,7 +158,7 @@ func parseTitle(s string) (title string, cut int) {
 			cut = pos
 		}
 	}
-	for _, re := range []*regexp.Regexp{reSxxExx, reXFormat, reCNSeasonE, reCNEp, reEpRange, reEpEn, reDate, reYear, reQuality, reNoise, reIssue, reSpecial} {
+	for _, re := range []*regexp.Regexp{reSxxExx, reXFormat, reCNSeasonE, reCNEp, reEpRange, reEpEn, reDate, reYear, reQuality, rePlatformTok, reNoise, reIssue, reSpecial} {
 		if loc := re.FindStringIndex(s); loc != nil {
 			earliest(loc[0])
 		}
@@ -256,14 +258,14 @@ func metaOnlyText(s string) bool {
 		}
 		inner := strings.TrimSpace(m[1])
 		if inner == "" || regexp.MustCompile(`^\d+$`).MatchString(inner) ||
-			reQuality.MatchString(inner) || reNoise.MatchString(" "+inner+" ") ||
+			reQuality.MatchString(inner) || reNoise.MatchString(" "+inner+" ") || rePlatformTok.MatchString(" "+inner+" ") ||
 			reSeasonEn.MatchString(inner) || reCNSeason.MatchString(inner) ||
 			reSxxExx.MatchString(inner) || reFansub.MatchString(inner) {
 			return " "
 		}
 		return raw
 	})
-	for _, re := range []*regexp.Regexp{reQuality, reDate, reCNSeasonE, reCNSeason, reSeasonEn, reSxxExx, reSAlone, reNoise, reSpecial} {
+	for _, re := range []*regexp.Regexp{reQuality, reDate, reCNSeasonE, reCNSeason, reSeasonEn, reSxxExx, reSAlone, rePlatformTok, reNoise, reSpecial} {
 		s = re.ReplaceAllString(s, " ")
 	}
 	s = reBareNumStrip.ReplaceAllString(s, " ")
@@ -347,16 +349,70 @@ func detectBareEpisode(base string) (ep, epEnd, cutPos int) {
 }
 
 var (
-	reSourceTok = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(bdremux|remux|bluray|blu-ray|bdrip|brrip|bdmv|web-?dl|webdl|webrip|hdtvrip|hdtv|dvdrip|dvd|hdrip)(?:[^a-z0-9]|$)`)
-	reCodecTok  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hevc|h\.?265|x265|avc|h\.?264|x264|av1|vp9|mpeg-?2|xvid|divx)(?:[^a-z0-9]|$)`)
-	reBitDepth  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(12|10|8)[\s._-]?bit(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])(hi10p?)(?:[^a-z0-9]|$)`)
-	reHDRTok    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hdr10\+|hdr10|dolby[\s._-]?vision|dovi|dv|dolby[\s._-]?atmos|hdr|hlg|sdr)(?:[^a-z0-9]|$)`)
-	reAudioTok  = regexp.MustCompile(`(?i)(?:^|[^a-z])(dts[\s._-]?hd(?:[\s._-]?ma)?|dts[\s._-]?x|dts|truehd|atmos|ddp|dd\+|eac3|ac3|aac|flac|alac|lpcm|pcm|opus|mp3)(?:[^a-z]|$)`)
-	reChannel   = regexp.MustCompile(`(?:^|[^0-9])([1-7]\.[0-9])(?:[^0-9]|$)`)
-	reEdition   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(director'?s?[\s._-]?cut|extended|unrated|imax|theatrical)(?:[^a-z0-9]|$)`)
-	reCustom    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(proper|repack|remastered|internal|complete)(?:[^a-z0-9]|$)`)
-	reTailGroup = regexp.MustCompile(`-([\p{L}\p{N}][\p{L}\p{N}._]{0,30})$`)
+	reSourceTok   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(bdremux|remux|bluray|blu-ray|bdrip|brrip|bdmv|web-?dl|webdl|webrip|hdtvrip|hdtv|dvdrip|dvd|hdrip)(?:[^a-z0-9]|$)`)
+	rePlatformTok = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hmax|hbo[\s._-]?max|hbomax|hbo|nf|netflix|dsnp|disney\+?|disneyplus|amzn|amazon(?:[\s._-]?prime)?|atvp|apple[\s._-]?tv\+?|appletv|hulu|pmtp|paramount\+?|pcok|peacock|iqiyi|爱奇艺|youku|优酷|tencent|腾讯视频|wetv|bilibili|bili|哔哩哔哩)(?:[^a-z0-9]|$)`)
+	reCodecTok    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hevc|h\.?265|x265|avc|h\.?264|x264|av1|vp9|mpeg-?2|xvid|divx)(?:[^a-z0-9]|$)`)
+	reBitDepth    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(12|10|8)[\s._-]?bit(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])(hi10p?)(?:[^a-z0-9]|$)`)
+	reHDRTok      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hdr10\+|hdr10|dolby[\s._-]?vision|dovi|dv|dolby[\s._-]?atmos|hdr|hlg|sdr)(?:[^a-z0-9]|$)`)
+	reAudioTok    = regexp.MustCompile(`(?i)(?:^|[^a-z])(dts[\s._-]?hd(?:[\s._-]?ma)?|dts[\s._-]?x|dts|truehd|atmos|ddp|dd\+|eac3|ac3|aac|flac|alac|lpcm|pcm|opus|mp3)(?:[^a-z]|$)`)
+	reChannel     = regexp.MustCompile(`(?:^|[^0-9])([1-7]\.[0-9])(?:[^0-9]|$)`)
+	reEdition     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(director'?s?[\s._-]?cut|extended|unrated|imax|theatrical)(?:[^a-z0-9]|$)`)
+	reCustom      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(proper|repack|remastered|internal|complete)(?:[^a-z0-9]|$)`)
+	reTailGroup   = regexp.MustCompile(`-([\p{L}\p{N}][\p{L}\p{N}._]{0,30})$`)
 )
+
+func canonicalPlatform(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	switch k {
+	case "hmax", "hbo max", "hbo.max", "hbo_max", "hbo-max", "hbomax", "hbo":
+		return "HMAX"
+	case "nf", "netflix":
+		return "NF"
+	case "dsnp", "disney", "disney+", "disneyplus":
+		return "DSNP"
+	case "amzn", "amazon", "amazonprime", "amazon prime", "amazon.prime", "amazon_prime", "amazon-prime":
+		return "AMZN"
+	case "atvp", "apple tv", "apple tv+", "apple_tv", "apple-tv", "appletv", "appletv+":
+		return "ATVP"
+	case "hulu":
+		return "HULU"
+	case "pmtp", "paramount", "paramount+":
+		return "PMTP"
+	case "pcok", "peacock":
+		return "PCOK"
+	case "iqiyi", "爱奇艺":
+		return "iQIYI"
+	case "youku", "优酷":
+		return "YOUKU"
+	case "tencent", "腾讯视频", "wetv":
+		return "TENCENT"
+	case "bilibili", "bili", "哔哩哔哩":
+		return "BILI"
+	}
+	return raw
+}
+
+func formatAudioTag(codec, channels string, atmos bool) string {
+	if codec == "" && !atmos {
+		return ""
+	}
+	if codec == "" {
+		codec = "Atmos"
+	}
+	out := codec
+	if channels != "" {
+		switch codec {
+		case "DDP", "AAC", "FLAC", "ALAC", "OPUS", "MP3", "PCM", "LPCM":
+			out += channels
+		default:
+			out += " " + channels
+		}
+	}
+	if atmos && !strings.Contains(strings.ToUpper(codec), "ATMOS") {
+		out += " Atmos"
+	}
+	return strings.TrimSpace(out)
+}
 
 func parseTechTags(base string, info *Info) {
 	if m := reQuality.FindStringSubmatch(base); m != nil {
@@ -380,6 +436,9 @@ func parseTechTags(base string, info *Info) {
 		case "hdrip":
 			info.Source = "HDRip"
 		}
+	}
+	if m := rePlatformTok.FindStringSubmatch(base); m != nil {
+		info.Platform = canonicalPlatform(m[1])
 	}
 	if m := reCodecTok.FindStringSubmatch(base); m != nil {
 		switch strings.ToLower(m[1]) {
@@ -472,25 +531,17 @@ func parseTechTags(base string, info *Info) {
 			audioSeen["MP3"] = true
 		}
 	}
-	if audioSeen["TrueHD"] && audioSeen["Atmos"] {
-		info.AudioCodec = "TrueHD Atmos"
-	} else if audioSeen["DTS-HD MA"] {
-		info.AudioCodec = "DTS-HD MA"
-	} else if audioSeen["DTS:X"] {
-		info.AudioCodec = "DTS:X"
-	} else if audioSeen["DTS-HD"] {
-		info.AudioCodec = "DTS-HD"
-	} else {
-		for _, k := range []string{"DTS", "TrueHD", "Atmos", "DDP", "DD+", "EAC3", "AC3", "AAC", "FLAC", "ALAC", "LPCM", "PCM", "OPUS", "MP3"} {
-			if audioSeen[k] {
-				info.AudioCodec = k
-				break
-			}
+	for _, k := range []string{"TrueHD", "DTS-HD MA", "DTS:X", "DTS-HD", "DTS", "DDP", "DD+", "EAC3", "AC3", "AAC", "FLAC", "ALAC", "LPCM", "PCM", "OPUS", "MP3", "Atmos"} {
+		if audioSeen[k] {
+			info.AudioCodec = k
+			break
 		}
 	}
 	if m := reChannel.FindStringSubmatch(base); m != nil {
 		info.AudioChannels = m[1]
 	}
+	info.AudioTag = formatAudioTag(info.AudioCodec, info.AudioChannels, audioSeen["Atmos"])
+	// Capture platform after audio parsing too (kept in one place above).
 	if m := reEdition.FindStringSubmatch(base); m != nil {
 		v := strings.TrimSpace(m[1])
 		switch strings.ToLower(strings.NewReplacer("_", " ", ".", " ").Replace(v)) {
@@ -519,7 +570,7 @@ func parseTechTags(base string, info *Info) {
 			// not a group
 		default:
 			isRange := regexp.MustCompile(`(?i)^E?\d{1,3}$`).MatchString(g)
-			isTech := reCodecTok.MatchString(g) || reHDRTok.MatchString(g) || reChannel.MatchString(g)
+			isTech := reCodecTok.MatchString(g) || reHDRTok.MatchString(g) || reChannel.MatchString(g) || rePlatformTok.MatchString(g) || reAudioTok.MatchString(g)
 			if !isRange && !isTech && !reFansub.MatchString(g) {
 				info.ReleaseGroup = g
 			}

@@ -148,7 +148,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		`id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
 		"localStorage.getItem('q2s-theme')", "prefers-color-scheme: dark", `id="themeToggle"`,
 		`id="shareMaxUpdateDays" type="number" min="1" max="365" value="10"`, "最大更新时长（天，默认 10）",
-		"集数范围（自定义模板可用）", "包含 / 不包含条件（自定义模板可用）",
+		"集数范围（自定义模板可用）", "包含 / 不包含条件（自定义模板可用）", "{platform}", "{audio_tag}", "平台（如 HMAX", "完整音频",
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("workbench index missing %q", want)
@@ -168,6 +168,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		"currentTheme", "applyTheme", "syncThemeToggle", "localStorage.setItem('q2s-theme'", "prefers-color-scheme: dark", "#themeToggle",
 		"maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10)",
 		"{if:episode_end}-E{episode_end:02}{/if}", "{if:original_name!~[CAS]}...{/if}",
+		"{ label: '平台', token: '{platform}'", "{ label: '完整音频', token: '{audio_tag}'", "流媒体平台", "DDP5.1 Atmos",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
@@ -284,7 +285,7 @@ func TestBuiltinSingleEpisodeAndCustomRangeCAS(t *testing.T) {
 		t.Fatalf("builtin spec preview = %d %v", rec.Code, body)
 	}
 	out := fmt.Sprint(body["output"])
-	if !strings.Contains(out, ".S01E01.") || strings.Contains(out, "E02") || !strings.Contains(out, ".DV") || !strings.Contains(out, "-年糕.mkv") {
+	if !strings.Contains(out, ".S01E01.") || strings.Contains(out, "E02") || !strings.Contains(out, ".DV") || !strings.Contains(out, "-年糕.mkv") || !strings.Contains(out, "HMAX") || !strings.Contains(out, "DDP5.1 Atmos") {
 		t.Fatalf("builtin spec output = %q", out)
 	}
 	// Custom templates still support episode range and contains-CAS syntax.

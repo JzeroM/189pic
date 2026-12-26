@@ -174,3 +174,14 @@ func TestNewQualitySubcategoriesAndLegacyMigration(t *testing.T) {
 		t.Fatalf("legacy migration norm=%+v err=%v", norm, err)
 	}
 }
+
+func TestDDP51StillCoveredByAudioAndChannels(t *testing.T) {
+	cfg := Default()
+	q := QualityRank("Show.2024.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.H.265-年糕.mkv", cfg.Quality)
+	if q[KeyAudio] == 0 || q[KeyAudioChannels] == 0 || q[KeySource] == 0 || q[KeyHDR] == 0 {
+		t.Fatalf("DDP5.1 quality coverage = %+v", q)
+	}
+	if _, ok := ValidQualityKeys["platform"]; ok || len(ValidQualityKeys) != 11 {
+		t.Fatalf("platform must not be added to dedupe priority: %v", ValidQualityKeys)
+	}
+}
