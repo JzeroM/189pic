@@ -40,18 +40,18 @@ func TestSchedulerSkipsPausedJobs(t *testing.T) {
 	e, st, _ := newPauseEngine(t)
 	id, err := st.SaveJob(&store.Job{
 		Name: "watch", SourcePath: "/a", TargetPath: "/b",
-		Enabled: true, TriggerMode: "interval", Threads: 3,
+		Enabled: true, TriggerMode: "cron", Cron: "* * * * * *", Threads: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.ReloadScheduler() // arm the watcher for the new job
+	e.ReloadScheduler() // arm the every-second cron trigger for the new job
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && runCount(t, st, id) == 0 {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if runCount(t, st, id) == 0 {
-		t.Fatal("watch job never fired")
+		t.Fatal("cron job never fired")
 	}
 
 	// Pause: the watcher is torn down and no further runs may appear.
@@ -62,7 +62,7 @@ func TestSchedulerSkipsPausedJobs(t *testing.T) {
 	}
 	e.ReloadScheduler()
 	before := runCount(t, st, id)
-	time.Sleep(700 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	if after := runCount(t, st, id); after != before {
 		t.Fatalf("paused job still triggers: %d -> %d runs", before, after)
 	}

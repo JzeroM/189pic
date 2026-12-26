@@ -360,3 +360,42 @@ func TestWorkbenchTransferSnapshotBatchDeleteProxy(t *testing.T) {
 		t.Fatalf("empty batch proxy = %d", rec.Code)
 	}
 }
+
+func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`id="backToTopBtn"`, `title="回到顶部"`, "0=持续监控，有新资源才运行"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index missing %q", want)
+		}
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"share-list-table", "share-list-actions", "share-list-sub", "share-list-task",
+		"backToTopBtn", "syncBackToTop", "window.scrollTo({ top: 0, behavior: 'smooth' })",
+		"持续监控", "share-ellipsis",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"<th>封面</th>", "不间断监控"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("app.js must not contain %q", unwanted)
+		}
+	}
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"#sharesList .share-card", ".share-list-table", ".back-to-top", "max-width: 1600px"} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css missing %q", want)
+		}
+	}
+}

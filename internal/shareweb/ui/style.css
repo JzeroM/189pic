@@ -142,7 +142,7 @@ code {
 .dot.ok { background: var(--ok); box-shadow: 0 0 0 4px rgba(31,157,85,.14); }
 .dot.bad { background: var(--danger); box-shadow: 0 0 0 4px rgba(214,69,69,.14); }
 
-main { max-width: 1180px; margin: 0 auto; padding: 26px 24px 60px; }
+main { max-width: 1600px; margin: 0 auto; padding: 22px 24px 60px; }
 .view { display: none; }
 .view.active { display: block; animation: fade .18s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } }
@@ -831,3 +831,43 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .resource-source-row:last-child { border-bottom:none; }
 .resource-source-actions { display:flex; gap:6px; flex-wrap:wrap; }
 .resource-media-tags { display:inline-flex; gap:4px; flex-wrap:wrap; }
+
+/* compact follow-task page */
+#view-shares .section-head { margin-bottom: 10px; align-items: center; }
+#view-shares .section-head h2 { font-size: 18px; }
+#sharesList .share-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
+#sharesList .share-card { display: grid; grid-template-columns: 58px minmax(0, 1fr); grid-template-rows: 1fr auto; padding: 0; overflow: hidden; border-radius: 11px; }
+#sharesList .share-card .share-poster { width: 58px; height: 100%; min-height: 84px; aspect-ratio: auto; grid-row: 1 / span 2; font-size: 24px; }
+#sharesList .share-card-body { grid-column: 2; grid-row: 1; padding: 9px 11px 3px; gap: 3px; min-width: 0; }
+#sharesList .share-card-actions { grid-column: 2; grid-row: 2; padding: 0 11px 9px; gap: 4px; }
+#sharesList .share-card .job-title { font-size: 13.5px; gap: 5px; flex-wrap: wrap; }
+#sharesList .share-card .btn.small { padding: 3px 7px; font-size: 11.5px; border-radius: 7px; }
+#sharesList .share-card .progress.season.big { height: 8px; }
+#sharesList .share-card .card-progress { margin: 2px 0 0; }
+#sharesList .share-card .card-progress .progress-row { margin-bottom: 3px; }
+#sharesList .share-card .badge { padding: 1px 7px; font-size: 11px; }
+.share-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.share-list-wrap { padding: 0; overflow: auto; border-radius: 12px; }
+.share-list-table { font-size: 12.5px; }
+.share-list-table th { padding: 6px 9px; font-size: 11px; letter-spacing: .2px; white-space: nowrap; }
+.share-list-table td { padding: 6px 9px; vertical-align: middle; }
+.share-list-task { min-width: 220px; max-width: 560px; }
+.share-list-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.share-list-sub { color: var(--muted); font-size: 11.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-list-progress { min-width: 150px; }
+.share-list-last { display: block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-list-table .btn.small { padding: 3px 7px; font-size: 11.5px; border-radius: 7px; }
+.share-list-actions { display: flex; flex-wrap: nowrap; gap: 4px; align-items: center; }
+.share-list-table .progress-label { font-size: 11.5px; }
+.share-list-table .progress { margin-top: 3px; }
+.back-to-top { position: fixed; right: 20px; bottom: 22px; z-index: 40; display: inline-flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow); cursor: pointer; font-size: 12.5px; font-weight: 650; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .16s ease, transform .16s ease, visibility .16s ease, border-color .16s ease; }
+.back-to-top.show { opacity: 1; visibility: visible; transform: none; }
+.back-to-top:hover { border-color: var(--primary); color: var(--primary-dark); }
+@media (max-width: 600px) {
+  #sharesList .share-card { grid-template-columns: 54px minmax(0, 1fr); }
+  #sharesList .share-card .share-poster { width: 54px; min-height: 84px; height: 100%; }
+  #sharesList .share-card .share-card-body { padding: 8px 9px 3px; }
+  #sharesList .share-card .share-card-actions { padding: 0 9px 8px; }
+  .share-list-actions { flex-wrap: wrap; }
+  .back-to-top { right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); padding: 8px 10px; }
+}

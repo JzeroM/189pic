@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/quark"
@@ -128,6 +130,15 @@ type Engine struct {
 	// does not retry them every few seconds.
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
+
+	// watchErrMu throttles repeated monitor scan errors (same message for 5m).
+	watchErrMu   sync.Mutex
+	watchErrSeen map[int64]watchScanError
+}
+
+type watchScanError struct {
+	msg string
+	at  time.Time
 }
 
 // New creates an engine and initialises clients and the scheduler.
@@ -142,6 +153,7 @@ func New(st *store.Store, logs *logx.Hub) *Engine {
 		tianyiAccounts: map[int64]*cloud189.Client{},
 		watchers:       map[int64]context.CancelFunc{},
 		cooldownUntil:  map[string]time.Time{},
+		watchErrSeen:   map[int64]watchScanError{},
 		started:        time.Now(),
 	}
 	cleanupSpill(spillDir(dataDir))               // 上次进程被硬杀（OOM/断电）可能留下孤儿 spill 文件
@@ -653,32 +665,43 @@ func (e *Engine) ReloadScheduler() {
 		name := j.Name
 		switch j.TriggerMode {
 		case "interval":
-			interval := time.Duration(j.IntervalMinutes) * time.Minute
-			idleGap := time.Second
-			trigger := "interval"
-			if j.IntervalMinutes == 0 {
-				idleGap = 10 * time.Second
-				trigger = "watch"
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			e.schedMu.Lock()
 			e.watchers[jobID] = cancel
 			e.schedMu.Unlock()
-			go runWatchLoop(ctx, interval, idleGap,
+			if j.IntervalMinutes == 0 {
+				idleGap := 10 * time.Second
+				go runMonitorLoop(ctx, idleGap,
+					func() bool { return e.IsRunning(jobID) },
+					func() bool {
+						if e.isPaused(jobID) {
+							return false
+						}
+						return e.watchHasWork(jobID, name)
+					},
+					func() {
+						if e.isPaused(jobID) {
+							return
+						}
+						if _, err := e.Start(jobID, "watch", false); err != nil {
+							e.logs.Warn(0, "任务「%s」未启动: %v", name, err)
+						}
+					})
+				e.logs.Info(0, "任务「%s」已进入持续监控模式（仅在发现新资源时运行）", name)
+				continue
+			}
+			interval := time.Duration(j.IntervalMinutes) * time.Minute
+			go runWatchLoop(ctx, interval, time.Second,
 				func() bool { return e.IsRunning(jobID) },
 				func() {
 					if e.isPaused(jobID) {
 						return
 					}
-					if _, err := e.Start(jobID, trigger, false); err != nil {
+					if _, err := e.Start(jobID, "interval", false); err != nil {
 						e.logs.Warn(0, "任务「%s」未启动: %v", name, err)
 					}
 				})
-			if j.IntervalMinutes == 0 {
-				e.logs.Info(0, "任务「%s」已进入不间断监控模式", name)
-			} else {
-				e.logs.Info(0, "任务「%s」将每 %d 分钟同步一次", name, j.IntervalMinutes)
-			}
+			e.logs.Info(0, "任务「%s」将每 %d 分钟同步一次", name, j.IntervalMinutes)
 		case "global":
 			if globalCron == "" {
 				e.logs.Warn(0, "任务「%s」跟随全局 cron 但尚未配置，跳过调度", name)
@@ -721,34 +744,122 @@ func (e *Engine) ReloadScheduler() {
 	c.Start()
 }
 
-// runWatchLoop drives interval-mode jobs until ctx is cancelled.
-//
-// With interval <= 0 it watches continuously: it starts a run whenever no run
-// is active, waits for it to finish and pauses only idleGap between scans.
-// With interval > 0 it fires on every tick, skipping ticks while busy.
-func runWatchLoop(ctx context.Context, interval, idleGap time.Duration, busy func() bool, run func()) {
-	if interval <= 0 {
-		for {
-			if ctx.Err() != nil {
-				return
+// runMonitorLoop drives continuous-monitor jobs (interval == 0). It performs a
+// lightweight hasWork scan every idleGap and only starts a real run when there
+// are actually new/changed eligible files, so idle jobs do not create endless
+// empty runs.
+func runMonitorLoop(ctx context.Context, idleGap time.Duration, busy func() bool, hasWork func() bool, run func()) {
+	if idleGap <= 0 {
+		idleGap = 10 * time.Second
+	}
+	waitIdle := func() bool {
+		for busy() {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(2 * time.Second):
 			}
+		}
+		return true
+	}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if !waitIdle() {
+			return
+		}
+		if hasWork() && ctx.Err() == nil {
 			if !busy() {
 				run()
 			}
-			for busy() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(2 * time.Second):
-				}
-			}
-			select {
-			case <-ctx.Done():
+			if !waitIdle() {
 				return
-			case <-time.After(idleGap):
 			}
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(idleGap):
+		}
 	}
+}
+
+// watchHasWork scans the job source without creating a run and reports
+// whether any eligible file still needs processing.
+func (e *Engine) watchHasWork(jobID int64, name string) bool {
+	job, err := e.st.Job(jobID)
+	if err != nil || job == nil {
+		return false
+	}
+	has, err := e.checkWatchWork(job)
+	if err != nil {
+		e.logWatchScanError(jobID, name, err)
+		return false
+	}
+	e.watchErrMu.Lock()
+	delete(e.watchErrSeen, jobID)
+	e.watchErrMu.Unlock()
+	return has
+}
+
+func (e *Engine) checkWatchWork(job *store.Job) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	q, err := e.QuarkForJob(job)
+	if err != nil {
+		return false, err
+	}
+	if q == nil || !strings.Contains(q.Cookie(), "=") {
+		return false, fmt.Errorf("未配置夸克 Cookie")
+	}
+	rootFID, err := q.ResolvePath(ctx, job.SourcePath)
+	if err != nil {
+		return false, fmt.Errorf("夸克源目录不存在: %w", err)
+	}
+	files, err := e.scan(ctx, q, rootFID, job)
+	if err != nil {
+		return false, fmt.Errorf("扫描夸克目录失败: %w", err)
+	}
+	if ignored, ierr := e.st.IgnoredFiles(job.ID); ierr == nil && len(ignored) > 0 {
+		files, _ = filterIgnoredFiles(files, ignored)
+	}
+	for _, f := range files {
+		if e.inCooldown(job.ID, f.entry.FID) {
+			continue
+		}
+		casName := cas.FileName(f.entry.Name)
+		targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, casName), "/")
+		done, err := e.st.FindDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli())
+		if err != nil {
+			return false, fmt.Errorf("读取同步记录失败: %w", err)
+		}
+		if done != nil {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (e *Engine) logWatchScanError(jobID int64, name string, err error) {
+	msg := err.Error()
+	now := time.Now()
+	e.watchErrMu.Lock()
+	prev, ok := e.watchErrSeen[jobID]
+	if ok && prev.msg == msg && now.Sub(prev.at) < 5*time.Minute {
+		e.watchErrMu.Unlock()
+		return
+	}
+	e.watchErrSeen[jobID] = watchScanError{msg: msg, at: now}
+	e.watchErrMu.Unlock()
+	e.logs.Warn(0, "监控任务「%s」扫描失败: %v", name, err)
+}
+
+// runWatchLoop drives fixed-interval jobs until ctx is cancelled: it fires on
+// every tick, skipping ticks while busy.
+func runWatchLoop(ctx context.Context, interval, idleGap time.Duration, busy func() bool, run func()) {
+	_ = idleGap
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

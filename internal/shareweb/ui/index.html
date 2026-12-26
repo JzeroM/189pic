@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261252">
+<link rel="stylesheet" href="/style.css?v=20261254">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -529,7 +529,7 @@
           </div>
           <select id="jobMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select>
         </div>
-        <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=不间断监控）</span><input id="jobInterval" type="number" min="0" value="60"></label>
+        <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=持续监控，有新资源才运行）</span><input id="jobInterval" type="number" min="0" value="60"></label>
         <div class="field span2 hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 */6 * * *"><span class="muted small">支持 5/6 段，例如 0 */6 * * *；任务自身 cron 优先于全局 cron。</span></div>
         <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步</span></label>
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
@@ -774,7 +774,8 @@
   </div>
 </div>
 
+<button id="backToTopBtn" class="back-to-top" type="button" title="回到顶部" aria-label="回到顶部">↑ 顶部</button>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261251"></script>
+<script src="/app.js?v=20261253"></script>
 </body>
 </html>

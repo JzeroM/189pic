@@ -135,22 +135,18 @@ func TestCreateJobsBothModes(t *testing.T) {
 	for _, e := range entries {
 		joined += e.Message + "\n"
 	}
-	if !strings.Contains(joined, "不间断监控模式") {
+	if !strings.Contains(joined, "持续监控模式") {
 		t.Fatalf("missing watch log, got:\n%s", joined)
 	}
 	if !strings.Contains(joined, "每 30 分钟") {
 		t.Fatalf("missing interval log, got:\n%s", joined)
 	}
 
-	// The watch loop should start a run almost immediately (interval 0).
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if runs, _ := st.Runs(0, 10); len(runs) > 0 {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Continuous monitor scans without creating empty runs when no work exists.
+	time.Sleep(300 * time.Millisecond)
+	if runs, _ := st.Runs(0, 10); len(runs) != 0 {
+		t.Fatalf("watch mode must not create empty runs, got %d", len(runs))
 	}
-	t.Fatal("watch mode did not trigger any run")
 }
 
 // TestUpdateJobModeSwitch: editing a job must reschedule it without panics.

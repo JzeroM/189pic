@@ -258,37 +258,52 @@ func TestTriggerText(t *testing.T) {
 	}
 }
 
-// TestWatchLoopContinuous: interval 0 keeps rerunning until cancelled.
-func TestWatchLoopContinuous(t *testing.T) {
+// TestMonitorLoopOnlyRunsWithWork: continuous monitor scans but creates no
+// runs while there is no work, and runs only when hasWork reports true.
+func TestMonitorLoopOnlyRunsWithWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
-	runs := 0
+	runs, scans := 0, 0
+	work := false
 	done := make(chan struct{})
 	go func() {
-		runWatchLoop(ctx, 0, 10*time.Millisecond, func() bool { return false }, func() {
+		defer close(done)
+		runMonitorLoop(ctx, 10*time.Millisecond, func() bool { return false }, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			scans++
+			return work
+		}, func() {
 			mu.Lock()
 			runs++
-			n := runs
 			mu.Unlock()
-			if n >= 3 {
-				cancel()
-				select {
-				case <-done:
-				default:
-					close(done)
-				}
-			}
 		})
 	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("continuous loop did not rerun")
+	time.Sleep(70 * time.Millisecond)
+	mu.Lock()
+	if runs != 0 || scans == 0 {
+		mu.Unlock()
+		cancel()
+		t.Fatalf("idle monitor runs=%d scans=%d, want runs=0 scans>0", runs, scans)
 	}
+	work = true
+	mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := runs
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 	mu.Lock()
 	defer mu.Unlock()
-	if runs < 3 {
-		t.Fatalf("runs = %d, want >= 3", runs)
+	if runs < 2 {
+		t.Fatalf("monitor runs = %d, want >= 2", runs)
 	}
 }
 
@@ -342,7 +357,7 @@ func TestWatchLoopStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runWatchLoop(ctx, 0, 10*time.Millisecond, func() bool { return true }, func() {})
+		runMonitorLoop(ctx, 10*time.Millisecond, func() bool { return true }, func() bool { return false }, func() {})
 		close(done)
 	}()
 	time.Sleep(30 * time.Millisecond)

@@ -292,48 +292,60 @@
     }
     return `${t.tmdbTitle || ''}${t.tmdbYear ? ' (' + t.tmdbYear + ')' : ''} · ${t.tmdbMediaType === 'tv' ? '剧集' : '电影'}${extra}`;
   }
+  function shareCardMeta(t) {
+    const acc = t.quarkAccountName ? '☁ ' + esc(t.quarkAccountName) : '';
+    const node = t.transferNodeName ? '🖥 ' + esc(t.transferNodeName) : '';
+    const last = t.lastCheckAt ? fmtTime(t.lastCheckAt) + (t.lastMessage ? ' · ' + t.lastMessage : '') : '尚未检查';
+    return { acc, node, last };
+  }
   function renderShares() {
     const box = $('#sharesList');
     if (!box) return;
     if (!state.shares.length) { box.innerHTML = '<div class="card empty-state">还没有追更任务。点击「新建追更任务」，粘贴分享链接并选择要转存的目录。</div>'; return; }
     if (state.shareView === 'list') {
-      box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => `
+      box.innerHTML = `<div class="table-wrap card share-list-wrap"><table class="share-list-table"><thead><tr><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => {
+        const m = shareCardMeta(t);
+        const sub = [tmdbSummary(t), scheduleLabel(t), '更新：' + relativeUpdateLabel(t.lastUpdateAt), m.acc, m.node].filter(Boolean).join(' · ');
+        return `
         <tr>
-          <td>${t.tmdbPosterPath ? `<img src="${posterUrl(t.tmdbPosterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : (t.tmdbMediaType === 'movie' ? '🎬' : '📺')}</td>
-          <td><b>${esc(t.name)}</b><br><span class="muted small">${esc(tmdbSummary(t))}</span><br><span class="muted small">${esc(scheduleLabel(t))} · 更新：${esc(relativeUpdateLabel(t.lastUpdateAt))}${t.quarkAccountName ? ' · ☁ ' + esc(t.quarkAccountName) : ''}${t.transferNodeName ? ' · 🖥 ' + esc(t.transferNodeName) : ''}</span>${linkInvalidBanner(t)}${cleanupSummary(t)}</td>
-          <td style="min-width:150px">${progressHtml(t, false)}</td>
+          <td class="share-list-task"><div class="share-list-title"><b>${esc(t.name)}</b></div><div class="share-list-sub" title="${esc(sub)}">${esc(sub)}</div>${linkInvalidBanner(t)}${cleanupSummary(t)}</td>
+          <td class="share-list-progress">${progressHtml(t, false)}</td>
           <td>${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</td>
-          <td><span class="muted small">${t.lastCheckAt ? fmtTime(t.lastCheckAt) + '<br>' + esc(t.lastMessage || '') : '尚未检查'}</span></td>
-          <td><div class="row">${shareActions(t)}</div></td>
-        </tr>`).join('')}</tbody></table></div>`;
+          <td><span class="muted small share-list-last" title="${esc(m.last)}">${esc(m.last)}</span></td>
+          <td><div class="share-list-actions">${shareActions(t)}</div></td>
+        </tr>`;
+      }).join('')}</tbody></table></div>`;
       return;
     }
-    box.innerHTML = `<div class="share-grid">${state.shares.map(t => `
+    box.innerHTML = `<div class="share-grid">${state.shares.map(t => {
+      const m = shareCardMeta(t);
+      const line1 = `更新：${relativeUpdateLabel(t.lastUpdateAt)} · ${scheduleLabel(t)} · 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 忽略扩展名' : ''}`;
+      const line2 = [m.acc, m.node, '上次：' + m.last].filter(Boolean).join(' · ');
+      return `
       <div class="card share-card${t.linkInvalid ? ' link-invalid' : ''}">
         ${posterCard(t.tmdbPosterPath, t.tmdbMediaType)}
         <div class="share-card-body">
           <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</div>
-          <div class="muted small">${esc(tmdbSummary(t))}</div>
+          <div class="muted small share-ellipsis" title="${esc(tmdbSummary(t))}">${esc(tmdbSummary(t))}</div>
           ${linkInvalidBanner(t)}
           ${progressHtml(t, true)}
           ${cleanupSummary(t)}
-          <div class="muted small">更新：${esc(relativeUpdateLabel(t.lastUpdateAt))} · ⏱ ${esc(scheduleLabel(t))} · 🎞 ${esc(t.extensions)} · 📦 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 🔁 忽略扩展名' : ''}</div>
-          <div class="muted small">${t.quarkAccountName ? '☁ 本地账号：' + esc(t.quarkAccountName) : ''}${t.transferNodeName ? (t.quarkAccountName ? ' · ' : '') + '🖥 节点：' + esc(t.transferNodeName) : ''}</div>
-          <div class="muted small">${t.lastCheckAt ? '上次：' + fmtTime(t.lastCheckAt) + ' · ' + esc(t.lastMessage || '') : '尚未检查'}</div>
+          <div class="muted small share-ellipsis" title="${esc(line1)}">${esc(line1)}</div>
+          <div class="muted small share-ellipsis" title="${esc(line2)}">${esc(line2)}</div>
         </div>
         <div class="share-card-actions">${shareActions(t)}</div>
-      </div>`).join('')}</div>`;
+      </div>`;
+    }).join('')}</div>`;
   }
   function renderArchive() {
     const box = $('#sharesList');
     if (!box) return;
     if (!state.snapshots.length) { box.innerHTML = '<div class="card empty-state">暂无已完成追更快照。追更自动完成或手动标记完成后会在此归档，删除源文件后仍可复盘。</div>'; return; }
     if (state.shareView === 'list') {
-      box.innerHTML = `<div class="table-wrap card"><table><thead><tr><th>封面</th><th>任务</th><th>完成时间</th><th>完成方式</th><th>追更进度</th><th>文件数</th><th>清理状态</th><th>操作</th></tr></thead><tbody>${state.snapshots.map(s => {
+      box.innerHTML = `<div class="table-wrap card share-list-wrap"><table class="share-list-table"><thead><tr><th>任务</th><th>完成时间</th><th>完成方式</th><th>追更进度</th><th>文件数</th><th>清理状态</th><th>操作</th></tr></thead><tbody>${state.snapshots.map(s => {
         const d = s.data || {}; const tm = d.tmdb || {}; const p = d.progress || {};
         return `<tr>
-          <td>${tm.posterPath ? `<img src="${posterUrl(tm.posterPath)}" style="width:42px;aspect-ratio:2/3;object-fit:cover;border-radius:4px">` : '📺'}</td>
-          <td><b>${esc(s.taskName)}</b><br><span class="muted small">${esc(tm.title || '')}</span></td>
+          <td class="share-list-task"><b>${esc(s.taskName)}</b><br><span class="muted small">${esc(tm.title || '')}</span></td>
           <td>${fmtTime(s.completedAt)}</td>
           <td>${s.completionType === 'manual' ? '手动标记' : '自动完成'}</td>
           <td>${esc(p.label || '')}</td>
@@ -350,10 +362,10 @@
         ${posterCard(tm.posterPath, tm.mediaType)}
         <div class="share-card-body">
           <div class="job-title">${esc(s.taskName)} <span class="badge complete">已完成归档</span></div>
-          <div class="muted small">${esc(tm.title || '')}${tm.year ? ' (' + tm.year + ')' : ''} · ${s.completionType === 'manual' ? '手动完成' : '自动完成'}</div>
+          <div class="muted small share-ellipsis">${esc(tm.title || '')}${tm.year ? ' (' + tm.year + ')' : ''} · ${s.completionType === 'manual' ? '手动完成' : '自动完成'}</div>
           <div class="progress-label ${cls}">${esc(p.label || '')}</div>
           ${p.total ? `<div class="progress season complete"><i style="width:100%"></i></div>` : ''}
-          <div class="muted small">完成时间：${fmtTime(s.completedAt)}<br>已转存 ${(d.files || []).length} 个文件 · 清理状态：${esc(d.cleanupStatus || '—')}</div>
+          <div class="muted small share-ellipsis">完成时间：${fmtTime(s.completedAt)} · 已转存 ${(d.files || []).length} 个文件 · 清理状态：${esc(d.cleanupStatus || '—')}</div>
         </div>
       </div>`; }).join('')}</div>`;
   }
@@ -2268,7 +2280,7 @@
     }
   }
   function jobScheduleLabel(j) {
-    if (j.triggerMode === 'interval') return j.intervalMinutes === 0 ? '不间断监控' : `每 ${j.intervalMinutes} 分钟`;
+    if (j.triggerMode === 'interval') return j.intervalMinutes === 0 ? '持续监控' : `每 ${j.intervalMinutes} 分钟`;
     return 'cron: ' + (j.cron || '—');
   }
   const QUEUE_PAGE_SIZES = [10, 20, 50, 100];
@@ -3015,7 +3027,7 @@
   }
   function runConfigHtml(task, run) {
     if (!task) return '';
-    const mode = task.triggerMode === 'cron' ? ('cron: ' + (task.cron || '—')) : (task.intervalMinutes === 0 ? '不间断监控' : ('每 ' + (task.intervalMinutes || '—') + ' 分钟'));
+    const mode = task.triggerMode === 'cron' ? ('cron: ' + (task.cron || '—')) : (task.intervalMinutes === 0 ? '持续监控' : ('每 ' + (task.intervalMinutes || '—') + ' 分钟'));
     const rows = [
       ['夸克源目录', task.sourcePath || '—'], ['天翼目标目录', task.targetPath || '—'],
       ['视频扩展名', task.exts || '默认'], ['包含规则', task.includeRules || '无'],
@@ -3337,6 +3349,13 @@
     hideModal('davDirModal');
     toast('已选择目录：' + $('#backupDavDir').value);
   });
+
+  // ---------- back to top ----------
+  const backToTop = $('#backToTopBtn');
+  function syncBackToTop() { if (backToTop) backToTop.classList.toggle('show', window.scrollY > 280); }
+  if (backToTop) backToTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  window.addEventListener('scroll', syncBackToTop, { passive: true });
+  syncBackToTop();
 
   // ---------- boot ----------
   resetResourceSourceForm();
