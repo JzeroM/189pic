@@ -817,3 +817,17 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 [data-theme="dark"] .job-run-row { background: var(--bg-elev); color: var(--text); }
 [data-theme="dark"] .job-run-logs-wrap .logs { border: 1px solid var(--line); }
 [data-theme="dark"] .snapshot-config, [data-theme="dark"] .snapshot-files { background: var(--bg-elev); }
+
+/* resource search */
+.resource-search-bar { margin-bottom:12px; }
+.resource-card { background:var(--bg-elev); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:10px; }
+.resource-card .job-title { flex-wrap:wrap; }
+.resource-card .job-meta { margin-top:6px; }
+.resource-snippet { margin-top:6px; color:var(--muted); font-size:12.5px; line-height:1.5; word-break:break-word; }
+.resource-link-row { margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.5px; }
+.resource-link-row a { color:var(--primary); word-break:break-all; }
+.resource-card .job-actions { margin-top:10px; justify-content:flex-start; }
+.resource-source-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.resource-source-row:last-child { border-bottom:none; }
+.resource-source-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.resource-media-tags { display:inline-flex; gap:4px; flex-wrap:wrap; }

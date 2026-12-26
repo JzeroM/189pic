@@ -216,3 +216,47 @@ func TestDeleteTransferSnapshotsBatch(t *testing.T) {
 		t.Fatalf("empty batch delete = %d err=%v", n, err)
 	}
 }
+
+func TestResourceSourcesAndItemsStore(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.SaveResourceSource(&ResourceSource{Name: "TG", Type: "telegram", Config: `{"channel":"demo"}`, Enabled: true, SyncIntervalMinutes: 15})
+	if err != nil || id == 0 {
+		t.Fatalf("save resource source = %d err=%v", id, err)
+	}
+	inserted, err := st.UpsertResourceItems([]ResourceItem{
+		{SourceID: id, ExternalID: "tg:1", Title: "沙丘 2021 4K", Snippet: "夸克", ShareURL: "https://pan.quark.cn/s/abc", ShareID: "abc", Passcode: "1234", PublishedAt: 100},
+		{SourceID: id, ExternalID: "tg:1", Title: "沙丘 2021 4K", Snippet: "夸克", ShareURL: "https://pan.quark.cn/s/abc", ShareID: "abc", Passcode: "1234", PublishedAt: 100},
+	})
+	if err != nil || inserted != 1 {
+		t.Fatalf("upsert items inserted=%d err=%v", inserted, err)
+	}
+	counts, err := st.ResourceItemCounts()
+	if err != nil || counts[id] != 1 {
+		t.Fatalf("item counts = %v err=%v", counts, err)
+	}
+	items, err := st.SearchResourceItems([]int64{id}, []string{"沙丘", "2021"}, 10)
+	if err != nil || len(items) != 1 || items[0].ShareID != "abc" || items[0].SourceName != "TG" {
+		t.Fatalf("search items = %+v err=%v", items, err)
+	}
+	if err := st.UpdateResourceSourceSync(id, "success", ""); err != nil {
+		t.Fatal(err)
+	}
+	src, err := st.ResourceSource(id)
+	if err != nil || src.LastSyncAt == 0 || src.LastStatus != "success" {
+		t.Fatalf("source sync state = %+v err=%v", src, err)
+	}
+	if err := st.DeleteResourceSource(id, true); err != nil {
+		t.Fatal(err)
+	}
+	counts, _ = st.ResourceItemCounts()
+	if counts[id] != 0 {
+		t.Fatalf("items not purged: %v", counts)
+	}
+	if err := st.DeleteResourceSource(id, true); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("delete missing source err=%v", err)
+	}
+}

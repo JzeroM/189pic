@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261248">
+<link rel="stylesheet" href="/style.css?v=20261250">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -35,6 +35,7 @@
       <button class="tab active" data-view="jobs">传输任务</button>
       <button class="tab" data-view="snapshots">传输快照</button>
       <button class="tab" data-view="shares">转存追更</button>
+      <button class="tab" data-view="resources">资源搜索</button>
       <button class="tab" data-view="priority">重复优先级</button>
       <button class="tab" data-view="templates">模板社区</button>
       <button class="tab" data-view="accounts">账号管理</button>
@@ -94,6 +95,27 @@
         </div>
       </div>
       <div id="sharesList"></div>
+    </section>
+
+    <section id="view-resources" class="view">
+      <div class="section-head">
+        <div>
+          <h2>资源搜索</h2>
+          <p class="muted">按资源名称聚合搜索 Telegram 频道、资源网站与 QQ 频道中的夸克分享链接；支持直接带入新建追更任务。</p>
+        </div>
+        <div class="share-toolbar">
+          <button id="resourceSourcesBtn" class="btn ghost" type="button">来源管理</button>
+        </div>
+      </div>
+      <div class="card resource-search-bar">
+        <div class="input-row">
+          <input id="resourceQuery" placeholder="输入资源名称，如：沙丘 2021 / 怪奇物语 S01">
+          <select id="resourceSourceFilter" class="input compact"><option value="0">全部来源</option></select>
+          <button id="resourceSearchBtn" class="btn primary" type="button">搜索资源</button>
+        </div>
+        <div id="resourceSearchStats" class="muted small" style="margin-top:8px"></div>
+      </div>
+      <div id="resourceResults"><div class="empty-card">输入资源名称开始搜索。Telegram / QQ 频道需先在「来源管理」配置并同步，网站源会实时搜索。</div></div>
     </section>
 
     <section id="view-priority" class="view">
@@ -632,6 +654,45 @@
   </div>
 </div>
 
+<!-- 资源来源管理 -->
+<div id="resourceSourceModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h3>资源来源管理</h3><button type="button" class="icon-btn" data-close="resourceSourceModal">×</button></div>
+    <div class="modal-body">
+      <div class="card">
+        <div class="card-head">已配置来源</div>
+        <div id="resourceSourceList"><div class="empty-state muted small">暂无来源</div></div>
+      </div>
+      <div class="card" style="margin-top:10px">
+        <div class="card-head" id="resourceSourceFormTitle">新增来源</div>
+        <input type="hidden" id="resourceSourceId">
+        <div class="form-grid">
+          <label class="field"><span>名称</span><input id="resourceSourceName" placeholder="例如：XX 频道 / XX 资源站"></label>
+          <label class="field"><span>类型</span><select id="resourceSourceType">
+            <option value="telegram">Telegram 公开频道</option>
+            <option value="html">资源网站 HTML</option>
+            <option value="rss">RSS / Atom</option>
+            <option value="json">JSON API</option>
+            <option value="qqchannel">QQ 频道（官方机器人）</option>
+          </select></label>
+          <label class="field"><span>自动同步间隔（分钟）</span><input id="resourceSourceInterval" type="number" min="1" max="10080" value="30"></label>
+          <label class="check"><input id="resourceSourceEnabled" type="checkbox" checked><span>启用来源</span></label>
+          <label class="field span2"><span>配置 JSON</span>
+            <textarea id="resourceSourceConfig" rows="8" spellcheck="false" placeholder='{}'></textarea>
+            <span id="resourceSourceHint" class="muted small"></span>
+          </label>
+        </div>
+        <p id="resourceSourceError" class="error-text"></p>
+        <div class="row" style="margin-top:8px">
+          <button id="resourceSourceResetBtn" class="btn ghost small" type="button">清空 / 新增来源</button>
+          <button id="resourceSourceSaveBtn" class="btn primary" type="button">保存来源</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close="resourceSourceModal">关闭</button></div>
+  </div>
+</div>
+
 <!-- 传输快照详情 -->
 <div id="transferSnapshotModal" class="modal hidden">
   <div class="modal-card extra-wide">
@@ -660,6 +721,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261247"></script>
+<script src="/app.js?v=20261249"></script>
 </body>
 </html>

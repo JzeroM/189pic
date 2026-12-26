@@ -10,6 +10,7 @@
     washBytes: 4096,
     nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null, shareTimer: null, snapshotNodeFilter: 0,
     snapshots: [], snapshotSelected: new Set(), snapshotDetail: null, jobRuns: null,
+    resourceSources: [], resourceResults: [],
     expandedJobs: {}, queueTab: {}, queuePager: {}, lastItems: {}, loadingHistory: {}, pendingFileActions: {},
     queueDefaultPageSize: (() => { try { const v = Number(localStorage.getItem('q2s-queue-page-size')); return [10,20,50,100].includes(v) ? v : 10; } catch (_) { return 10; } })(),
     accounts: [],
@@ -84,6 +85,7 @@
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
     $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
     if (v === 'shares') { loadShares(); startShareTimer(); } else stopShareTimer();
+    if (v === 'resources') loadResourceSources();
     if (v === 'priority') loadPriority();
     if (v === 'templates') loadTemplates();
     if (v === 'nodes') { loadSettings(); loadNodes(); }
@@ -1069,6 +1071,222 @@
     e.target.value = '';
   });
 
+  // ---------- aggregated resource search ----------
+  const RESOURCE_TYPE_LABELS = { telegram: 'Telegram频道', html: '网站HTML', rss: 'RSS/Atom', json: 'JSON API', qqchannel: 'QQ频道' };
+  const RESOURCE_SOURCE_HINTS = {
+    telegram: '配置示例：{"channel":"public_channel","maxPages":3}（仅公开频道用户名；可选 proxy/headers）',
+    html: '配置示例：{"searchUrl":"https://example.com/search?q={query}","itemRegex":"<article[^>]*>.*?</article>","titleRegex":"<h2[^>]*>(.*?)</h2>","linkRegex":"href=\\"([^\\"]+)\\"","followDetail":true}',
+    rss: '配置示例：{"url":"https://example.com/feed.xml","followDetail":true}（也可填含 {query} 的 searchUrl）',
+    json: '配置示例：{"searchUrl":"https://example.com/api/search?q={query}","itemPath":"data.list","titlePath":"title","contentPath":"content","urlPath":"url","timePath":"publishedAt"}',
+    qqchannel: '配置示例：{"appId":"你的AppID","appSecret":"你的AppSecret","guildIds":["频道ID"],"channelIds":["子频道ID"]}（需官方机器人已加入频道并有消息权限）',
+  };
+  function resourceTypeLabel(t) { return RESOURCE_TYPE_LABELS[t] || t || '未知'; }
+  function updateResourceSourceHint() {
+    const typ = $('#resourceSourceType') ? $('#resourceSourceType').value : 'telegram';
+    const hint = $('#resourceSourceHint');
+    if (hint) hint.textContent = RESOURCE_SOURCE_HINTS[typ] || '';
+  }
+  function resourceMediaTags(m) {
+    if (!m) return '';
+    const tags = [];
+    if (m.resolution || m.quality) tags.push(m.resolution || m.quality);
+    if (m.platform) tags.push(m.platform);
+    if (m.hdr) tags.push(m.hdr);
+    if (m.videoCodec) tags.push(m.videoCodec);
+    if (m.audioTag) tags.push(m.audioTag);
+    if (m.releaseGroup) tags.push(m.releaseGroup);
+    if (m.season > 0) tags.push('S' + String(m.season).padStart(2, '0') + (m.episode > 0 ? 'E' + String(m.episode).padStart(2, '0') : ''));
+    if (m.year > 0) tags.push(String(m.year));
+    if (!tags.length) return '';
+    return `<span class="resource-media-tags">${tags.map(x => `<span class="badge">${esc(x)}</span>`).join('')}</span>`;
+  }
+  function renderResourceSources() {
+    const box = $('#resourceSourceList'); if (!box) return;
+    if (!state.resourceSources.length) {
+      box.innerHTML = '<div class="empty-state muted small" style="padding:12px">暂无来源，请在下方新增 Telegram 频道、资源网站、RSS/JSON 或 QQ 频道。</div>';
+      return;
+    }
+    box.innerHTML = state.resourceSources.map(s => {
+      const status = s.lastStatus === 'success' ? '同步成功' : (s.lastStatus === 'failed' ? '同步失败' : '');
+      return `<div class="resource-source-row">
+        <div><b>${esc(s.name)}</b> <span class="badge">${esc(resourceTypeLabel(s.type))}</span>
+          ${s.enabled ? '' : '<span class="badge partial">已停用</span>'}
+          <div class="muted small">${s.items || 0} 条索引 · 间隔 ${s.syncIntervalMinutes || 30} 分钟${s.lastSyncAt ? ' · 最近同步 ' + fmtTime(s.lastSyncAt) : ''}${status ? ' · ' + status : ''}${s.lastError ? ' · <span class="error-text">' + esc(s.lastError) + '</span>' : ''}</div>
+        </div>
+        <div class="resource-source-actions">
+          <button class="btn small ghost" type="button" data-resource-src-act="edit" data-id="${s.id}">编辑</button>
+          <button class="btn small ghost" type="button" data-resource-src-act="test" data-id="${s.id}">测试</button>
+          <button class="btn small ghost" type="button" data-resource-src-act="sync" data-id="${s.id}">立即同步</button>
+          <button class="btn small danger" type="button" data-resource-src-act="delete" data-id="${s.id}">删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  async function loadResourceSources() {
+    try {
+      state.resourceSources = (await api('/api/resource/sources')) || [];
+    } catch (err) {
+      state.resourceSources = [];
+      toast(err.message, true);
+    }
+    const sel = $('#resourceSourceFilter');
+    if (sel) {
+      const cur = String(state.resourceSourceFilter || 0);
+      sel.innerHTML = '<option value="0">全部来源</option>' + state.resourceSources.map(s => `<option value="${s.id}">${esc(s.name)}（${esc(resourceTypeLabel(s.type))}）</option>`).join('');
+      sel.value = Array.from(sel.options).some(o => o.value === cur) ? cur : '0';
+    }
+    renderResourceSources();
+  }
+  function resetResourceSourceForm() {
+    $('#resourceSourceId').value = '';
+    $('#resourceSourceFormTitle').textContent = '新增来源';
+    $('#resourceSourceName').value = '';
+    $('#resourceSourceType').value = 'telegram';
+    $('#resourceSourceInterval').value = 30;
+    $('#resourceSourceEnabled').checked = true;
+    $('#resourceSourceConfig').value = '';
+    $('#resourceSourceError').textContent = '';
+    updateResourceSourceHint();
+  }
+  function editResourceSource(id) {
+    const s = state.resourceSources.find(x => Number(x.id) === Number(id)); if (!s) return;
+    $('#resourceSourceId').value = s.id;
+    $('#resourceSourceFormTitle').textContent = '编辑来源 · ' + s.name;
+    $('#resourceSourceName').value = s.name || '';
+    $('#resourceSourceType').value = s.type || 'telegram';
+    $('#resourceSourceInterval').value = s.syncIntervalMinutes || 30;
+    $('#resourceSourceEnabled').checked = !!s.enabled;
+    $('#resourceSourceConfig').value = JSON.stringify(s.config || {}, null, 2);
+    $('#resourceSourceError').textContent = '';
+    updateResourceSourceHint();
+    const card = $('#resourceSourceConfig'); if (card && card.scrollIntoView) card.scrollIntoView({ block: 'nearest' });
+  }
+  on('#resourceSourcesBtn', 'click', async () => { await loadResourceSources(); showModal('resourceSourceModal'); });
+  on('#resourceSourceType', 'change', () => {
+    if (!$('#resourceSourceId').value) $('#resourceSourceConfig').value = '';
+    updateResourceSourceHint();
+  });
+  on('#resourceSourceResetBtn', 'click', resetResourceSourceForm);
+  on('#resourceSourceList', 'click', async e => {
+    const btn = e.target.closest('[data-resource-src-act]'); if (!btn) return;
+    const id = Number(btn.dataset.id), act = btn.dataset.resourceSrcAct;
+    const src = state.resourceSources.find(x => Number(x.id) === id);
+    if (act === 'edit') { editResourceSource(id); return; }
+    if (act === 'delete') {
+      const ok = await uiConfirm({ title: '删除资源来源', message: `确定删除来源「${src ? src.name : id}」？`, sub: '会同时清理该来源已索引的资源条目，不影响其他来源；删除后无法恢复。', confirmText: '删除来源', danger: true });
+      if (!ok) return;
+      try { await api(`/api/resource/sources/${id}`, { method: 'DELETE' }); toast('来源已删除'); if (Number($('#resourceSourceId').value) === id) resetResourceSourceForm(); await loadResourceSources(); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === 'test') {
+      try { const r = await api(`/api/resource/sources/${id}/test`, { method: 'POST' }); toast(r.message || '连接测试成功'); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === 'sync') {
+      try {
+        const r = await api(`/api/resource/sources/${id}/sync`, { method: 'POST' });
+        if (r.status === 'success') toast(`同步完成：抓取 ${r.fetched || 0} 条，新增 ${r.inserted || 0} 条`);
+        else toast('同步失败：' + (r.error || '未知错误'), true);
+        await loadResourceSources();
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+  on('#resourceSourceSaveBtn', 'click', async () => {
+    $('#resourceSourceError').textContent = '';
+    let cfg;
+    try {
+      const raw = $('#resourceSourceConfig').value.trim() || '{}';
+      cfg = JSON.parse(raw);
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('配置必须是 JSON 对象');
+    } catch (err) { $('#resourceSourceError').textContent = '配置 JSON 无效：' + err.message; return; }
+    const id = Number($('#resourceSourceId').value) || 0;
+    const payload = {
+      name: $('#resourceSourceName').value.trim(), type: $('#resourceSourceType').value,
+      enabled: $('#resourceSourceEnabled').checked,
+      syncIntervalMinutes: Math.max(1, Math.floor(Number($('#resourceSourceInterval').value)) || 30),
+      config: cfg,
+    };
+    if (!payload.name) { $('#resourceSourceError').textContent = '请输入来源名称'; return; }
+    try {
+      if (id) await api(`/api/resource/sources/${id}`, { method: 'PUT', body: payload });
+      else await api('/api/resource/sources', { method: 'POST', body: payload });
+      toast(id ? '来源已保存' : '来源已添加');
+      resetResourceSourceForm();
+      await loadResourceSources();
+    } catch (err) { $('#resourceSourceError').textContent = err.message; }
+  });
+  function resourceMediaSummary(it) { return resourceMediaTags(it.media); }
+  function renderResourceSearch(res) {
+    const box = $('#resourceResults'); if (!box) return;
+    const statsEl = $('#resourceSearchStats');
+    const stats = res.stats || [];
+    if (statsEl) {
+      statsEl.innerHTML = `共 ${res.total || 0} 条结果` + (stats.length ? ' · ' + stats.map(s => `${esc(s.sourceName)}: ${s.count || 0}${s.error ? '（失败：' + esc(s.error) + '）' : ''}`).join(' · ') : '');
+    }
+    const items = res.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-card">未找到对应的夸克分享资源。可尝试更换关键词、启用更多来源，或先同步 Telegram/QQ 频道。</div>';
+      return;
+    }
+    box.innerHTML = items.map((it, idx) => {
+      const sourceNames = (it.sources && it.sources.length ? it.sources.map(x => x.sourceName) : [it.sourceName || '未知来源']).filter(Boolean).join('、');
+      const pass = it.passcode ? `<span class="badge">提取码：${esc(it.passcode)}</span>` : '';
+      return `<div class="resource-card">
+        <div class="job-title">${esc(it.title || '未命名资源')} ${resourceMediaSummary(it)}</div>
+        <div class="job-meta">
+          <span>📡 ${esc(sourceNames || '未知来源')}</span>
+          ${it.publishedAt ? `<span>🕒 ${fmtTime(it.publishedAt)}</span>` : ''}
+          ${pass}
+        </div>
+        ${it.snippet ? `<div class="resource-snippet">${esc(it.snippet)}</div>` : ''}
+        <div class="resource-link-row"><span>🔗</span><a href="${esc(it.shareUrl)}" target="_blank" rel="noopener">${esc(it.shareUrl)}</a></div>
+        <div class="job-actions">
+          <button class="btn small ghost" type="button" data-resource-act="copy" data-index="${idx}">复制链接</button>
+          <button class="btn small primary" type="button" data-resource-act="share" data-index="${idx}">新建追更任务</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return; }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  async function runResourceSearch() {
+    const q = $('#resourceQuery').value.trim();
+    if (!q) { toast('请输入资源名称', true); return; }
+    const btn = $('#resourceSearchBtn'); btn.disabled = true; btn.textContent = '搜索中…';
+    $('#resourceResults').innerHTML = '<div class="empty-card">正在聚合搜索多个来源，请稍候…</div>';
+    try {
+      const sourceId = Number(($('#resourceSourceFilter') && $('#resourceSourceFilter').value) || 0);
+      const req = { query: q, limit: 100 };
+      if (sourceId > 0) req.sourceIds = [sourceId];
+      const res = await api('/api/resource/search', { method: 'POST', body: req });
+      state.resourceResults = res.items || [];
+      renderResourceSearch(res);
+    } catch (err) {
+      $('#resourceResults').innerHTML = `<div class="empty-card"><span class="error-text">${esc(err.message)}</span></div>`;
+    } finally { btn.disabled = false; btn.textContent = '搜索资源'; }
+  }
+  on('#resourceSearchBtn', 'click', runResourceSearch);
+  on('#resourceQuery', 'keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runResourceSearch(); } });
+  on('#resourceSourceFilter', 'change', () => { state.resourceSourceFilter = Number($('#resourceSourceFilter').value) || 0; if ($('#resourceQuery').value.trim()) runResourceSearch(); });
+  on('#resourceResults', 'click', async e => {
+    const btn = e.target.closest('[data-resource-act]'); if (!btn) return;
+    const it = state.resourceResults[Number(btn.dataset.index)]; if (!it) return;
+    if (btn.dataset.resourceAct === 'copy') {
+      const link = it.shareUrl + (it.passcode ? `?pwd=${encodeURIComponent(it.passcode)}` : '');
+      try { await copyToClipboard(link); toast('分享链接已复制'); } catch (err) { toast('复制失败：' + err.message, true); }
+    } else if (btn.dataset.resourceAct === 'share') {
+      await openShareModal(null, { name: it.title || '', shareUrl: it.shareUrl, passcode: it.passcode || '' });
+    }
+  });
+  on('#resourceSourceModal', 'change', e => { if (e.target && e.target.id === 'resourceSourceType') updateResourceSourceHint(); });
+
   // ---------- share modal + TMDB ----------
   async function fillTemplateSelect(selectedId) {
     const sel = $('#shareTemplateId'); if (!sel) return;
@@ -1244,13 +1462,14 @@
     sel.value = String(want);
     if (sel.value !== String(want)) sel.value = String(fallback);
   }
-  async function openShareModal(t) {
+  async function openShareModal(t, preset) {
+    const pre = preset || {};
     $('#shareModalTitle').textContent = t ? '编辑追更任务' : '新建追更任务';
     $('#shareId').value = t ? t.id : '';
     state.nameSuggested = '';
-    $('#shareName').value = t ? t.name : '';
-    $('#shareUrl').value = t ? t.shareUrl : '';
-    $('#sharePasscode').value = t ? (t.passcode || '') : '';
+    $('#shareName').value = t ? t.name : (pre.name || '');
+    $('#shareUrl').value = t ? t.shareUrl : (pre.shareUrl || '');
+    $('#sharePasscode').value = t ? (t.passcode || '') : (pre.passcode || '');
     $('#shareInterval').value = t ? t.intervalMinutes : 30;
     let initMode = t && t.triggerMode ? t.triggerMode : 'interval';
     let initCron = t ? (t.cron || '') : '0 */6 * * *';
@@ -1273,7 +1492,7 @@
     $('#shareMaxUpdateDays').value = t ? (t.maxUpdateDays || 10) : 10;
     $('#shareEnabled').checked = t ? t.enabled : true;
     $('#shareFormError').textContent = '';
-    $('#tmdbQuery').value = t ? (t.tmdbTitle || t.name || '') : '';
+    $('#tmdbQuery').value = t ? (t.tmdbTitle || t.name || '') : (pre.name || '');
     $('#tmdbYear').value = '';
     state.nameSuggested = '';
     initTagPanels();
@@ -1281,7 +1500,7 @@
     updateTempHint();
     initTmdbFromTask(t);
     updateTitleSourceHint();
-    initPicker(t ? t.shareUrl : '', t ? (t.passcode || '') : '', t ? t.selectedItems : [], currentShareAccountId());
+    initPicker(t ? t.shareUrl : (pre.shareUrl || ''), t ? (t.passcode || '') : (pre.passcode || ''), t ? t.selectedItems : [], currentShareAccountId());
     renderPickSummary();
     await fillShareQuarkAccounts(t ? t.quarkAccountId : 0);
     showModal('shareModal');
@@ -3023,6 +3242,7 @@
   });
 
   // ---------- boot ----------
+  resetResourceSourceForm();
   setShareView(state.shareView);
   initTagPanels();
   (async () => { try { await api('/api/me'); showApp(); } catch (_) { showLogin(); } })();

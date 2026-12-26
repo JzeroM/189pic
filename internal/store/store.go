@@ -567,6 +567,36 @@ CREATE TABLE IF NOT EXISTS transfer_snapshots (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transfer_snapshots_job ON transfer_snapshots(job_id, id DESC);
+CREATE TABLE IF NOT EXISTS resource_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config TEXT NOT NULL DEFAULT '{}',
+  sync_interval_minutes INTEGER NOT NULL DEFAULT 30,
+  last_sync_at INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resource_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL,
+  external_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  page_url TEXT NOT NULL DEFAULT '',
+  share_url TEXT NOT NULL,
+  share_id TEXT NOT NULL,
+  passcode TEXT NOT NULL DEFAULT '',
+  published_at INTEGER NOT NULL DEFAULT 0,
+  discovered_at INTEGER NOT NULL,
+  UNIQUE(source_id, external_id, share_id)
+);
+CREATE INDEX IF NOT EXISTS idx_resource_items_share ON resource_items(share_id);
+CREATE INDEX IF NOT EXISTS idx_resource_items_source ON resource_items(source_id, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_resource_items_published ON resource_items(published_at DESC, id DESC);
 `)
 	if err != nil {
 		return err

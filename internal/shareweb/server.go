@@ -23,6 +23,7 @@ import (
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/meta"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/resource"
 	"github.com/JzeroM/189pic/internal/share"
 	"github.com/JzeroM/189pic/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -33,12 +34,13 @@ var uiFS embed.FS
 
 // Server is the standalone share module HTTP server.
 type Server struct {
-	st      *store.Store
-	logs    *logx.Hub
-	manager *share.Manager
-	backup  *backup.Service
-	secret  []byte
-	mux     *http.ServeMux
+	st       *store.Store
+	logs     *logx.Hub
+	manager  *share.Manager
+	backup   *backup.Service
+	resource *resource.Service
+	secret   []byte
+	mux      *http.ServeMux
 
 	qmu            sync.Mutex
 	quark          *quark.Client
@@ -70,10 +72,12 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	s.ReloadQuark()
 	_ = st.EnsureBuiltinTemplates()
 	s.backup = backup.NewService(st, logs, backup.ModuleBench)
+	s.resource = resource.New(st)
 	s.manager = share.New(st, logs, s.Quark)
 	s.manager.SetAccountResolver(s.QuarkFor)
 	s.manager.SetOnCheck(func(id int64) { go s.reconcileShareCleanups(id, false) })
 	go s.cleanupLoop()
+	s.resource.StartScheduler()
 	s.routes()
 	return s
 }
@@ -271,6 +275,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/shares/{id}/stop", s.auth(s.stopShare))
 	s.mux.HandleFunc("POST /api/shares/{id}/reset", s.auth(s.resetShare))
 	s.mux.HandleFunc("POST /api/shares/{id}/complete", s.auth(s.completeShare))
+
+	s.mux.HandleFunc("GET /api/resource/sources", s.auth(s.listResourceSources))
+	s.mux.HandleFunc("POST /api/resource/sources", s.auth(s.createResourceSource))
+	s.mux.HandleFunc("PUT /api/resource/sources/{id}", s.auth(s.updateResourceSource))
+	s.mux.HandleFunc("DELETE /api/resource/sources/{id}", s.auth(s.deleteResourceSource))
+	s.mux.HandleFunc("POST /api/resource/sources/{id}/test", s.auth(s.testResourceSource))
+	s.mux.HandleFunc("POST /api/resource/sources/{id}/sync", s.auth(s.syncResourceSource))
+	s.mux.HandleFunc("POST /api/resource/search", s.auth(s.searchResources))
 
 	s.mux.HandleFunc("POST /api/rename/template/preview", s.auth(s.templatePreview))
 	s.mux.HandleFunc("POST /api/media/recognize", s.auth(s.recognizeMedia))
