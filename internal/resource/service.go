@@ -21,6 +21,25 @@ type Service struct {
 	// syncing prevents overlapping syncs for the same source.
 	syncing map[int64]bool
 	stopCh  chan struct{}
+	// proxyForType returns the proxy URL for a source type (empty = direct).
+	proxyForType func(sourceType string) string
+}
+
+// SetProxyResolver configures which source types use the global proxy.
+func (s *Service) SetProxyResolver(fn func(sourceType string) string) {
+	s.mu.Lock()
+	s.proxyForType = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) proxyFor(sourceType string) string {
+	s.mu.Lock()
+	fn := s.proxyForType
+	s.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(sourceType))
 }
 
 // New creates a resource service bound to a store.
@@ -191,7 +210,6 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 	if len(selected) == 0 {
 		return SearchResult{Items: []Item{}, Stats: []SourceStat{}}, nil
 	}
-	tokens := TokenizeQuery(query)
 	type sourceOutcome struct {
 		items []store.ResourceItem
 		count int
@@ -207,37 +225,13 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 			defer wg.Done()
 			subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			switch src.Type {
-			case TypeTelegram, TypeQQChannel:
-				items, err := s.searchIndexed(src.ID, tokens, limit)
-				if err != nil {
-					outcomes[idx].err = err.Error()
-					return
-				}
-				outcomes[idx].items = items
-				outcomes[idx].count = len(items)
-			case TypeHTML, TypeRSS, TypeJSON:
-				res, err := s.FetchSource(subCtx, src, FetchOptions{Query: query, Limit: limit, Now: time.Now()})
-				if err != nil {
-					// Fallback to cached local index when live query fails.
-					items, _ := s.searchIndexed(src.ID, tokens, limit)
-					if len(items) > 0 {
-						outcomes[idx].items = items
-						outcomes[idx].count = len(items)
-						outcomes[idx].err = err.Error()
-						return
-					}
-					outcomes[idx].err = err.Error()
-					return
-				}
-				if _, err := s.st.UpsertResourceItems(res.Items); err != nil {
-					outcomes[idx].err = err.Error()
-				}
-				outcomes[idx].items = res.Items
-				outcomes[idx].count = len(res.Items)
-			default:
-				outcomes[idx].err = "不支持的来源类型"
+			res, err := s.FetchSource(subCtx, src, FetchOptions{Query: query, Limit: limit, Now: time.Now()})
+			if err != nil {
+				outcomes[idx].err = err.Error()
+				return
 			}
+			outcomes[idx].items = res.Items
+			outcomes[idx].count = len(res.Items)
 		}()
 	}
 	wg.Wait()
@@ -321,35 +315,6 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 		items = items[:limit]
 	}
 	return SearchResult{Items: items, Stats: stats, Errors: errs, Total: len(items)}, nil
-}
-
-func (s *Service) searchIndexed(sourceID int64, tokens []string, limit int) ([]store.ResourceItem, error) {
-	items, err := s.st.SearchResourceItems([]int64{sourceID}, tokens, limit)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) > 0 || len(tokens) <= 1 {
-		return items, nil
-	}
-	// Fuzzy fallback: allow partial token matches when AND search is empty.
-	seen := map[int64]bool{}
-	out := make([]store.ResourceItem, 0)
-	for _, tok := range tokens {
-		part, err := s.st.SearchResourceItems([]int64{sourceID}, []string{tok}, limit)
-		if err != nil {
-			return nil, err
-		}
-		for _, it := range part {
-			if !seen[it.ID] {
-				seen[it.ID] = true
-				out = append(out, it)
-			}
-		}
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
 }
 
 // decodeConfig unmarshals a source config JSON.

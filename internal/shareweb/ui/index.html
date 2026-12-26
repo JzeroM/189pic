@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261250">
+<link rel="stylesheet" href="/style.css?v=20261252">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -264,14 +264,23 @@
         <div class="card">
           <div class="card-head">TMDB（本模块独立配置）</div>
           <label class="field"><span>TMDB API Key（v3 Key 或 v4 Bearer Token）</span><input id="tmdbApiKey" type="password" autocomplete="off" placeholder="v3 Key 或 v4 Token"></label>
+          <div class="row"><button id="saveTmdbBtn" class="btn primary">保存 TMDB</button><button id="testTmdbBtn" class="btn ghost">测试 TMDB</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head">网络代理</div>
+          <p class="muted small">仅在勾选的功能中生效；未勾选的功能及资源网站、RSS/Atom、JSON、QQ 频道始终直连。</p>
           <div class="form-grid">
-            <label class="field"><span>代理协议</span><select id="metaProxyProto"><option value="">不使用代理</option><option value="HTTP">HTTP</option><option value="HTTPS">HTTPS</option><option value="SOCKS5">SOCKS5</option></select></label>
-            <label class="field"><span>地址</span><input id="metaProxyHost" placeholder="127.0.0.1"></label>
-            <label class="field"><span>端口</span><input id="metaProxyPort" placeholder="7890"></label>
-            <label class="field"><span>用户名（可选）</span><input id="metaProxyUser"></label>
-            <label class="field"><span>密码（可选）</span><input id="metaProxyPass" type="password"></label>
+            <label class="field"><span>代理协议</span><select id="proxyProto"><option value="">不使用代理</option><option value="HTTP">HTTP</option><option value="HTTPS">HTTPS</option><option value="SOCKS5">SOCKS5</option></select></label>
+            <label class="field"><span>地址</span><input id="proxyHost" placeholder="127.0.0.1"></label>
+            <label class="field"><span>端口</span><input id="proxyPort" placeholder="7890"></label>
+            <label class="field"><span>用户名（可选）</span><input id="proxyUser"></label>
+            <label class="field"><span>密码（可选）</span><input id="proxyPass" type="password" autocomplete="new-password"></label>
           </div>
-          <div class="row"><button id="saveTmdbBtn" class="btn primary">保存</button><button id="testTmdbBtn" class="btn ghost">测试 TMDB</button></div>
+          <div class="row" style="margin-top:8px">
+            <label class="check"><input id="proxyUseTMDB" type="checkbox"><span>TMDB 使用代理</span></label>
+            <label class="check"><input id="proxyUseTelegram" type="checkbox"><span>Telegram 资源搜索使用代理</span></label>
+          </div>
+          <div class="row" style="margin-top:8px"><button id="saveProxyBtn" class="btn primary" type="button">保存代理配置</button></div>
         </div>
         <div class="card">
           <div class="card-head">全局定时（cron）</div>
@@ -675,13 +684,58 @@
             <option value="json">JSON API</option>
             <option value="qqchannel">QQ 频道（官方机器人）</option>
           </select></label>
-          <label class="field"><span>自动同步间隔（分钟）</span><input id="resourceSourceInterval" type="number" min="1" max="10080" value="30"></label>
           <label class="check"><input id="resourceSourceEnabled" type="checkbox" checked><span>启用来源</span></label>
-          <label class="field span2"><span>配置 JSON</span>
-            <textarea id="resourceSourceConfig" rows="8" spellcheck="false" placeholder='{}'></textarea>
-            <span id="resourceSourceHint" class="muted small"></span>
-          </label>
         </div>
+        <div id="resourceSourceFields" style="margin-top:10px">
+          <div class="form-grid" data-resource-fields="telegram">
+            <label class="field span2"><span>频道用户名或链接</span><input id="resTgChannel" placeholder="例如：jnjy_5 或 https://t.me/jnjy_5"></label>
+          </div>
+          <div data-resource-fields="html">
+            <div class="form-grid">
+              <label class="field span2"><span>搜索地址（支持 {query} 占位符）</span><input id="resHtmlSearchUrl" placeholder="https://example.com/search?q={query}"></label>
+              <label class="field"><span>结果区块正则（可选）</span><input id="resHtmlItemRegex" placeholder="&lt;article[^&gt;]*&gt;.*?&lt;/article&gt;"></label>
+              <label class="field"><span>标题正则（可选，第 1 个捕获组）</span><input id="resHtmlTitleRegex" placeholder="&lt;h2[^&gt;]*&gt;(.*?)&lt;/h2&gt;"></label>
+              <label class="field"><span>详情链接正则（可选，第 1 个捕获组）</span><input id="resHtmlLinkRegex" placeholder="href=&quot;([^&quot;]+)&quot;"></label>
+              <label class="field"><span>最多详情页数（可选）</span><input id="resHtmlMaxDetail" type="number" min="1" max="50" placeholder="10"></label>
+              <label class="check span2"><input id="resHtmlFollowDetail" type="checkbox" checked><span>结果中没有夸克链接时进入详情页提取</span></label>
+            </div>
+          </div>
+          <div data-resource-fields="rss">
+            <div class="form-grid">
+              <label class="field span2"><span>Feed 地址</span><input id="resRssUrl" placeholder="https://example.com/feed.xml"></label>
+              <label class="field span2"><span>搜索地址模板（可选，支持 {query}）</span><input id="resRssSearchUrl" placeholder="https://example.com/search?q={query}"></label>
+              <label class="check span2"><input id="resRssFollowDetail" type="checkbox" checked><span>条目中没有夸克链接时进入详情页提取</span></label>
+            </div>
+          </div>
+          <div data-resource-fields="json">
+            <div class="form-grid">
+              <label class="field span2"><span>请求地址（支持 {query} 占位符）</span><input id="resJsonSearchUrl" placeholder="https://example.com/api/search?q={query}"></label>
+              <label class="field"><span>结果数组路径</span><input id="resJsonItemPath" placeholder="data.list"></label>
+              <label class="field"><span>标题字段</span><input id="resJsonTitlePath" placeholder="title"></label>
+              <label class="field"><span>内容字段</span><input id="resJsonContentPath" placeholder="content"></label>
+              <label class="field"><span>链接字段</span><input id="resJsonUrlPath" placeholder="url"></label>
+              <label class="field"><span>时间字段</span><input id="resJsonTimePath" placeholder="publishedAt"></label>
+              <label class="check span2"><input id="resJsonFollowDetail" type="checkbox"><span>结果中没有夸克链接时进入详情页提取</span></label>
+            </div>
+          </div>
+          <div data-resource-fields="qqchannel">
+            <div class="form-grid">
+              <label class="field"><span>AppID</span><input id="resQqAppId" placeholder="QQ 开放平台机器人 AppID"></label>
+              <label class="field"><span>AppSecret</span><input id="resQqAppSecret" type="password" autocomplete="new-password" placeholder="留空保持已保存密钥"></label>
+              <label class="field"><span>频道 ID（多个换行或逗号分隔）</span><textarea id="resQqGuildIds" rows="2" placeholder="频道 ID"></textarea></label>
+              <label class="field"><span>子频道 ID（可选，多个换行或逗号分隔）</span><textarea id="resQqChannelIds" rows="2" placeholder="子频道 ID"></textarea></label>
+              <label class="field"><span>每频道拉取条数</span><input id="resQqLimit" type="number" min="1" max="100" value="50"></label>
+            </div>
+          </div>
+          <details class="resource-advanced" id="resourceAdvanced">
+            <summary>高级选项（可选）</summary>
+            <div class="form-grid">
+              <label class="field"><span>Cookie</span><input id="resHeaderCookie" autocomplete="off" placeholder="站点 Cookie（可选）"></label>
+              <label class="field"><span>User-Agent</span><input id="resHeaderUA" placeholder="自定义 User-Agent（可选）"></label>
+            </div>
+          </details>
+        </div>
+        <p id="resourceSourceHint" class="muted small"></p>
         <p id="resourceSourceError" class="error-text"></p>
         <div class="row" style="margin-top:8px">
           <button id="resourceSourceResetBtn" class="btn ghost small" type="button">清空 / 新增来源</button>
@@ -721,6 +775,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261249"></script>
+<script src="/app.js?v=20261251"></script>
 </body>
 </html>

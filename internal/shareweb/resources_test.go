@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/JzeroM/189pic/internal/store"
 )
 
 func TestResourceSourcesAPIMaskingAndSearch(t *testing.T) {
@@ -68,10 +70,6 @@ func TestResourceSourcesAPIMaskingAndSearch(t *testing.T) {
 		t.Fatalf("create tg source = %d %s", rec.Code, rec.Body.String())
 	}
 	tgID := int64(body["id"].(float64))
-	rec, body = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/resource/sources/%d/sync", tgID), ``, ck)
-	if rec.Code != http.StatusOK || body["status"] != "success" || body["inserted"].(float64) != 1 {
-		t.Fatalf("sync tg = %d %s", rec.Code, rec.Body.String())
-	}
 	rec, body = doJSONTest(t, handler, "POST", "/api/resource/sources", fmt.Sprintf(`{
 		"name":"资源站","type":"html","enabled":true,"syncIntervalMinutes":30,
 		"config":{"searchUrl":%q,"itemRegex":"<article class=\"item\">.*?</article>","linkRegex":"href=\"([^\"]+)\"","followDetail":true}
@@ -79,6 +77,7 @@ func TestResourceSourcesAPIMaskingAndSearch(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create html source = %d %s", rec.Code, rec.Body.String())
 	}
+	// Direct live search works without any prior sync/local index.
 	rec, body = doJSONTest(t, handler, "POST", "/api/resource/search", `{"query":"沙丘 2021"}`, ck)
 	if rec.Code != http.StatusOK || body["total"].(float64) != 2 {
 		t.Fatalf("search api = %d %s", rec.Code, rec.Body.String())
@@ -106,10 +105,17 @@ func TestResourceSearchUIStatic(t *testing.T) {
 	for _, want := range []string{
 		`data-view="resources"`, `id="view-resources"`, `id="resourceQuery"`, `id="resourceSourceFilter"`,
 		`id="resourceSearchBtn"`, `id="resourceSourcesBtn"`, `id="resourceSourceModal"`, `id="resourceSourceList"`,
-		`id="resourceSourceConfig"`, `id="resourceSourceSaveBtn"`, "资源搜索", "来源管理",
+		`id="resTgChannel"`, `id="resHtmlSearchUrl"`, `id="resRssUrl"`, `id="resJsonSearchUrl"`, `id="resQqAppId"`,
+		`id="resourceSourceSaveBtn"`, "资源搜索", "来源管理",
+		`id="proxyProto"`, `id="proxyHost"`, `id="proxyUseTMDB"`, `id="proxyUseTelegram"`, `id="saveProxyBtn"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("workbench index missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`id="resourceSourceConfig"`, `id="resourceSourceInterval"`, "metaProxyProto", "metaProxyHost"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("workbench index must not contain %q", unwanted)
 		}
 	}
 	js, err := uiFS.ReadFile("ui/app.js")
@@ -120,9 +126,82 @@ func TestResourceSearchUIStatic(t *testing.T) {
 		"loadResourceSources", "renderResourceSources", "runResourceSearch", "renderResourceSearch",
 		"/api/resource/sources", "/api/resource/search", "data-resource-act", "data-resource-src-act",
 		"resourceSourceModal", "openShareModal(null, { name: it.title", "copyToClipboard", "RESOURCE_SOURCE_HINTS",
+		"buildResourceSourceConfig", "validateResourceSource", "splitResourceList", "proxyUseTMDB", "proxyUseTelegram", "saveProxyBtn",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
 		}
+	}
+	for _, unwanted := range []string{"resourceSourceConfig", "resourceSourceInterval", "data-resource-src-act=\"sync\"", "先同步 Telegram/QQ"} {
+		if strings.Contains(string(js), unwanted) {
+			t.Fatalf("workbench app.js must not contain %q", unwanted)
+		}
+	}
+}
+
+func TestResourceProxySettingsAndScope(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	// Default proxy settings returned.
+	rec, body := doJSONTest(t, handler, "GET", "/api/settings", ``, ck)
+	if rec.Code != http.StatusOK || body["proxy"] == nil {
+		t.Fatalf("settings proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	// Save global proxy with TMDB and Telegram scopes.
+	rec, body = doJSONTest(t, handler, "PUT", "/api/settings", `{"proxy":{"url":"http://127.0.0.1:7890","useForTMDB":true,"useForTelegram":true}}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, body = doJSONTest(t, handler, "GET", "/api/settings", ``, ck)
+	pm, _ := body["proxy"].(map[string]any)
+	if pm["url"] != "http://127.0.0.1:7890" || pm["useForTMDB"] != true || pm["useForTelegram"] != true {
+		t.Fatalf("proxy settings = %v", pm)
+	}
+	if srv.resourceProxyFor("telegram") != "http://127.0.0.1:7890" {
+		t.Fatalf("telegram proxy = %q", srv.resourceProxyFor("telegram"))
+	}
+	for _, typ := range []string{"html", "rss", "json", "qqchannel"} {
+		if got := srv.resourceProxyFor(typ); got != "" {
+			t.Fatalf("%s must stay direct, got proxy %q", typ, got)
+		}
+	}
+	if err := st.UpdateConfig(func(c *store.Config) { c.TMDBAPIKey = "key" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.tmdb(); got == nil || got.ProxyURL() != "http://127.0.0.1:7890" {
+		t.Fatalf("tmdb proxy = %+v", got)
+	}
+	// Unchecking scopes makes both direct but keeps URL.
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"proxy":{"url":"http://127.0.0.1:7890","useForTMDB":false,"useForTelegram":false}}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save proxy scopes = %d", rec.Code)
+	}
+	if srv.resourceProxyFor("telegram") != "" {
+		t.Fatal("telegram proxy should be off")
+	}
+	if got := srv.tmdb(); got == nil || got.ProxyURL() != "" {
+		t.Fatalf("tmdb proxy should be off: %+v", got)
+	}
+	// Invalid proxy format/scheme rejected.
+	if rec, _ := doJSONTest(t, handler, "PUT", "/api/settings", `{"proxy":{"url":"ftp://127.0.0.1:21"}}`, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad proxy scheme = %d", rec.Code)
+	}
+	if rec, _ := doJSONTest(t, handler, "PUT", "/api/settings", `{"proxy":{"url":"not a url"}}`, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad proxy url = %d", rec.Code)
+	}
+	// Legacy metaProxy PUT still migrates to global proxy + TMDB scope.
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"metaProxy":"http://127.0.0.1:8888"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy metaProxy = %d %s", rec.Code, rec.Body.String())
+	}
+	cfg := st.Config()
+	if cfg.Proxy.URL != "http://127.0.0.1:8888" || !cfg.Proxy.UseForTMDB || cfg.Proxy.UseForTelegram || cfg.MetaProxy != "" {
+		t.Fatalf("legacy proxy config = %+v metaProxy=%q", cfg.Proxy, cfg.MetaProxy)
+	}
+	// Backend source validation returns friendly errors for required fields.
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"html","config":{}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "搜索地址") {
+		t.Fatalf("html required validation = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"qqchannel","config":{"appId":"a"}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "AppSecret") {
+		t.Fatalf("qq required validation = %d %s", rec.Code, rec.Body.String())
 	}
 }

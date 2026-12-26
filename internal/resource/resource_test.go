@@ -82,6 +82,61 @@ func TestFetchTelegramPublicChannel(t *testing.T) {
 	}
 }
 
+func TestFetchTelegramDirectSearchQuery(t *testing.T) {
+	var gotPath, gotQ string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQ = r.URL.Path, r.URL.Query().Get("q")
+		_, _ = io.WriteString(w, `<div class="tgme_widget_message" data-post="jnjy_5/15990">
+<div class="tgme_widget_message_text js-message_text">【原盘】 大红灯笼高高挂 (1991) 1080P REMUX 链接：<a href="https://pan.quark.cn/s/dfb06155a08d">https://pan.quark.cn/s/dfb06155a08d</a></div>
+<time datetime="2026-01-02T03:04:05+00:00"></time></div>`)
+	}))
+	defer srv.Close()
+	svc := New(nil)
+	cfg, _ := json.Marshal(map[string]any{"channel": "jnjy_5", "baseUrl": srv.URL, "maxPages": 1})
+	src := store.ResourceSource{ID: 1, Name: "TG", Type: TypeTelegram, Config: string(cfg)}
+	res, err := svc.FetchSource(context.Background(), src, FetchOptions{Query: "大红灯笼高高挂", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/s/jnjy_5" || gotQ != "大红灯笼高高挂" {
+		t.Fatalf("request = %s q=%q", gotPath, gotQ)
+	}
+	if len(res.Items) != 1 || res.Items[0].ShareID != "dfb06155a08d" || res.Items[0].ExternalID != "tg:jnjy_5/15990" {
+		t.Fatalf("search items = %+v", res.Items)
+	}
+	if !strings.Contains(res.Items[0].Title, "大红灯笼高高挂") {
+		t.Fatalf("title = %q", res.Items[0].Title)
+	}
+}
+
+func TestTelegramProxyScopeAndWebsiteDirect(t *testing.T) {
+	proxyHits := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		_, _ = io.WriteString(w, `<div class="tgme_widget_message" data-post="demo/1"><div class="tgme_widget_message_text js-message_text">沙丘 https://pan.quark.cn/s/proxied</div></div>`)
+	}))
+	defer proxy.Close()
+	directHits := 0
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits++
+		_, _ = io.WriteString(w, `<html><body>沙丘 https://pan.quark.cn/s/direct1</body></html>`)
+	}))
+	defer direct.Close()
+	svc := New(nil)
+	svc.SetProxyResolver(func(sourceType string) string { return proxy.URL })
+	tgCfg, _ := json.Marshal(map[string]any{"channel": "demo", "baseUrl": "http://t.me", "maxPages": 1})
+	tgRes, err := svc.FetchSource(context.Background(), store.ResourceSource{ID: 1, Type: TypeTelegram, Config: string(tgCfg)}, FetchOptions{Query: "沙丘"})
+	if err != nil || len(tgRes.Items) != 1 || proxyHits == 0 {
+		t.Fatalf("tg proxy fetch = %+v hits=%d err=%v", tgRes.Items, proxyHits, err)
+	}
+	before := proxyHits
+	htmlCfg, _ := json.Marshal(map[string]any{"searchUrl": direct.URL + "/search?q={query}"})
+	htmlRes, err := svc.FetchSource(context.Background(), store.ResourceSource{ID: 2, Type: TypeHTML, Config: string(htmlCfg)}, FetchOptions{Query: "沙丘"})
+	if err != nil || len(htmlRes.Items) != 1 || directHits == 0 || proxyHits != before {
+		t.Fatalf("website must stay direct: items=%+v direct=%d proxy=%d err=%v", htmlRes.Items, directHits, proxyHits, err)
+	}
+}
+
 func TestFetchHTMLWithDetailAndQueryTemplate(t *testing.T) {
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +246,10 @@ func TestFetchQQChannelOfficialBot(t *testing.T) {
 	if res.Items[1].ShareID != "qq2" || res.Items[1].ExternalID != "qq:C2:m2" {
 		t.Fatalf("qq item1 = %+v", res.Items[1])
 	}
+	filtered, err := svc.FetchSource(context.Background(), src, FetchOptions{Query: "沙丘", Now: time.Unix(1700000000, 0)})
+	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].ShareID != "qq1" {
+		t.Fatalf("qq filtered = %+v err=%v", filtered.Items, err)
+	}
 }
 
 func TestServiceSyncSearchDedupeAndPartialFailure(t *testing.T) {
@@ -223,10 +282,7 @@ func TestServiceSyncSearchDedupeAndPartialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := New(st)
-	out, err := svc.SyncSource(context.Background(), tgID)
-	if err != nil || out.Status != "success" || out.Inserted != 1 {
-		t.Fatalf("sync = %+v err=%v", out, err)
-	}
+	// Search directly without sync/local index.
 	res, err := svc.Search(context.Background(), SearchRequest{Query: "沙丘 2021"})
 	if err != nil {
 		t.Fatal(err)

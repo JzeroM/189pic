@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -77,9 +78,22 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	s.manager.SetAccountResolver(s.QuarkFor)
 	s.manager.SetOnCheck(func(id int64) { go s.reconcileShareCleanups(id, false) })
 	go s.cleanupLoop()
-	s.resource.StartScheduler()
+	s.resource.SetProxyResolver(s.resourceProxyFor)
 	s.routes()
 	return s
+}
+
+// resourceProxyFor returns the global proxy for a source type. Only Telegram
+// resource search currently supports the proxy; all other sources stay direct.
+func (s *Server) resourceProxyFor(sourceType string) string {
+	if sourceType != resource.TypeTelegram {
+		return ""
+	}
+	cfg := s.st.Config()
+	if cfg.Proxy.UseForTelegram {
+		return cfg.Proxy.URL
+	}
+	return ""
 }
 
 // BackupService exposes the backup service to the process entrypoint.
@@ -183,7 +197,11 @@ func (s *Server) tmdb() *meta.TMDBClient {
 	if key == "" {
 		return nil
 	}
-	c := meta.NewTMDBClient(key, cfg.MetaProxy)
+	proxy := ""
+	if cfg.Proxy.UseForTMDB {
+		proxy = cfg.Proxy.URL
+	}
+	c := meta.NewTMDBClient(key, proxy)
 	if s.tmdbBase != "" {
 		c.SetBase(s.tmdbBase)
 	}
@@ -416,11 +434,33 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 
 // --- settings ---
 
+func validateProxyURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", errors.New("代理地址格式无效，应为 http://host:port 或 socks5://host:port")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5":
+	default:
+		return "", errors.New("代理协议仅支持 http、https、socks5")
+	}
+	return raw, nil
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"tmdbApiKey":  cfg.TMDBAPIKey,
-		"metaProxy":   cfg.MetaProxy,
+		"tmdbApiKey": cfg.TMDBAPIKey,
+		"proxy": map[string]any{
+			"url":            cfg.Proxy.URL,
+			"useForTMDB":     cfg.Proxy.UseForTMDB,
+			"useForTelegram": cfg.Proxy.UseForTelegram,
+		},
+		"metaProxy":   cfg.Proxy.URL,
 		"globalCron":  cfg.GlobalCron,
 		"washBytes":   normalizeWashBytes(cfg.WashBytes),
 		"defaultExts": "mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso",
@@ -431,6 +471,11 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TMDBAPIKey *string `json:"tmdbApiKey"`
 		MetaProxy  *string `json:"metaProxy"`
+		Proxy      *struct {
+			URL            string `json:"url"`
+			UseForTMDB     bool   `json:"useForTMDB"`
+			UseForTelegram bool   `json:"useForTelegram"`
+		} `json:"proxy"`
 		GlobalCron *string `json:"globalCron"`
 		WashBytes  *int64  `json:"washBytes"`
 	}
@@ -438,6 +483,25 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := s.st.Config()
+	var newProxy store.ProxyConfig
+	hasProxy := false
+	if req.Proxy != nil {
+		u, err := validateProxyURL(req.Proxy.URL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		newProxy = store.ProxyConfig{URL: u, UseForTMDB: req.Proxy.UseForTMDB, UseForTelegram: req.Proxy.UseForTelegram}
+		hasProxy = true
+	} else if req.MetaProxy != nil {
+		u, err := validateProxyURL(*req.MetaProxy)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		newProxy = store.ProxyConfig{URL: u, UseForTMDB: u != "", UseForTelegram: false}
+		hasProxy = true
+	}
 	globalCronChanged := false
 	if req.GlobalCron != nil {
 		expr := strings.TrimSpace(*req.GlobalCron)
@@ -456,8 +520,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		if req.TMDBAPIKey != nil {
 			c.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
 		}
-		if req.MetaProxy != nil {
-			c.MetaProxy = strings.TrimSpace(*req.MetaProxy)
+		if hasProxy {
+			c.Proxy = newProxy
+			c.MetaProxy = ""
 		}
 		if req.GlobalCron != nil {
 			c.GlobalCron = *req.GlobalCron

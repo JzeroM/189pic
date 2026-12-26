@@ -20,7 +20,6 @@ type webConfig struct {
 	URL          string            `json:"url,omitempty"`
 	SearchURL    string            `json:"searchUrl,omitempty"`
 	Headers      map[string]string `json:"headers,omitempty"`
-	Proxy        string            `json:"proxy,omitempty"`
 	ItemPath     string            `json:"itemPath,omitempty"`
 	TitlePath    string            `json:"titlePath,omitempty"`
 	ContentPath  string            `json:"contentPath,omitempty"`
@@ -67,7 +66,7 @@ func (s *Service) fetchHTML(ctx context.Context, src store.ResourceSource, opts 
 	if reqURL == "" {
 		return Result{}, fmt.Errorf("HTML 来源缺少 url 或 searchUrl")
 	}
-	client, err := newHTTPClient(cfg.Proxy)
+	client, err := newHTTPClient("")
 	if err != nil {
 		return Result{}, err
 	}
@@ -158,7 +157,7 @@ func (s *Service) fetchHTML(ctx context.Context, src store.ResourceSource, opts 
 			links := ExtractShareLinks(block + " " + html.UnescapeString(block))
 			if len(links) == 0 && cfg.FollowDetail && pageURL != "" && details < maxDetail {
 				details++
-				dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, cfg.Proxy)
+				dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, "")
 				if len(dl) > 0 {
 					if dt != "" {
 						title = dt
@@ -213,7 +212,7 @@ func (s *Service) fetchHTML(ctx context.Context, src store.ResourceSource, opts 
 			}
 			seen[pageURL] = true
 			followed++
-			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, cfg.Proxy)
+			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, "")
 			if len(dl) == 0 {
 				continue
 			}
@@ -351,7 +350,7 @@ func (s *Service) fetchRSS(ctx context.Context, src store.ResourceSource, opts F
 	if reqURL == "" {
 		return Result{}, fmt.Errorf("RSS 来源缺少 url")
 	}
-	client, err := newHTTPClient(cfg.Proxy)
+	client, err := newHTTPClient("")
 	if err != nil {
 		return Result{}, err
 	}
@@ -388,7 +387,7 @@ func (s *Service) fetchRSS(ctx context.Context, src store.ResourceSource, opts F
 		links := ExtractShareLinks(rawText + " " + pageURL + " " + stripForRSS(rawText))
 		if len(links) == 0 && cfg.FollowDetail && pageURL != "" && details < maxDetail && strings.HasPrefix(pageURL, "http") {
 			details++
-			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, cfg.Proxy)
+			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, "")
 			if len(dl) > 0 {
 				if dt != "" {
 					title = dt
@@ -493,7 +492,7 @@ func (s *Service) fetchJSON(ctx context.Context, src store.ResourceSource, opts 
 	if reqURL == "" {
 		return Result{}, fmt.Errorf("JSON 来源缺少 url 或 searchUrl")
 	}
-	client, err := newHTTPClient(cfg.Proxy)
+	client, err := newHTTPClient("")
 	if err != nil {
 		return Result{}, err
 	}
@@ -553,7 +552,7 @@ func (s *Service) fetchJSON(ctx context.Context, src store.ResourceSource, opts 
 		}
 		if len(links) == 0 && cfg.FollowDetail && pageURL != "" && details < maxDetail && strings.HasPrefix(pageURL, "http") {
 			details++
-			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, cfg.Proxy)
+			dt, dc, dl := s.fetchDetailHTML(ctx, client, reqURL, pageURL, cfg.Headers, "")
 			if len(dl) > 0 {
 				if dt != "" {
 					title = dt

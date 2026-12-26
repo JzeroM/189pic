@@ -17,7 +17,6 @@ type telegramConfig struct {
 	Channel  string            `json:"channel"`
 	MaxPages int               `json:"maxPages,omitempty"`
 	BaseURL  string            `json:"baseUrl,omitempty"`
-	Proxy    string            `json:"proxy,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
 }
 
@@ -46,7 +45,7 @@ func (s *Service) fetchTelegram(ctx context.Context, src store.ResourceSource, o
 	if !reTGChannel.MatchString(channel) {
 		return Result{}, fmt.Errorf("Telegram 频道用户名无效（仅支持公开频道字母数字下划线）: %q", cfg.Channel)
 	}
-	client, err := newHTTPClient(cfg.Proxy)
+	client, err := newHTTPClient(s.proxyFor(TypeTelegram))
 	if err != nil {
 		return Result{}, err
 	}
@@ -72,10 +71,18 @@ func (s *Service) fetchTelegram(ctx context.Context, src store.ResourceSource, o
 	if now.IsZero() {
 		now = time.Now()
 	}
+	query := strings.TrimSpace(opts.Query)
 	for page := 0; page < maxPages; page++ {
 		u := base + "/s/" + url.PathEscape(channel)
+		params := url.Values{}
+		if query != "" {
+			params.Set("q", query)
+		}
 		if before > 0 {
-			u += "?before=" + strconv.FormatInt(before, 10)
+			params.Set("before", strconv.FormatInt(before, 10))
+		}
+		if encoded := params.Encode(); encoded != "" {
+			u += "?" + encoded
 		}
 		raw, status, err := s.doRequest(ctx, client, "GET", u, headers, nil)
 		if err != nil {

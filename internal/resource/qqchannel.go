@@ -20,7 +20,6 @@ type qqConfig struct {
 	GuildIDs   []string `json:"guildIds,omitempty"`
 	ChannelIDs []string `json:"channelIds,omitempty"`
 	Limit      int      `json:"limit,omitempty"`
-	Proxy      string   `json:"proxy,omitempty"`
 }
 
 func (s *Service) fetchQQToken(ctx context.Context, cfg qqConfig, proxy string) (string, error) {
@@ -61,11 +60,11 @@ func (s *Service) fetchQQChannel(ctx context.Context, src store.ResourceSource, 
 	if err := decodeConfig(src, &cfg); err != nil {
 		return Result{}, err
 	}
-	client, err := newHTTPClient(cfg.Proxy)
+	client, err := newHTTPClient("")
 	if err != nil {
 		return Result{}, err
 	}
-	token, err := s.fetchQQToken(ctx, cfg, cfg.Proxy)
+	token, err := s.fetchQQToken(ctx, cfg, "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -176,6 +175,9 @@ func (s *Service) fetchQQChannel(ctx context.Context, src store.ResourceSource, 
 				ts = now.Unix()
 			}
 			title := TitleFromText(content, src.Name)
+			if strings.TrimSpace(opts.Query) != "" && !matchQuery(content+" "+allText, opts.Query) {
+				continue
+			}
 			for _, lk := range links {
 				out = append(out, store.ResourceItem{
 					SourceID: src.ID, ExternalID: "qq:" + chID + ":" + msgID,

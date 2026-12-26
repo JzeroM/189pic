@@ -260,3 +260,24 @@ func TestResourceSourcesAndItemsStore(t *testing.T) {
 		t.Fatalf("delete missing source err=%v", err)
 	}
 }
+
+func TestProxyConfigLegacyMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT OR REPLACE INTO settings(k, v) VALUES('config', ?)`, `{"metaProxy":"http://127.0.0.1:7890"}`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := st.Config()
+	if cfg.Proxy.URL != "http://127.0.0.1:7890" || !cfg.Proxy.UseForTMDB || cfg.Proxy.UseForTelegram || cfg.MetaProxy != "" {
+		t.Fatalf("migrated proxy = %+v metaProxy=%q", cfg.Proxy, cfg.MetaProxy)
+	}
+}

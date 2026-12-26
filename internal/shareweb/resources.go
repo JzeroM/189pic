@@ -109,6 +109,43 @@ func resourceSourceView(src store.ResourceSource, count int) resource.SourceView
 	return view
 }
 
+func validateResourceSourceConfig(typ string, cfg map[string]any) error {
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := cfg[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	switch typ {
+	case resource.TypeTelegram:
+		if str("channel") == "" {
+			return errors.New("请填写 Telegram 频道用户名或链接")
+		}
+	case resource.TypeHTML:
+		if str("searchUrl", "url") == "" {
+			return errors.New("请填写资源网站搜索地址")
+		}
+	case resource.TypeRSS:
+		if str("url", "searchUrl") == "" {
+			return errors.New("请填写 Feed 地址或搜索地址模板")
+		}
+	case resource.TypeJSON:
+		if str("searchUrl", "url") == "" {
+			return errors.New("请填写 JSON 接口请求地址")
+		}
+	case resource.TypeQQChannel:
+		if str("appId") == "" {
+			return errors.New("请填写 QQ 机器人 AppID")
+		}
+		if str("appSecret") == "" {
+			return errors.New("请填写 QQ 机器人 AppSecret")
+		}
+	}
+	return nil
+}
+
 func (s *Server) resourceSourceInput(r *http.Request, id int64) (*store.ResourceSource, error) {
 	var in struct {
 		Name                string          `json:"name"`
@@ -145,6 +182,9 @@ func (s *Server) resourceSourceInput(r *http.Request, id int64) (*store.Resource
 		oldCfg := map[string]any{}
 		_ = json.Unmarshal([]byte(old.Config), &oldCfg)
 		cfgObj = restoreMaskedAny(oldCfg, cfgObj).(map[string]any)
+	}
+	if err := validateResourceSourceConfig(typ, cfgObj); err != nil {
+		return nil, err
 	}
 	raw, err := json.Marshal(cfgObj)
 	if err != nil {

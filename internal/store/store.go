@@ -30,6 +30,13 @@ const (
 // the same value (the env var used to be unbounded).
 const MaxConnLimit = 128
 
+// ProxyConfig is the workbench global network proxy configuration.
+type ProxyConfig struct {
+	URL            string `json:"url"`
+	UseForTMDB     bool   `json:"useForTMDB"`
+	UseForTelegram bool   `json:"useForTelegram"`
+}
+
 // Config is the persisted application configuration.
 type Config struct {
 	AdminPasswordHash string          `json:"adminPasswordHash"`
@@ -74,9 +81,13 @@ type Config struct {
 	DoubanCookie string `json:"doubanCookie"`
 	// TMDBAPIKey is an optional TMDB key (v3 api_key or v4 bearer token).
 	TMDBAPIKey string `json:"tmdbAPIKey"`
-	// MetaProxy is an optional proxy URL for TMDB lookups (used by the
-	// standalone share module's own settings database).
+	// MetaProxy is the legacy TMDB-only proxy field. New configs use Proxy;
+	// loadConfig migrates a non-empty legacy value to Proxy (TMDB scope on).
 	MetaProxy string `json:"metaProxy"`
+	// Proxy is the workbench global network proxy. Only selected features use
+	// it (currently TMDB and Telegram resource search); all other requests
+	// stay direct.
+	Proxy ProxyConfig `json:"proxy"`
 	// IntegrationToken authenticates /api/integration/v1/* on the transfer
 	// module. TransferURL / TransferToken are the share module's connection
 	// settings for that API (separate databases, same struct).
@@ -649,6 +660,11 @@ func (s *Store) loadConfig() error {
 	}
 	if s.cfg.BackupWebDAV.IntervalMinutes <= 0 {
 		s.cfg.BackupWebDAV.IntervalMinutes = 1440
+	}
+	if strings.TrimSpace(s.cfg.Proxy.URL) == "" && strings.TrimSpace(s.cfg.MetaProxy) != "" {
+		s.cfg.Proxy.URL = strings.TrimSpace(s.cfg.MetaProxy)
+		s.cfg.Proxy.UseForTMDB = true
+		s.cfg.MetaProxy = ""
 	}
 	return nil
 }

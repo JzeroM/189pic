@@ -84,7 +84,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - `external_progress` 表按 `external_id` 保存追更任务上报的进度；任务勾选 `external_gate` 时，传输模块不再在 CAS 后删除源文件。
 - 收到 `complete` 上报后，转存模块 trigger 传输模块受控清理：只删除 `done` 表中存在且大小/修改时间匹配的源视频，再自底向上删除无视频/无子目录的文件夹；源任务根目录永不删除。
 - 旧版豆瓣/TMDB 元数据识别与季完结门控已从传输模块移除；普通任务只保留 CAS 后删除源与逐层删空目录的确定性行为。
-- 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key/代理配置保存在转存模块自己的数据库。
+- 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key 保存在转存模块自己的数据库；网络代理独立为全局 `Config.Proxy`（`url`、`useForTMDB`、`useForTelegram`），仅 TMDB 与 Telegram 资源搜索按勾选使用，旧 `metaProxy` 在加载时自动迁移为全局代理并开启 TMDB 勾选，网站/QQ 资源来源始终直连。
 
 ## 转存追更与批量重命名
 
@@ -124,7 +124,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - 传输快照：`transfer_snapshots` 表仅在运行有成功传输文件（`run.OK > 0`）时保存不可变快照（任务配置、运行汇总、文件明细 JSON + 摘要字段）；失败/取消/仅跳过/空运行不生成快照；`DeleteJob` 保留已有快照且不再合成删除前配置快照。集成接口 `GET /api/integration/v1/snapshots`、`GET/DELETE /api/integration/v1/snapshots/{id}`、`POST /api/integration/v1/snapshots/batch-delete`（`ids` 批量删除）；工作台代理 `/api/transfer/snapshots`（指定节点或全部节点聚合并附带 nodeId/nodeName）、详情/单条删除与 `POST /api/transfer/snapshots/batch-delete`（按 nodeId 分组并发批量删除，返回逐节点结果），工作台「传输快照」页签支持节点筛选、查看详情、导出 JSON、单选/全选多选、带统一确认弹窗的单条与批量删除。
 - 模板可选开关：`rename_templates.enabled` 默认 0（存量迁移一次性默认取消勾选），`PUT /api/templates/{id}/enabled` 允许内置与自定义模板切换；内置内容仍不可编辑/删除；新建追更任务仅可选 `enabled=1` 模板，编辑已有任务保留已停用的原模板引用（服务端拒绝新建/切换至停用模板）。
 
-- 聚合资源搜索：`internal/resource` 提供 `Source`/`Item`/`Provider` 抽象与 `Service.Search/SyncSource`，支持 `telegram`（公开频道 `t.me/s/{channel}` 增量分页、本地索引）、`html`/`rss`/`json`（搜索 URL `{query}` 模板、正则/JSON 路径与详情页二次提取）、`qqchannel`（官方机器人 `bots.qq.com/app/getAppAccessToken` + `api.sgroup.qq.com` 频道消息拉取）。`resource_sources` 保存来源配置与同步状态，`resource_items` 按 `(source_id, external_id, share_id)` 去重索引并建立发布时间/分享 ID 索引；搜索并发查询、单来源失败隔离并返回部分成功统计，夸克分享 ID 全局去重并合并多来源；配置中的 secret/password/token/cookie/authorization 字段 API 脱敏且编辑保存时保留原值。接口：`GET/POST /api/resource/sources`、`PUT/DELETE /api/resource/sources/{id}`、`POST /api/resource/sources/{id}/test|sync`、`POST /api/resource/search`；后台调度每分钟检查到期启用来源，工作台「资源搜索」页签提供来源管理、筛选、复制链接与「新建追更任务」预填。
+- 聚合资源搜索：`internal/resource` 提供 `Source`/`Item`/`Provider` 抽象与 `Service.Search`，搜索全部实时请求来源、不再依赖本地索引或先同步：`telegram` 直接请求 `t.me/s/{channel}?q={query}` 解析历史消息，`html`/`rss`/`json` 使用搜索 URL `{query}` 模板、正则/JSON 路径与详情页二次提取，`qqchannel` 通过官方机器人 `bots.qq.com/app/getAppAccessToken` + `api.sgroup.qq.com` 拉取频道最近消息并按关键词过滤。搜索并发查询、单来源失败隔离并返回部分成功统计，夸克分享 ID 全局去重并合并多来源；`Service.SetProxyResolver` 仅让 Telegram 来源按全局代理勾选使用代理，HTML/RSS/JSON 与 QQ 频道始终直连；凭据字段 API 脱敏且编辑保存时保留原值。`resource_sources` 保存来源配置（兼容存量 JSON，旧 `resource_items` 表保留但搜索不依赖）；接口：`GET/POST /api/resource/sources`、`PUT/DELETE /api/resource/sources/{id}`、`POST /api/resource/sources/{id}/test`、`POST /api/resource/search`；工作台「资源搜索」页签提供按类型动态表单（无需手填 JSON）、来源管理、筛选、复制链接与「新建追更任务」预填。
 - 工作台主题：`internal/shareweb/ui/index.html` 在 CSS 前用内联脚本读取 `localStorage['q2s-theme']`（无记录时跟随 `prefers-color-scheme`）设置 `data-theme`，顶部 `#themeToggle` 切换并持久化；传输模块继续使用独立 `q2t-theme`，两模块主题互不影响。
 - 模板别名与校验：重命名引擎 `canonicalVar` 支持 `{video_format}`→`resolution`、`{codec}`→`video_codec`、`{audio}`→`audio_codec`、`{audioTag}`→`audio_tag`（及驼峰别名）；支持 `{platform}`（HMAX/NF/DSNP 等流媒体平台）与 `{audio_tag}`（如 DDP5.1.Atmos）；`EnsureBuiltinTemplates` 先 `Rule.Validate()` 所有内置模板（全部为不建目录、只输出首集、不含 CAS 条件的文件名模板），并按名称修复已存在内置模板内容（保留 enabled 勾选状态）；复制模板同样走 `validateTemplateInput` 校验。模板复选框默认未勾选，存量库通过 `settings.template_enabled_default_v1` 一次性置 0。
 - 追更任务表单：运行方式与传输任务一致（间隔/cron 分段 + 文本框，无 cron 预设下拉）；`maxUpdateDays` 未填默认 10 天。
