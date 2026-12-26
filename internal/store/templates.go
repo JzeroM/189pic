@@ -142,8 +142,8 @@ func (s *Store) RenameTemplateTaskCount(id int64) (int, error) {
 // without overwriting custom templates or duplicating old ones.
 func (s *Store) EnsureBuiltinTemplates() error {
 	defaults := []RenameTemplate{
-		{Name: "电视剧标准名", Description: "剧名.SxxExx.年份.扩展名；多集自动合并。示例：怪奇物语.S01E08.2016.mkv", MediaType: "tv",
-			Template: `{title}.S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{if:year}.{year}{/if}.{ext}`},
+		{Name: "电视剧标准名", Description: "剧名.SxxExx.年份.扩展名；只输出首集。示例：怪奇物语.S01E08.2016.mkv", MediaType: "tv",
+			Template: `{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}`},
 		{Name: "电影标准名", Description: "片名.年份.Part.扩展名。示例：流浪地球2.2023.part02.mkv", MediaType: "movie",
 			Template: `{title}{if:year}.{year}{/if}{if:part}.part{part:02}{/if}.{ext}`},
 		{Name: "综艺标准名", Description: "节目名.日期.Exx.扩展名。示例：奔跑吧.2024-01-05.E01.mp4", MediaType: "variety",
@@ -151,15 +151,15 @@ func (s *Store) EnsureBuiltinTemplates() error {
 		{Name: "动漫标准名", Description: "番名.SxxExx.年份.扩展名。示例：某番.S01E08.2024.mkv", MediaType: "anime",
 			Template: `{title}.S{season:02}E{episode:02}{if:year}.{year}{/if}.{ext}`},
 		{Name: "电影归档（TMDB+规格）", Description: "文件名带 TMDB ID、版本/画质/编码/音频/发布组；可选 TMDB，不创建目录。示例：沙丘 (2021) {tmdb=438631} · 2160p · X265 · DTS-HD MA · GROUP.mkv", MediaType: "movie",
-			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`},
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{file_ext}`},
 		{Name: "电影标准规格", Description: "不创建目录，文件名带画质/片源/编码/HDR/音频/发布组。示例：沙丘 (2021).2160p.WEB-DL.X265.HDR10+.DTS-HD MA-GROUP.mkv", MediaType: "movie",
 			Template: `{title}{if:year} ({year}){/if}.{video_format}.{source}.{video_codec:upper}{if:hdr}.{hdr}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
 		{Name: "剧集归档（TMDB+规格）", Description: "文件名带 TMDB ID、季集、版本/画质/编码/音频/发布组；可选 TMDB，不创建目录。示例：怪奇物语 (2016) {tmdb=66732} - S01E08 · 1080p · X265 · DTS-HD MA.mkv", MediaType: "tv",
-			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if} - {season_episode}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}`},
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if} - S{season:02}E{episode:02}{if:edition} · {edition}{/if}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:customization} · {customization}{/if}{if:release_group} · {release_group}{/if}{file_ext}`},
 		{Name: "剧集标准规格", Description: "文件名带季集/画质/片源/编码/HDR/音频/发布组，不创建目录。示例：怪奇物语 (2016).S01E08.1080p.BluRay.X265.DTS-HD MA-GROUP.mkv", MediaType: "tv",
-			Template: `{title}{if:year} ({year}){/if}.{season_episode}.{video_format}.{source}.{video_codec:upper}{if:hdr}.{hdr}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
+			Template: `{title}{if:year} ({year}){/if}.S{season:02}E{episode:02}.{video_format}.{source}.{video_codec:upper}{if:hdr}.{hdr}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
 		{Name: "动漫归档", Description: "文件名带 TMDB ID、季集/画质/编码/发布组；可选 TMDB，不创建目录。示例：某番 (2024) {tmdb=12345} - S01E08 · 1080p · HEVC · GROUP.mkv", MediaType: "anime",
-			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if} - {season_episode}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:release_group} · {release_group}{/if}{file_ext}`},
+			Template: `{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if} - S{season:02}E{episode:02}{if:video_format} · {video_format}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:release_group} · {release_group}{/if}{file_ext}`},
 		{Name: "综艺归档", Description: "文件名带日期/期数/画质/发布组，不创建目录。示例：奔跑吧 - 2024-01-05 - E01.1080p-GROUP.mp4", MediaType: "variety",
 			Template: `{title} - {date}{if:episode} - E{episode:02}{/if}{if:video_format}.{video_format}{/if}{if:release_group}-{release_group}{/if}{file_ext}`},
 	}

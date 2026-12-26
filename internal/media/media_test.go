@@ -82,3 +82,30 @@ func TestRecognizeTechnicalTags(t *testing.T) {
 		t.Fatalf("third tech tags = %+v", info)
 	}
 }
+
+func TestHarryPotterRangeAndTechnicalTags(t *testing.T) {
+	info := Recognize("Harry.Potter.S01E01.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv", "", "", "")
+	if info.Title != "Harry.Potter" || info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 0 {
+		t.Fatalf("single episode info = %+v", info)
+	}
+	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.VideoCodec != "H.265" || info.AudioCodec != "Atmos" || info.AudioChannels != "5.1" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+		t.Fatalf("tech info = %+v", info)
+	}
+	info = Recognize("Harry.Potter.S01E01-02.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv", "", "", "")
+	if info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 2 || info.Title != "Harry.Potter" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+		t.Fatalf("range info = %+v", info)
+	}
+	info = Recognize("Show.E01.2160p.WEB-DL.mkv", "", "", "")
+	if info.Episode != 1 || info.EpisodeEnd != 0 || info.Title != "Show" {
+		t.Fatalf("E01 rate info = %+v", info)
+	}
+	info = Recognize("Show.E01-E02.1080p.mkv", "", "", "")
+	if info.Episode != 1 || info.EpisodeEnd != 2 {
+		t.Fatalf("E range info = %+v", info)
+	}
+	// Trailing range-like suffix must not be mistaken for a release group.
+	info = Recognize("Show.S01E01-02.mkv", "", "", "")
+	if info.Episode != 1 || info.EpisodeEnd != 2 || info.ReleaseGroup != "" {
+		t.Fatalf("range suffix leaked into release group: %+v", info)
+	}
+}

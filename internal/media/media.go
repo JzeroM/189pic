@@ -38,22 +38,22 @@ type Info struct {
 }
 
 var (
-	reSxxExx       = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})(?:[\s._~-]*E?(\d{1,3}))?`)
+	reSxxExx       = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})\b(?:(?:[-~][\s._-]*E?|[\s._-]*E)(\d{1,3})\b)?`)
 	reXFormat      = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{1,3})\b`)
 	reCNSeasonE    = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季[\s._-]*(?:第)?([0-9一二三四五六七八九十]+)[集话話回期]`)
 	reCNEp         = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)[集话話回期]`)
 	reCNSeason     = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)季`)
 	reSeasonEn     = regexp.MustCompile(`(?i)\bseason[\s._-]*(\d{1,2})\b`)
 	reSAlone       = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})(?:[\s._\-\]\)]|$)`)
-	reEpEn         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])(?:EP?|Episode)[\s._-]*(\d{1,3})(?:[\s._~-]*(\d{1,3}))?`)
-	reEpRange      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])E(\d{1,3})[-~]E?(\d{1,3})(?:[\s._\-\]\)]|$)`)
+	reEpEn         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])(?:EP?|Episode)[\s._-]*(\d{1,3})\b(?:(?:[-~][\s._-]*E?|E)(\d{1,3})\b)?`)
+	reEpRange      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【])E(\d{1,3})[-~]E?(\d{1,3})\b`)
 	reBracketN     = regexp.MustCompile(`[\[【](\d{1,3})[\]】]`)
 	reDashEp       = regexp.MustCompile(`\s[-–]\s(\d{1,3})(?:\s|$|\.)`)
 	reDate         = regexp.MustCompile(`(20\d{2})[-._年]?(\d{1,2})[-._月]?(\d{1,2})日?`)
 	reYear         = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
 	reQuality      = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|576p|480p|4k|8k|uhd)\b`)
 	rePart         = regexp.MustCompile(`(?i)(?:part|cd|disc)[\s._-]*(\d{1,2})|第([一二三四五六七八九十\d]+)(?:部|季)`)
-	reNoise        = regexp.MustCompile(`(?i)(?:^|[\s._\-])(2160p|1080p|720p|576p|480p|4k|8k|uhd|web-?dl|webrip|bluray|bdrip|brrip|hdtv|remux|dvdrip|hdrip|hevc|avc|h\.?265|h\.?264|x265|x264|xvid|10bit|8bit|hi10p?|dts-?hd|dts|eac3|ac3|atmos|truehd|aac|flac|opus|hdr10\+?|hdr|hlg|sdr|do?vi|proper|repack|remastered|complete|internal)(?:[\s._\-]|$)`)
+	reNoise        = regexp.MustCompile(`(?i)(?:^|[\s._\-])(2160p|1080p|720p|576p|480p|4k|8k|uhd|web-?dl|webrip|bluray|bdrip|brrip|hdtv|remux|dvdrip|hdrip|hevc|avc|h\.?265|h\.?264|x265|x264|xvid|10bit|8bit|hi10p?|dts-?hd|dts|eac3|ac3|atmos|truehd|aac|flac|opus|hdr10\+?|hdr|hlg|sdr|do?vi|dv|proper|repack|remastered|complete|internal)(?:[\s._\-]|$)`)
 	reSpecial      = regexp.MustCompile(`(?i)(OVA|OAD|\bSP(\d{1,3})?\b|特别篇|番外|先导|加更|纯享|花絮|预告|彩蛋)`)
 	reIssue        = regexp.MustCompile(`第([0-9一二三四五六七八九十]+)期`)
 	reFansub       = regexp.MustCompile(`(?i)(fansub|sub|字幕组|字幕社|压制组|rip)`)
@@ -350,12 +350,12 @@ var (
 	reSourceTok = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(bdremux|remux|bluray|blu-ray|bdrip|brrip|bdmv|web-?dl|webdl|webrip|hdtvrip|hdtv|dvdrip|dvd|hdrip)(?:[^a-z0-9]|$)`)
 	reCodecTok  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hevc|h\.?265|x265|avc|h\.?264|x264|av1|vp9|mpeg-?2|xvid|divx)(?:[^a-z0-9]|$)`)
 	reBitDepth  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(12|10|8)[\s._-]?bit(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])(hi10p?)(?:[^a-z0-9]|$)`)
-	reHDRTok    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hdr10\+|hdr10|dolby[\s._-]?vision|dovi|dolby[\s._-]?atmos|hdr|hlg|sdr)(?:[^a-z0-9]|$)`)
+	reHDRTok    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hdr10\+|hdr10|dolby[\s._-]?vision|dovi|dv|dolby[\s._-]?atmos|hdr|hlg|sdr)(?:[^a-z0-9]|$)`)
 	reAudioTok  = regexp.MustCompile(`(?i)(?:^|[^a-z])(dts[\s._-]?hd(?:[\s._-]?ma)?|dts[\s._-]?x|dts|truehd|atmos|ddp|dd\+|eac3|ac3|aac|flac|alac|lpcm|pcm|opus|mp3)(?:[^a-z]|$)`)
 	reChannel   = regexp.MustCompile(`(?:^|[^0-9])([1-7]\.[0-9])(?:[^0-9]|$)`)
 	reEdition   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(director'?s?[\s._-]?cut|extended|unrated|imax|theatrical)(?:[^a-z0-9]|$)`)
 	reCustom    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(proper|repack|remastered|internal|complete)(?:[^a-z0-9]|$)`)
-	reTailGroup = regexp.MustCompile(`-([A-Za-z0-9][A-Za-z0-9._]{1,30})$`)
+	reTailGroup = regexp.MustCompile(`-([\p{L}\p{N}][\p{L}\p{N}._]{0,30})$`)
 )
 
 func parseTechTags(base string, info *Info) {
@@ -420,7 +420,7 @@ func parseTechTags(base string, info *Info) {
 			info.HDR = "HDR10+"
 		case "hdr10":
 			info.HDR = "HDR10"
-		case "dolby vision", "dolby.vision", "dolby_vision", "dolby-vision", "dovi":
+		case "dolby vision", "dolby.vision", "dolby_vision", "dolby-vision", "dovi", "dv":
 			info.HDR = "DV"
 		case "hdr":
 			info.HDR = "HDR"
@@ -509,7 +509,8 @@ func parseTechTags(base string, info *Info) {
 	if m := reCustom.FindStringSubmatch(base); m != nil {
 		info.Customization = strings.ToUpper(m[1])
 	}
-	// Trailing -GROUP (ignore DTS-HD / WEB-DL style suffix words).
+	// Trailing -GROUP (ignore DTS-HD / WEB-DL style suffix words, pure
+	// episode-range suffixes such as -E02/-02, and technical codec/HDR tokens).
 	if m := reTailGroup.FindStringSubmatch(strings.TrimRight(base, " ._-")); m != nil {
 		g := strings.TrimSpace(m[1])
 		low := strings.ToLower(g)
@@ -517,7 +518,9 @@ func parseTechTags(base string, info *Info) {
 		case "dl", "hd", "ray", "fhd", "ma", "x", "plus", "dts", "hevc", "avc":
 			// not a group
 		default:
-			if !reFansub.MatchString(g) {
+			isRange := regexp.MustCompile(`(?i)^E?\d{1,3}$`).MatchString(g)
+			isTech := reCodecTok.MatchString(g) || reHDRTok.MatchString(g) || reChannel.MatchString(g)
+			if !isRange && !isTech && !reFansub.MatchString(g) {
 				info.ReleaseGroup = g
 			}
 		}

@@ -868,7 +868,9 @@
     { title: '季集与日期', tags: [
       { label: '季数(原值)', token: '{season}' }, { label: '季数 3位', token: '{season:03}' },
       { label: '集数(原值)', token: '{episode}' }, { label: '集数 3位', token: '{episode:03}' },
-      { label: '结束集', token: '{episode_end:02}' }, { label: '季集合并', token: '{season_episode}', tip: 'S01E08 / S01E08-E09' },
+      { label: '结束集', token: '{episode_end:02}', tip: '多集结束集；单集为空' },
+      { label: '集数范围', token: '{if:episode_end}-E{episode_end:02}{/if}', tip: '自定义模板：有结束集时追加 -E02' },
+      { label: '季集合并', token: '{season_episode}', tip: '单集 S01E08 / 多集 S01E08-E09' },
       { label: '日期紧凑', token: '{date:yyyyMMdd}' }, { label: 'Part', token: '{part:02}' },
     ]},
     { title: '画质与片源', tags: [
@@ -894,7 +896,8 @@
       { label: '原文件名主体', token: '{name}' }, { label: '原完整名', token: '{orig}' },
       { label: '无点扩展名', token: '{ext}' }, { label: '带点扩展名', token: '{file_ext}' },
       { label: '序号', token: '{seq:02}' },
-      { label: '包含条件', token: '{if:original_name~[CAS]} [CAS]{/if}', tip: '原文件名包含 [CAS] 时追加' },
+      { label: '包含条件', token: '{if:original_name~[CAS]} [CAS]{/if}', tip: '原文件名包含指定文本时输出（区分大小写）' },
+      { label: '不包含条件', token: '{if:original_name!~[CAS]}...{/if}', tip: '原文件名不包含指定文本时输出' },
       { label: '条件结束', token: '{/if}', tip: '结束条件块' },
     ]},
   ];

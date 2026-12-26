@@ -148,6 +148,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		`id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
 		"localStorage.getItem('q2s-theme')", "prefers-color-scheme: dark", `id="themeToggle"`,
 		`id="shareMaxUpdateDays" type="number" min="1" max="365" value="10"`, "最大更新时长（天，默认 10）",
+		"集数范围（自定义模板可用）", "包含 / 不包含条件（自定义模板可用）",
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("workbench index missing %q", want)
@@ -166,6 +167,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		"data-template-enabled", "在新建追更任务中可选", "/enabled", "enabled === true", "（已停用）",
 		"currentTheme", "applyTheme", "syncThemeToggle", "localStorage.setItem('q2s-theme'", "prefers-color-scheme: dark", "#themeToggle",
 		"maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10)",
+		"{if:episode_end}-E{episode_end:02}{/if}", "{if:original_name!~[CAS]}...{/if}",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
@@ -193,9 +195,15 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 		t.Fatalf("builtin templates = %d", len(list))
 	}
 	for _, tp := range list {
-		tmpl := strings.ReplaceAll(fmt.Sprint(tp["template"]), "{/if}", "")
+		rawTmpl := fmt.Sprint(tp["template"])
+		tmpl := strings.ReplaceAll(rawTmpl, "{/if}", "")
 		if strings.Contains(tmpl, "/") {
 			t.Fatalf("builtin template %v must not create directories: %s", tp["name"], tmpl)
+		}
+		for _, banned := range []string{"{episode_end}", "{season_episode}", "original_name~", "[CAS]"} {
+			if strings.Contains(rawTmpl, banned) {
+				t.Fatalf("builtin template %v must not contain %q: %s", tp["name"], banned, rawTmpl)
+			}
 		}
 	}
 	sample := map[string]any{
@@ -246,5 +254,52 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(raw), ck)
 	if rec.Code != http.StatusOK || !strings.Contains(fmt.Sprint(body["output"]), "2160p") || strings.Contains(fmt.Sprint(body["output"]), "/") {
 		t.Fatalf("copied preview = %d %v", rec.Code, body)
+	}
+}
+
+func TestBuiltinSingleEpisodeAndCustomRangeCAS(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, _ := doJSONTest(t, handler, "GET", "/api/templates", ``, ck)
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	byName := map[string]map[string]any{}
+	for _, tp := range list {
+		byName[fmt.Sprint(tp["name"])] = tp
+	}
+	// Builtin TV template outputs only the first episode even for a range file.
+	rec, body := doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"`+fmt.Sprint(byName["电视剧标准名"]["template"])+`",
+		"sampleName":"Show.S01E01-02.1080p.mkv","samplePath":"Show/Season 01/Show.S01E01-02.1080p.mkv"
+	}`, ck)
+	if rec.Code != http.StatusOK || fmt.Sprint(body["output"]) != "Show.S01E01.mkv" {
+		t.Fatalf("builtin TV range preview = %d %v", rec.Code, body)
+	}
+	// Builtin spec template outputs single episode, DV HDR and Chinese release group.
+	sample := "Harry.Potter.S01E01-02.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv"
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"`+fmt.Sprint(byName["剧集标准规格"]["template"])+`",
+		"sampleName":"`+sample+`","samplePath":"Harry.Potter/Season 01/`+sample+`"
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("builtin spec preview = %d %v", rec.Code, body)
+	}
+	out := fmt.Sprint(body["output"])
+	if !strings.Contains(out, ".S01E01.") || strings.Contains(out, "E02") || !strings.Contains(out, ".DV") || !strings.Contains(out, "-年糕.mkv") {
+		t.Fatalf("builtin spec output = %q", out)
+	}
+	// Custom templates still support episode range and contains-CAS syntax.
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title} - S{season:02}E{episode:02}{if:episode_end}-E{episode_end:02}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}",
+		"sampleName":"Harry.Potter.S01E01-02.2160p.[CAS].mkv"
+	}`, ck)
+	if rec.Code != http.StatusOK || fmt.Sprint(body["output"]) != "Harry.Potter - S01E01-E02 [CAS].mkv" {
+		t.Fatalf("custom range/CAS preview = %d %v", rec.Code, body)
+	}
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title} - {season_episode}{file_ext}",
+		"sampleName":"Harry.Potter.S01E01-02.2160p.mkv"
+	}`, ck)
+	if rec.Code != http.StatusOK || fmt.Sprint(body["output"]) != "Harry.Potter - S01E01-E02.mkv" {
+		t.Fatalf("custom season_episode preview = %d %v", rec.Code, body)
 	}
 }
