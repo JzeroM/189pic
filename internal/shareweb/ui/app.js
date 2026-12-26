@@ -887,7 +887,7 @@
       { label: '音频编码', token: '{audio_codec}', tip: 'DTS-HD MA / AAC / TrueHD' },
       { label: '音频别名', token: '{audio}', tip: '同 {audio_codec}' },
       { label: '声道', token: '{audio_channels}', tip: '7.1 / 5.1 / 2.0' },
-      { label: '完整音频', token: '{audio_tag}', tip: '编码+声道+Atmos，如 DDP5.1 Atmos' },
+      { label: '完整音频', token: '{audio_tag}', tip: '编码+声道+Atmos，如 DDP5.1.Atmos' },
     ]},
     { title: '版本与发布', tags: [
       { label: '版本', token: '{edition}', tip: 'EXTENDED / UNRATED / IMAX' },

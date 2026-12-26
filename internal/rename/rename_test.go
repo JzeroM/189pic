@@ -274,11 +274,11 @@ func TestTemplatePlatformAndAudioTag(t *testing.T) {
 	info := media.Info{
 		Title: "测试", Resolution: "2160p", Source: "WEB-DL", Platform: "HMAX",
 		VideoCodec: "H.265", HDR: "DV", AudioCodec: "DDP", AudioChannels: "5.1",
-		AudioTag: "DDP5.1 Atmos", ReleaseGroup: "年糕",
+		AudioTag: "DDP5.1.Atmos", ReleaseGroup: "年糕",
 	}
 	ctx := Context{Task: "t", Seq: 1, Info: info}
 	out, _, err := (Rule{Template: `{platform} - {audio_tag} - {audioTag}`}).ApplyWithContext("a.mkv", ctx)
-	if err != nil || out != "HMAX - DDP5.1 Atmos - DDP5.1 Atmos.mkv" {
+	if err != nil || out != "HMAX - DDP5.1.Atmos - DDP5.1.Atmos.mkv" {
 		t.Fatalf("platform/audio_tag out=%q err=%v", out, err)
 	}
 	if err := (Rule{Template: `{platform}.{audio_tag}`}).Validate(); err != nil {

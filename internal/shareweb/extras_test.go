@@ -168,7 +168,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		"currentTheme", "applyTheme", "syncThemeToggle", "localStorage.setItem('q2s-theme'", "prefers-color-scheme: dark", "#themeToggle",
 		"maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10)",
 		"{if:episode_end}-E{episode_end:02}{/if}", "{if:original_name!~[CAS]}...{/if}",
-		"{ label: '平台', token: '{platform}'", "{ label: '完整音频', token: '{audio_tag}'", "流媒体平台", "DDP5.1 Atmos",
+		"{ label: '平台', token: '{platform}'", "{ label: '完整音频', token: '{audio_tag}'", "流媒体平台", "DDP5.1.Atmos",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
@@ -201,8 +201,8 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 		if strings.Contains(tmpl, "/") {
 			t.Fatalf("builtin template %v must not create directories: %s", tp["name"], tmpl)
 		}
-		if strings.Contains(rawTmpl, "·") {
-			t.Fatalf("builtin template %v must use dot separators, not middle dot: %s", tp["name"], rawTmpl)
+		if strings.Contains(rawTmpl, "·") || strings.Contains(rawTmpl, " - ") || strings.Contains(rawTmpl, "-{release_group}") || strings.Contains(rawTmpl, "{title} (") {
+			t.Fatalf("builtin template %v must use dot separators uniformly: %s", tp["name"], rawTmpl)
 		}
 		for _, banned := range []string{"{episode_end}", "{season_episode}", "original_name~", "[CAS]"} {
 			if strings.Contains(rawTmpl, banned) {
@@ -222,6 +222,10 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 		rec, body := doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(raw), ck)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("builtin %v preview failed: %d %v", tp["name"], rec.Code, body)
+		}
+		out := fmt.Sprint(body["output"])
+		if strings.Contains(out, "..") || strings.HasPrefix(out, ".") || strings.Contains(out, " - ") || strings.Contains(out, "·") {
+			t.Fatalf("builtin %v preview has non-dot/extra separators: %q", tp["name"], out)
 		}
 	}
 	// Copy a builtin using {video_format} and preview the copy.
@@ -288,7 +292,7 @@ func TestBuiltinSingleEpisodeAndCustomRangeCAS(t *testing.T) {
 		t.Fatalf("builtin spec preview = %d %v", rec.Code, body)
 	}
 	out := fmt.Sprint(body["output"])
-	if !strings.Contains(out, ".S01E01.") || strings.Contains(out, "E02") || !strings.Contains(out, ".DV") || !strings.Contains(out, "-年糕.mkv") || !strings.Contains(out, "HMAX") || !strings.Contains(out, "DDP5.1 Atmos") {
+	if out != "Harry.Potter.S01E01.2160p.HMAX.WEB-DL.H.265.DV.DDP5.1.Atmos.年糕.mkv" {
 		t.Fatalf("builtin spec output = %q", out)
 	}
 	// Custom templates still support episode range and contains-CAS syntax.

@@ -411,7 +411,7 @@ func formatAudioTag(codec, channels string, atmos bool) string {
 		}
 	}
 	if atmos && !strings.Contains(strings.ToUpper(codec), "ATMOS") {
-		out += " Atmos"
+		out += ".Atmos"
 	}
 	return strings.TrimSpace(out)
 }

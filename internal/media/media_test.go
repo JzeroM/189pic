@@ -1,6 +1,7 @@
 package media
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -91,11 +92,11 @@ func TestHarryPotterRangeAndTechnicalTags(t *testing.T) {
 	if info.Title != "Harry.Potter" || info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 0 {
 		t.Fatalf("single episode info = %+v", info)
 	}
-	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.Platform != "HMAX" || info.VideoCodec != "H.265" || info.AudioCodec != "DDP" || info.AudioChannels != "5.1" || info.AudioTag != "DDP5.1 Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.Platform != "HMAX" || info.VideoCodec != "H.265" || info.AudioCodec != "DDP" || info.AudioChannels != "5.1" || info.AudioTag != "DDP5.1.Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
 		t.Fatalf("tech info = %+v", info)
 	}
 	info = Recognize("Harry.Potter.S01E01-02.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv", "", "", "")
-	if info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 2 || info.Title != "Harry.Potter" || info.Platform != "HMAX" || info.AudioTag != "DDP5.1 Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
+	if info.Season != 1 || info.Episode != 1 || info.EpisodeEnd != 2 || info.Title != "Harry.Potter" || info.Platform != "HMAX" || info.AudioTag != "DDP5.1.Atmos" || info.HDR != "DV" || info.ReleaseGroup != "年糕" {
 		t.Fatalf("range info = %+v", info)
 	}
 	info = Recognize("Show.E01.2160p.WEB-DL.mkv", "", "", "")
@@ -132,10 +133,10 @@ func TestPlatformAndAudioTagRecognition(t *testing.T) {
 	}
 	audioCases := []struct{ name, codec, tag string }{
 		{"Movie.2024.1080p.DDP5.1.mkv", "DDP", "DDP5.1"},
-		{"Movie.2024.1080p.DDP5.1.Atmos.mkv", "DDP", "DDP5.1 Atmos"},
+		{"Movie.2024.1080p.DDP5.1.Atmos.mkv", "DDP", "DDP5.1.Atmos"},
 		{"Movie.2024.1080p.DTS-HD.MA.7.1.mkv", "DTS-HD MA", "DTS-HD MA 7.1"},
 		{"Movie.2024.1080p.AAC2.0.mkv", "AAC", "AAC2.0"},
-		{"Movie.2024.1080p.TrueHD.7.1.Atmos.mkv", "TrueHD", "TrueHD 7.1 Atmos"},
+		{"Movie.2024.1080p.TrueHD.7.1.Atmos.mkv", "TrueHD", "TrueHD 7.1.Atmos"},
 	}
 	for _, c := range audioCases {
 		info := Recognize(c.name, "", "", "")
@@ -158,6 +159,17 @@ func TestMiddleDotSeparatorsMatchDotSeparators(t *testing.T) {
 			got.VideoCodec != want.VideoCodec || got.HDR != want.HDR || got.AudioCodec != want.AudioCodec ||
 			got.AudioChannels != want.AudioChannels || got.AudioTag != want.AudioTag || got.ReleaseGroup != want.ReleaseGroup {
 			t.Fatalf("separator %q mismatch:\n got=%+v\nwant=%+v", sep, got, want)
+		}
+	}
+}
+
+func TestAtmosSpaceAndDotInputsRecognizeIdentically(t *testing.T) {
+	base := "Harry.Potter.S01E01.2160p.HMAX.WEB-DL.%s.DV.HDR.H.265-GROUP.mkv"
+	dot := Recognize(fmt.Sprintf(base, "DDP5.1.Atmos"), "", "", "")
+	space := Recognize(fmt.Sprintf(base, "DDP5.1 Atmos"), "", "", "")
+	for _, got := range []Info{dot, space} {
+		if got.Title != "Harry.Potter" || got.Platform != "HMAX" || got.Source != "WEB-DL" || got.AudioCodec != "DDP" || got.AudioChannels != "5.1" || got.AudioTag != "DDP5.1.Atmos" || got.HDR != "DV" || got.VideoCodec != "H.265" || got.ReleaseGroup != "GROUP" {
+			t.Fatalf("atmos recognition = %+v", got)
 		}
 	}
 }
