@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261237">
+<link rel="stylesheet" href="/style.css?v=20261240">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -403,7 +403,7 @@
           <div><b>音频与版本</b><br><code>{audio_codec}</code>、<code>{audio_channels}</code>、<code>{edition}</code>、<code>{customization}</code>、<code>{release_group}</code>。</div>
           <div><b>文件与序号</b><br><code>{file_ext}</code> 带点扩展名、<code>{ext}</code> 无点扩展名、<code>{name}</code> 原文件名主体、<code>{seq:02}</code> 序号。</div>
           <div><b>条件</b><br><code>{if:year}.{year}{/if}</code> 有值才输出；<code>{if:original_name~[CAS]} [CAS]{/if}</code> 包含文本才输出；支持嵌套，必须用 <code>{/if}</code> 闭合。</div>
-          <div><b>目录与转义</b><br>模板写 <code>/</code> 会自动创建目录；<code>{{</code> / <code>}}</code> 输出字面花括号；不写扩展名标签会自动补原扩展名。</div>
+          <div><b>目录与转义</b><br>手动模板写 <code>/</code> 会自动创建目录（内置模板均不含路径）；<code>{{</code> / <code>}}</code> 输出字面花括号；不写扩展名标签会自动补原扩展名。</div>
           <div><b>示例</b><br><code>{title}{if:year} ({year}){/if} {tmdb={tmdbid}}/Season {season:02}/{title} - {season_episode}{file_ext}</code></div>
         </div>
       </details>
@@ -656,6 +656,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261238"></script>
+<script src="/app.js?v=20261239"></script>
 </body>
 </html>

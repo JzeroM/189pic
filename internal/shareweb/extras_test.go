@@ -192,6 +192,12 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 	if len(list) < 10 {
 		t.Fatalf("builtin templates = %d", len(list))
 	}
+	for _, tp := range list {
+		tmpl := strings.ReplaceAll(fmt.Sprint(tp["template"]), "{/if}", "")
+		if strings.Contains(tmpl, "/") {
+			t.Fatalf("builtin template %v must not create directories: %s", tp["name"], tmpl)
+		}
+	}
 	sample := map[string]any{
 		"sampleName": "Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv",
 		"samplePath": "Dune/Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv",
@@ -238,7 +244,7 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 	sample["template"] = copied["template"]
 	raw, _ := json.Marshal(sample)
 	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(raw), ck)
-	if rec.Code != http.StatusOK || !strings.Contains(fmt.Sprint(body["output"]), "2160p") {
+	if rec.Code != http.StatusOK || !strings.Contains(fmt.Sprint(body["output"]), "2160p") || strings.Contains(fmt.Sprint(body["output"]), "/") {
 		t.Fatalf("copied preview = %d %v", rec.Code, body)
 	}
 }

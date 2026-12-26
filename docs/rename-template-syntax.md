@@ -83,7 +83,7 @@
 
 ## 示例
 
-### 电影归档
+### 手动目录模板示例：电影
 
 ```text
 {title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
@@ -95,7 +95,7 @@
 沙丘 (2021) {tmdb=438631}/沙丘 (2021) · 2160p · X265 · DTS-HD MA · GROUP.mkv
 ```
 
-### 剧集归档
+### 手动目录模板示例：剧集
 
 ```text
 {title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
