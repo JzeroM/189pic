@@ -2,6 +2,8 @@
 
 模板社区和追更任务重命名都使用同一套 `{标签}` 语法。标签为空时会自动清理相邻的 `.`、`_`、`-` 和空格。
 
+媒体识别在解析文件名前会把全角字符归一化，并将 `·`（中点）、`・`（日文中点）、`•`（项目符号）统一视为 `.` 分隔符，因此点分隔与中点分隔的原文件名会得到相同的识别结果；内置模板输出统一使用 `.`。
+
 ## 基本写法
 
 ```text
@@ -159,25 +161,25 @@
 ### 手动目录模板示例：电影
 
 ```text
-{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
+{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:resolution}.{resolution}{/if}{if:video_codec}.{video_codec:upper}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}.{release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
 ```
 
 输出：
 
 ```text
-沙丘 (2021) {tmdb=438631}/沙丘 (2021) · 2160p · X265 · DTS-HD MA · GROUP.mkv
+沙丘 (2021) {tmdb=438631}/沙丘 (2021).2160p.X265.DTS-HD MA.GROUP.mkv
 ```
 
 ### 手动目录模板示例：剧集
 
 ```text
-{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:resolution} · {resolution}{/if}{if:video_codec} · {video_codec:upper}{/if}{if:audio_codec} · {audio_codec}{/if}{if:release_group} · {release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
+{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title} - {season_episode}{if:resolution}.{resolution}{/if}{if:video_codec}.{video_codec:upper}{/if}{if:audio_codec}.{audio_codec}{/if}{if:release_group}.{release_group}{/if}{if:original_name~[CAS]} [CAS]{/if}{file_ext}
 ```
 
 输出：
 
 ```text
-怪奇物语 (2016) {tmdb=66732}/Season 01/怪奇物语 - S01E08 · 1080p · X265 · DTS-HD MA.mkv
+怪奇物语 (2016) {tmdb=66732}/Season 01/怪奇物语 - S01E08.1080p.X265.DTS-HD MA.mkv
 ```
 
 ## 正则匹配

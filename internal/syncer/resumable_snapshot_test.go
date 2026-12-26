@@ -124,3 +124,66 @@ func TestSaveTransferSnapshotOnRunEnd(t *testing.T) {
 		t.Fatalf("snapshot lost after job delete: %+v", list)
 	}
 }
+
+func TestSaveTransferSnapshotSkipsRunsWithoutSuccessfulTransfer(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/data.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logs, _ := logx.New("")
+	jobID, _ := st.SaveJob(&store.Job{Name: "无传输", SourcePath: "/s", TargetPath: "/t", Enabled: true})
+	job, _ := st.Job(jobID)
+	e := &Engine{st: st, logs: logs}
+	for _, tc := range []struct {
+		trigger string
+		status  string
+		itemSt  string
+		ok      int
+	}{
+		{"manual", "failed", "failed", 0},
+		{"manual", "canceled", "resumable", 0},
+		{"manual", "success", "skipped", 0},
+	} {
+		runID, _ := st.CreateRun(jobID, tc.trigger)
+		itemID, _ := st.AddRunItem(runID, "a.mkv", "/s/a.mkv", "/t/a.mkv.cas", 1024)
+		_ = st.UpdateRunItem(itemID, tc.itemSt, 0, "status", true)
+		_ = st.FinishRun(runID, tc.status, 1, tc.ok, 0, 0, 0, "")
+		e.saveTransferSnapshot(&ActiveRun{RunID: runID, JobID: jobID, JobName: job.Name}, job, tc.status, "")
+	}
+	list, _ := st.TransferSnapshots()
+	if len(list) != 0 {
+		t.Fatalf("empty/failed/skipped runs must not produce snapshots: %+v", list)
+	}
+}
+
+func TestSaveTransferSnapshotKeepsPartialSuccessRun(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/data.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logs, _ := logx.New("")
+	jobID, _ := st.SaveJob(&store.Job{Name: "部分成功", SourcePath: "/s", TargetPath: "/t", Enabled: true})
+	job, _ := st.Job(jobID)
+	runID, _ := st.CreateRun(jobID, "manual")
+	okID, _ := st.AddRunItem(runID, "a.mkv", "/s/a.mkv", "/t/a.mkv.cas", 1024)
+	failID, _ := st.AddRunItem(runID, "b.mkv", "/s/b.mkv", "/t/b.mkv.cas", 2048)
+	_ = st.FinishRunItem(okID, "success", "", false, 100, 90)
+	_ = st.FinishRunItem(failID, "failed", "network", false, 0, 0)
+	_ = st.FinishRun(runID, "failed", 2, 1, 0, 1, 1024, "partial failure")
+	e := &Engine{st: st, logs: logs}
+	e.saveTransferSnapshot(&ActiveRun{RunID: runID, JobID: jobID, JobName: job.Name}, job, "failed", "partial failure")
+	list, _ := st.TransferSnapshots()
+	if len(list) != 1 || list[0].OK != 1 || list[0].Failed != 1 || list[0].Status != "failed" {
+		t.Fatalf("partial success snapshot = %+v", list)
+	}
+	full, _ := st.TransferSnapshot(list[0].ID)
+	var data store.TransferSnapshotData
+	if err := json.Unmarshal([]byte(full.SnapshotJSON), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Files) != 2 {
+		t.Fatalf("partial snapshot files = %+v", data.Files)
+	}
+}

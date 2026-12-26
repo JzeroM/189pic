@@ -101,23 +101,14 @@ func TestTransferSnapshotsCRUDAndSurviveJobDelete(t *testing.T) {
 	if len(list) != 1 || list[0].JobID != jobID {
 		t.Fatalf("snapshot after job delete = %+v", list)
 	}
-	// Deleting a job with no snapshot creates a config-only pre-delete snapshot.
+	// Deleting a job with no snapshot must not synthesize an empty snapshot.
 	job2, _ := st.SaveJob(&Job{Name: "无快照任务", SourcePath: "/src2", TargetPath: "/dst2", Enabled: true})
 	if err := st.DeleteJob(job2); err != nil {
 		t.Fatal(err)
 	}
 	list, _ = st.TransferSnapshots()
-	if len(list) != 2 {
-		t.Fatalf("pre-delete snapshot missing: %+v", list)
-	}
-	var pre *TransferSnapshot
-	for i := range list {
-		if list[i].JobID == job2 {
-			pre = &list[i]
-		}
-	}
-	if pre == nil || pre.Status != "config" || pre.Trigger != "delete" || pre.JobName != "无快照任务" {
-		t.Fatalf("pre-delete snapshot = %+v", pre)
+	if len(list) != 1 {
+		t.Fatalf("deleting job without snapshots must not create one: %+v", list)
 	}
 	if err := st.DeleteTransferSnapshot(snapID); err != nil {
 		t.Fatal(err)

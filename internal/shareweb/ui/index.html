@@ -68,7 +68,7 @@
       <div class="section-head">
         <div>
           <h2>传输快照</h2>
-          <p class="muted">每次传输运行结束自动保存快照，保存在对应传输节点上；删除传输任务后历史快照仍会保留。</p>
+          <p class="muted">仅在运行有文件成功传输后自动保存快照，保存在对应传输节点上；失败、取消、仅跳过或未扫描到文件的运行不生成快照；删除传输任务后历史快照仍会保留。</p>
         </div>
         <div class="share-toolbar">
           <select id="snapshotNodeFilter" class="input compact"><option value="0">全部节点</option></select>
@@ -658,6 +658,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261239"></script>
+<script src="/app.js?v=20261245"></script>
 </body>
 </html>

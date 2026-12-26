@@ -20,6 +20,12 @@ func (e *Engine) saveTransferSnapshot(ar *ActiveRun, job *store.Job, status, err
 	if status != "" && run.Status == "" {
 		run.Status = status
 	}
+	// Snapshots are only meaningful for runs that actually transferred files;
+	// skipped-only, failed-only, empty or canceled-before-transfer runs are not
+	// recorded.
+	if run.OK <= 0 {
+		return
+	}
 	items, _ := e.st.RunItems(ar.RunID)
 	if items == nil {
 		items = []store.RunItem{}

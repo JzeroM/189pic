@@ -2622,7 +2622,7 @@
   function renderSnapshots() {
     const box = $('#snapshotsList'); if (!box) return;
     if (!state.snapshots.length) {
-      box.innerHTML = '<div class="empty-card">暂无传输快照。传输任务运行结束（或删除任务）后会在对应节点自动生成快照。</div>';
+      box.innerHTML = '<div class="empty-card">暂无传输快照。传输任务至少有文件成功传输后会在对应节点自动生成快照。</div>';
       return;
     }
     box.innerHTML = state.snapshots.map(s => {

@@ -73,6 +73,8 @@ func normalize(s string) string {
 			b.WriteRune(r - 0xFEE0)
 		case r == 0x3000:
 			b.WriteByte(' ')
+		case r == '·' || r == '・' || r == '•':
+			b.WriteByte('.')
 		case r == 0xFEFF || r == 0x200B:
 		case unicode.IsControl(r):
 			b.WriteByte(' ')

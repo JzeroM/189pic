@@ -185,3 +185,15 @@ func TestDDP51StillCoveredByAudioAndChannels(t *testing.T) {
 		t.Fatalf("platform must not be added to dedupe priority: %v", ValidQualityKeys)
 	}
 }
+
+func TestMiddleDotSeparatorQualityMatchesDot(t *testing.T) {
+	cfg := Default()
+	a := "Show.2024.2160p.HMAX.WEB-DL.DDP5.1.DV.mkv"
+	b := "Show·2024·2160p·HMAX·WEB-DL·DDP5.1·DV.mkv"
+	qa, qb := QualityRank(a, cfg.Quality), QualityRank(b, cfg.Quality)
+	for k := range ValidQualityKeys {
+		if qa[k] != qb[k] {
+			t.Fatalf("middle dot quality mismatch for %s: %d vs %d", k, qa[k], qb[k])
+		}
+	}
+}

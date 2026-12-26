@@ -773,31 +773,15 @@ func (s *Store) SaveJob(j *Job) (int64, error) {
 	return j.ID, err
 }
 
-// DeleteJob removes a job and its related state. Transfer snapshots are kept
-// permanently; if the job never produced a snapshot, a config-only pre-delete
-// snapshot is created so the deleted task still leaves a record.
+// DeleteJob removes a job and its related state. Existing transfer snapshots
+// are kept permanently; no snapshot is synthesized on deletion (tasks that
+// never transferred files have no snapshot).
 func (s *Store) DeleteJob(id int64) error {
-	job, jobErr := s.Job(id)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if jobErr == nil && job != nil {
-		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM transfer_snapshots WHERE job_id=?`, id).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
-			now := time.Now().Unix()
-			data := TransferSnapshotData{Task: *job, Run: Run{JobID: id, JobName: job.Name, Trigger: "delete", Status: "config", StartedAt: time.Unix(now, 0), FinishedAt: func() *time.Time { t := time.Unix(now, 0); return &t }()}, Files: []RunItem{}}
-			raw, _ := json.Marshal(data)
-			if _, err := tx.Exec(`INSERT INTO transfer_snapshots(job_id, job_name, trigger, status, started_at, finished_at, total, ok, skipped, failed, bytes, error, snapshot_json, created_at)
-				VALUES(?,?,?,?,?,?,0,0,0,0,0,'',?,?)`, id, job.Name, "delete", "config", now, now, string(raw), now); err != nil {
-				return err
-			}
-		}
-	}
 	for _, q := range []string{
 		`DELETE FROM run_items WHERE run_id IN (SELECT id FROM runs WHERE job_id=?)`,
 		`DELETE FROM runs WHERE job_id=?`,

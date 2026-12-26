@@ -1,6 +1,9 @@
 package media
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRecognizeCases(t *testing.T) {
 	cases := []struct {
@@ -138,6 +141,23 @@ func TestPlatformAndAudioTagRecognition(t *testing.T) {
 		info := Recognize(c.name, "", "", "")
 		if info.AudioCodec != c.codec || info.AudioTag != c.tag {
 			t.Fatalf("%s audio = codec %q tag %q, want %q/%q (%+v)", c.name, info.AudioCodec, info.AudioTag, c.codec, c.tag, info)
+		}
+	}
+}
+
+func TestMiddleDotSeparatorsMatchDotSeparators(t *testing.T) {
+	base := "Harry.Potter.S01E01-02.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-年糕.mkv"
+	want := Recognize(base, "", "", "")
+	for _, sep := range []string{"·", "・", "•"} {
+		name := strings.ReplaceAll(base, ".", sep)
+		// Keep extension dot for path.Ext; filenames ending ·mkv are not valid extensions.
+		name = strings.TrimSuffix(name, sep+"mkv") + ".mkv"
+		got := Recognize(name, "", "", "")
+		if got.Title != want.Title || got.Season != want.Season || got.Episode != want.Episode || got.EpisodeEnd != want.EpisodeEnd ||
+			got.Resolution != want.Resolution || got.Platform != want.Platform || got.Source != want.Source ||
+			got.VideoCodec != want.VideoCodec || got.HDR != want.HDR || got.AudioCodec != want.AudioCodec ||
+			got.AudioChannels != want.AudioChannels || got.AudioTag != want.AudioTag || got.ReleaseGroup != want.ReleaseGroup {
+			t.Fatalf("separator %q mismatch:\n got=%+v\nwant=%+v", sep, got, want)
 		}
 	}
 }

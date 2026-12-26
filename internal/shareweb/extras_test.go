@@ -201,6 +201,9 @@ func TestAllBuiltinTemplatesValidateAndCopiedPreview(t *testing.T) {
 		if strings.Contains(tmpl, "/") {
 			t.Fatalf("builtin template %v must not create directories: %s", tp["name"], tmpl)
 		}
+		if strings.Contains(rawTmpl, "·") {
+			t.Fatalf("builtin template %v must use dot separators, not middle dot: %s", tp["name"], rawTmpl)
+		}
 		for _, banned := range []string{"{episode_end}", "{season_episode}", "original_name~", "[CAS]"} {
 			if strings.Contains(rawTmpl, banned) {
 				t.Fatalf("builtin template %v must not contain %q: %s", tp["name"], banned, rawTmpl)
