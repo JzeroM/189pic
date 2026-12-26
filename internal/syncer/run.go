@@ -52,6 +52,7 @@ type runState struct {
 	mu       sync.Mutex
 	dirIDs   map[string]string
 	casNames map[string]map[string]bool
+	casStems map[string]map[string]string
 
 	// srcRootID is the FID of the job's source root (never deleted).
 	srcRootID string
@@ -176,6 +177,11 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		videoExts = defaultVideoExts
 	}
 	st.ledger = ledgerFromScan(files, videoExts, e.st)
+	pendingFiles, preSkipped := e.prefilterCompletedFiles(ctx, st, files)
+	if preSkipped > 0 {
+		e.logs.Info(ar.RunID, "跳过 %d 个已存在完成记录/同名 CAS 的文件（不进入运行队列）", preSkipped)
+	}
+	files = pendingFiles
 	ar.setTotal(len(files))
 	ar.initFiles(files, e.jobFileParallelFor(job))
 	// 续传：把每个文件的检查点进度预置到行上（进度条不从 0 起跳），并告诉
@@ -214,6 +220,55 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 	if ctx.Err() == nil && !job.ExternalGate && job.DeleteSource && job.CleanupDirs {
 		e.cleanupSourceDirs(ctx, st, rootFID, st.ledger)
 	}
+}
+
+// prefilterCompletedFiles removes files already covered by a done record or
+// (when SkipExistingCAS is on) an existing same-name target CAS before they
+// enter the live queue, so already-transferred gated sources never flash as
+// running/queued again. Completed files still mark their ledger entry as CAS
+// and non-gated deleteSource jobs still remove the source.
+func (e *Engine) prefilterCompletedFiles(ctx context.Context, st *runState, files []sourceFile) ([]sourceFile, int) {
+	job := st.job
+	pending := make([]sourceFile, 0, len(files))
+	loadedCAS := map[string]bool{}
+	skipped := 0
+	for _, f := range files {
+		rel := path.Join(f.relDir, f.entry.Name)
+		casName := cas.FileName(f.entry.Name)
+		done, _ := e.st.IsDone(job.ID, f.src, f.entry.Size, f.entry.Modified.UnixMilli())
+		if !done && job.SkipExistingCAS {
+			if !loadedCAS[f.relDir] {
+				if dirID, err := st.targetDir(ctx, f.relDir); err == nil {
+					if lerr := st.loadCASNames(ctx, dirID, f.relDir); lerr == nil {
+						loadedCAS[f.relDir] = true
+					}
+				}
+			}
+			if loadedCAS[f.relDir] {
+				if actual, ok := st.findCAS(f.relDir, casName); ok {
+					done = true
+					targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, actual), "/")
+					_ = e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), actual)
+				}
+			}
+		}
+		if !done {
+			pending = append(pending, f)
+			continue
+		}
+		skipped++
+		if st.ledger != nil {
+			st.ledger.markCAS(rel)
+		}
+		if job.DeleteSource && !job.ExternalGate && st.q != nil {
+			if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+				e.logs.Warn(st.ar.RunID, "跳过已完成源文件，但删除夸克源文件失败 %s: %v", f.entry.Name, shortErr(err))
+			} else {
+				e.logs.Info(st.ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+			}
+		}
+	}
+	return pending, skipped
 }
 
 func (e *Engine) ensureTianyi(ctx context.Context, c *cloud189.Client) error {
@@ -324,23 +379,55 @@ func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
 	return id, nil
 }
 
-func (st *runState) casExists(relDir, casName string) bool {
+// findCAS returns the actual existing CAS file name in relDir matching
+// casName. Same-name CAS (same stem ignoring video extension, e.g.
+// a.mp4.cas and a.mkv.cas) match each other.
+func (st *runState) findCAS(relDir, casName string) (string, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	set, ok := st.casNames[relDir]
-	if !ok {
-		return false
+	set := st.casNames[relDir]
+	if len(set) == 0 {
+		return "", false
 	}
-	return set[casName]
+	if set[casName] && cas.IsName(casName) {
+		return casName, true
+	}
+	stem := cas.Stem(casName)
+	if stems := st.casStems[relDir]; stems != nil {
+		if actual := stems[stem]; actual != "" {
+			return actual, true
+		}
+	}
+	for name := range set {
+		if cas.IsName(name) && cas.SameName(name, casName) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func (st *runState) casExists(relDir, casName string) bool {
+	_, ok := st.findCAS(relDir, casName)
+	return ok
 }
 
 func (st *runState) markCAS(relDir, casName string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.casNames == nil {
+		st.casNames = map[string]map[string]bool{}
+	}
 	if st.casNames[relDir] == nil {
 		st.casNames[relDir] = map[string]bool{}
 	}
 	st.casNames[relDir][casName] = true
+	if st.casStems == nil {
+		st.casStems = map[string]map[string]string{}
+	}
+	if st.casStems[relDir] == nil {
+		st.casStems[relDir] = map[string]string{}
+	}
+	st.casStems[relDir][cas.Stem(casName)] = casName
 }
 
 // loadCASNames primes the per-directory CAS name set (thread-safe).
@@ -356,14 +443,22 @@ func (st *runState) loadCASNames(ctx context.Context, dirID, relDir string) erro
 		return err
 	}
 	set := map[string]bool{}
+	stems := map[string]string{}
 	for _, en := range entries {
-		if !en.IsDir {
+		if !en.IsDir && cas.IsName(en.Name) {
 			set[en.Name] = true
+			stems[cas.Stem(en.Name)] = en.Name
 		}
 	}
 	st.mu.Lock()
 	if _, ok := st.casNames[relDir]; !ok {
 		st.casNames[relDir] = set
+	}
+	if st.casStems == nil {
+		st.casStems = map[string]map[string]string{}
+	}
+	if _, ok := st.casStems[relDir]; !ok {
+		st.casStems[relDir] = stems
 	}
 	st.mu.Unlock()
 	return nil
@@ -456,13 +551,33 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 	if err != nil {
 		e.logs.Warn(ar.RunID, "读取同步记录失败: %v", err)
 	}
-	hasCAS := st.casExists(f.relDir, casName)
+	if done == nil {
+		if ok, _ := e.st.IsDone(job.ID, f.src, f.entry.Size, f.entry.Modified.UnixMilli()); ok {
+			done = &store.Done{SrcPath: f.src, TargetPath: targetPath, Size: f.entry.Size, SrcUpdated: f.entry.Modified.UnixMilli(), CASName: casName}
+		}
+	}
+	matchedCAS, hasCAS := st.findCAS(f.relDir, casName)
 
 	if hasCAS && (done != nil || job.SkipExistingCAS) {
-		if done == nil {
-			_ = e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), casName)
+		skipTarget := targetPath
+		skipName := casName
+		if matchedCAS != "" {
+			skipName = matchedCAS
+			skipTarget = "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, matchedCAS), "/")
 		}
-		e.logs.Info(ar.RunID, "跳过（目标已有 CAS）：%s", f.src)
+		if done == nil {
+			_ = e.st.MarkDone(job.ID, f.src, skipTarget, f.entry.Size, f.entry.Modified.UnixMilli(), skipName)
+		}
+		if st.ledger != nil {
+			st.ledger.markCAS(rel)
+		}
+		if itemID == 0 && e.st != nil {
+			itemID, _ = e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, skipTarget, f.entry.Size)
+			if itemID > 0 {
+				_ = e.st.UpdateRunItem(itemID, "skipped", 100, "目标已有同名 CAS", true)
+			}
+		}
+		e.logs.Info(ar.RunID, "跳过（目标已有同名 CAS %s）：%s", skipName, f.src)
 		if job.DeleteSource && !job.ExternalGate {
 			if derr := st.q.Delete(ctx, f.entry.FID); derr != nil {
 				e.logs.Warn(ar.RunID, "跳过处理，但删除夸克源文件失败 %s: %v", f.entry.Name, derr)

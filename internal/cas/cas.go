@@ -77,6 +77,31 @@ func FileName(sourceName string) string { return sourceName + ".cas" }
 // IsName reports whether name looks like a .cas metadata file.
 func IsName(name string) bool { return strings.HasSuffix(strings.ToLower(name), ".cas") }
 
+// Stem returns the normalized base name used for same-name CAS matching:
+// strip the trailing .cas and the last video extension, then lowercase.
+// Examples: "a.mp4.cas" -> "a", "a.mkv.cas" -> "a", "a.cas" -> "a",
+// "Show.S01E01.mkv.cas" -> "show.s01e01".
+func Stem(name string) string {
+	n := strings.TrimSpace(name)
+	if IsName(n) {
+		n = n[:len(n)-4]
+	}
+	if i := strings.LastIndex(n, "."); i > 0 {
+		n = n[:i]
+	}
+	return strings.ToLower(n)
+}
+
+// SameName reports whether two .cas names refer to the same base file,
+// ignoring the video extension (a.mp4.cas and a.mkv.cas are same-name CAS).
+func SameName(a, b string) bool {
+	if !IsName(a) || !IsName(b) {
+		return false
+	}
+	sa, sb := Stem(a), Stem(b)
+	return sa != "" && sa == sb
+}
+
 // Cloud189 identifies the 天翼云(189) slice rule, matching upstream
 // OpenList's "cloud" value.
 const Cloud189 = "189"

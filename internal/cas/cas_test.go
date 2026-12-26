@@ -331,3 +331,26 @@ func TestEncodeDecodeWashTag(t *testing.T) {
 		t.Fatal("plain CAS payload should not contain wash")
 	}
 }
+
+func TestSameNameCASIgnoresVideoExtension(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"a.mp4.cas", "a.mkv.cas", true},
+		{"a.mp4.cas", "a.cas", true},
+		{"A.MP4.CAS", "a.mkv.cas", true},
+		{"Show.S01E01.2160p.mkv.cas", "Show.S01E01.2160p.mp4.cas", true},
+		{"a.mp4.cas", "b.mkv.cas", false},
+		{"a.mp4.cas", "a.extra.mkv.cas", false},
+		{"a.mp4", "a.mkv", false},
+	}
+	for _, c := range cases {
+		if got := SameName(c.a, c.b); got != c.want {
+			t.Errorf("SameName(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+	if Stem("a.mp4.cas") != "a" || Stem("a.mkv.cas") != "a" || Stem("a.cas") != "a" {
+		t.Fatalf("stem mismatch: %q %q %q", Stem("a.mp4.cas"), Stem("a.mkv.cas"), Stem("a.cas"))
+	}
+}
