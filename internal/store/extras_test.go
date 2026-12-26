@@ -186,3 +186,33 @@ func TestBuiltinTemplateRepairAndOneTimeDisableMigration(t *testing.T) {
 		t.Fatal("re-seeding must preserve enabled toggle")
 	}
 }
+
+func TestDeleteTransferSnapshotsBatch(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ids := make([]int64, 0, 3)
+	for i := 0; i < 3; i++ {
+		id, err := st.SaveTransferSnapshot(&TransferSnapshot{
+			JobID: 1, JobName: "任务", Trigger: "manual", Status: "success",
+			StartedAt: 100, FinishedAt: 200, Total: 1, OK: 1,
+			SnapshotJSON: `{}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if n, err := st.DeleteTransferSnapshots([]int64{ids[0], ids[1], ids[0], 999999}); err != nil || n != 2 {
+		t.Fatalf("batch delete = %d err=%v", n, err)
+	}
+	list, err := st.TransferSnapshots()
+	if err != nil || len(list) != 1 || list[0].ID != ids[2] {
+		t.Fatalf("snapshots after batch delete = %+v err=%v", list, err)
+	}
+	if n, err := st.DeleteTransferSnapshots(nil); err != nil || n != 0 {
+		t.Fatalf("empty batch delete = %d err=%v", n, err)
+	}
+}

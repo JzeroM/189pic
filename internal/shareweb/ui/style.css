@@ -792,7 +792,11 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .job-run-live { margin: 8px 0 10px; }
 .job-run-logs-wrap { margin-top: 12px; }
 .job-run-logs-wrap .logs { max-height: 260px; overflow:auto; margin-top:6px; }
-.snapshot-card { align-items:flex-start; }
+.snapshot-card { align-items:flex-start; grid-template-columns: auto 1fr auto; }
+.snapshot-card.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+.snapshot-select { display:flex; align-items:center; padding-top:2px; cursor:pointer; }
+.snapshot-select input, .snapshot-select-all input { width:16px; height:16px; cursor:pointer; }
+.snapshot-select-all { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); cursor:pointer; user-select:none; }
 .snapshot-config { margin-top:10px; }
 .snapshot-config-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:8px 14px; }
 .snapshot-config-grid div { display:flex; flex-direction:column; gap:2px; word-break:break-all; }
@@ -803,6 +807,8 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .template-enable-toggle { margin:8px 0 4px; }
 @media (max-width: 900px) {
   .job-runs-layout { grid-template-columns: 1fr; }
+  .snapshot-card { grid-template-columns: auto 1fr; }
+  .snapshot-card .job-actions { grid-column: 2; justify-content: flex-start; }
   .job-runs-list { max-height: 30vh; }
 }
 [data-theme="dark"] .badge.resumable { background:#17314f; color:#8fd8ff; }

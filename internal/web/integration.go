@@ -791,6 +791,34 @@ func (s *Server) integrationSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+func (s *Server) integrationDeleteSnapshots(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	deleted, err := s.st.DeleteTransferSnapshots(req.IDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if deleted == 0 {
+		valid := false
+		for _, id := range req.IDs {
+			if id > 0 {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			writeErr(w, http.StatusBadRequest, "缺少快照 ID")
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "deleted": deleted})
+}
+
 func (s *Server) integrationDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

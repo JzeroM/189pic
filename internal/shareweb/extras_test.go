@@ -144,6 +144,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-view="snapshots"`, `id="view-snapshots"`, `id="snapshotNodeFilter"`, `id="snapshotsList"`,
+		`id="snapshotSelectAll"`, `id="snapshotBatchDeleteBtn"`, "批量删除", "全选",
 		`id="transferSnapshotModal"`, `id="transferSnapshotBody"`, `id="transferSnapshotExportBtn"`, `id="transferSnapshotDeleteBtn"`,
 		`id="jobRunsList"`, `id="jobRunsDetail"`, `id="jobRunsModal"`,
 		"localStorage.getItem('q2s-theme')", "prefers-color-scheme: dark", `id="themeToggle"`,
@@ -164,6 +165,7 @@ func TestNewWorkbenchUIExtras(t *testing.T) {
 		"可续传", "resumable", "state.queueTab[key] = 'running'",
 		"jobRunsList", "jobRunsDetail", "jobRunLogs", "/api/transfer/jobs/${ctx.jobId}/logs", "fetchJobRunLogs", "setInterval",
 		"loadSnapshots", "renderSnapshots", "openTransferSnapshot", "deleteTransferSnapshot", "/api/transfer/snapshots", "删除传输快照", "仅删除该历史快照", "uiConfirm",
+		"snapshotSelected", "snapshotKey", "syncSnapshotSelectionUI", "data-snap-select", "/api/transfer/snapshots/batch-delete", "snapshotBatchDeleteConfirm", "deleteSnapshotsBatch", "批量删除",
 		"data-template-enabled", "在新建追更任务中可选", "/enabled", "enabled === true", "（已停用）",
 		"currentTheme", "applyTheme", "syncThemeToggle", "localStorage.setItem('q2s-theme'", "prefers-color-scheme: dark", "#themeToggle",
 		"maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10)",
@@ -309,5 +311,52 @@ func TestBuiltinSingleEpisodeAndCustomRangeCAS(t *testing.T) {
 	}`, ck)
 	if rec.Code != http.StatusOK || fmt.Sprint(body["output"]) != "Harry.Potter - S01E01-E02.mkv" {
 		t.Fatalf("custom season_episode preview = %d %v", rec.Code, body)
+	}
+}
+
+func TestWorkbenchTransferSnapshotBatchDeleteProxy(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	f1 := &fakeNode{name: "vps1", goodTok: "tok1"}
+	f2 := &fakeNode{name: "vps2", goodTok: "tok2"}
+	s1, s2 := f1.server(t), f2.server(t)
+	n1 := addNodeAPI(t, handler, ck, "节点1", s1.URL, "tok1")
+	n2 := addNodeAPI(t, handler, ck, "节点2", s2.URL, "tok2")
+	body := fmt.Sprintf(`{"items":[{"nodeId":%d,"id":9},{"nodeId":%d,"id":10},{"nodeId":%d,"id":9},{"nodeId":%d,"id":9}]}`, n1, n1, n1, n2)
+	rec, out := doJSONTest(t, handler, "POST", "/api/transfer/snapshots/batch-delete", body, ck)
+	if rec.Code != http.StatusOK || out["ok"] != true || out["deleted"].(float64) != 3 {
+		t.Fatalf("batch proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	results, _ := out["results"].([]any)
+	if len(results) != 2 {
+		t.Fatalf("batch results = %v", out["results"])
+	}
+	f1.mu.Lock()
+	calls1 := strings.Join(f1.calls, "\n")
+	bodies1 := strings.Join(f1.bodies, "\n")
+	f1.mu.Unlock()
+	if !strings.Contains(calls1, "POST /api/integration/v1/snapshots/batch-delete") || !strings.Contains(bodies1, `"ids":[9,10]`) {
+		t.Fatalf("node1 calls=%s bodies=%s", calls1, bodies1)
+	}
+	// Partial failure when one node is offline.
+	f2.mu.Lock()
+	f2.offline = true
+	f2.mu.Unlock()
+	body = fmt.Sprintf(`{"items":[{"nodeId":%d,"id":11},{"nodeId":%d,"id":12}]}`, n1, n2)
+	rec, out = doJSONTest(t, handler, "POST", "/api/transfer/snapshots/batch-delete", body, ck)
+	if rec.Code != http.StatusOK || out["deleted"].(float64) != 1 {
+		t.Fatalf("partial batch proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	foundErr := false
+	for _, r := range out["results"].([]any) {
+		m := r.(map[string]any)
+		if int64(m["nodeId"].(float64)) == n2 && m["error"] != nil && m["error"] != "" {
+			foundErr = true
+		}
+	}
+	if !foundErr {
+		t.Fatalf("offline node error missing: %v", out["results"])
+	}
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/transfer/snapshots/batch-delete", `{"items":[]}`, ck); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty batch proxy = %d", rec.Code)
 	}
 }

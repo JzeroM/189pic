@@ -14,7 +14,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261240">
+<link rel="stylesheet" href="/style.css?v=20261248">
 </head>
 <body>
 <div id="loginPage" class="login-page">
@@ -72,6 +72,8 @@
         </div>
         <div class="share-toolbar">
           <select id="snapshotNodeFilter" class="input compact"><option value="0">全部节点</option></select>
+          <label class="snapshot-select-all"><input type="checkbox" id="snapshotSelectAll"> 全选</label>
+          <button id="snapshotBatchDeleteBtn" class="btn danger small" type="button" disabled>批量删除</button>
           <button id="snapshotRefreshBtn" class="btn ghost small" type="button">刷新</button>
         </div>
       </div>
@@ -658,6 +660,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261246"></script>
+<script src="/app.js?v=20261247"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -108,4 +109,43 @@ func (s *Store) DeleteTransferSnapshot(id int64) error {
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// DeleteTransferSnapshots removes multiple snapshots by id and returns the
+// number of deleted rows. Missing ids are ignored.
+func (s *Store) DeleteTransferSnapshots(ids []int64) (int64, error) {
+	seen := make(map[int64]bool, len(ids))
+	clean := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return 0, nil
+	}
+	var total int64
+	const chunkSize = 400
+	for start := 0; start < len(clean); start += chunkSize {
+		end := start + chunkSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[start:end]
+		args := make([]any, len(chunk))
+		marks := make([]string, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+			marks[i] = "?"
+		}
+		res, err := s.db.Exec(`DELETE FROM transfer_snapshots WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	return total, nil
 }

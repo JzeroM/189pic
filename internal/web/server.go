@@ -163,6 +163,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/integration/v1/logs", s.integrationAuth(s.integrationLogs))
 	s.mux.HandleFunc("GET /api/integration/v1/snapshots", s.integrationAuth(s.integrationSnapshots))
 	s.mux.HandleFunc("GET /api/integration/v1/snapshots/{id}", s.integrationAuth(s.integrationSnapshot))
+	s.mux.HandleFunc("POST /api/integration/v1/snapshots/batch-delete", s.integrationAuth(s.integrationDeleteSnapshots))
 	s.mux.HandleFunc("DELETE /api/integration/v1/snapshots/{id}", s.integrationAuth(s.integrationDeleteSnapshot))
 	s.mux.HandleFunc("GET /api/integration/v1/jobs/{id}/gate-progress", s.integrationAuth(s.integrationGateProgress))
 	s.mux.HandleFunc("POST /api/integration/v1/jobs/{id}/cleanup-source", s.integrationAuth(s.integrationCleanupSource))

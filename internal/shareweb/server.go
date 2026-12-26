@@ -237,6 +237,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/transfer/jobs/{id}/logs", s.auth(s.transferJobLogs))
 	s.mux.HandleFunc("GET /api/transfer/snapshots", s.auth(s.transferSnapshots))
 	s.mux.HandleFunc("GET /api/transfer/snapshots/{id}", s.auth(s.transferSnapshotGet))
+	s.mux.HandleFunc("POST /api/transfer/snapshots/batch-delete", s.auth(s.transferSnapshotsBatchDelete))
 	s.mux.HandleFunc("DELETE /api/transfer/snapshots/{id}", s.auth(s.transferSnapshotDelete))
 	s.mux.HandleFunc("GET /api/transfer/browse", s.auth(s.transferBrowse))
 

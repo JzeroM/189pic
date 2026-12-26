@@ -68,6 +68,12 @@ func (f *fakeNode) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `[{"id":9,"jobId":1,"jobName":"快照任务","trigger":"manual","status":"success","startedAt":100,"finishedAt":160,"total":1,"ok":1,"skipped":0,"failed":0,"bytes":10,"createdAt":"2026-12-25T10:00:00Z"}]`)
 		case strings.HasPrefix(path, "/api/integration/v1/snapshots/") && r.Method == http.MethodGet:
 			fmt.Fprint(w, `{"id":9,"jobId":1,"jobName":"快照任务","trigger":"manual","status":"success","startedAt":100,"finishedAt":160,"total":1,"ok":1,"skipped":0,"failed":0,"bytes":10,"data":{"task":{"name":"快照任务","sourcePath":"/a","targetPath":"/b"},"run":{"status":"success"},"files":[{"name":"a.mp4","status":"success","size":10,"progress":100}]}}`)
+		case path == "/api/integration/v1/snapshots/batch-delete" && r.Method == http.MethodPost:
+			var req struct {
+				IDs []int64 `json:"ids"`
+			}
+			_ = json.Unmarshal(body, &req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted": len(req.IDs)})
 		case strings.HasPrefix(path, "/api/integration/v1/snapshots/") && r.Method == http.MethodDelete:
 			fmt.Fprint(w, `{"ok":true}`)
 		case strings.HasPrefix(path, "/api/integration/v1/jobs/") && r.Method == http.MethodPut:

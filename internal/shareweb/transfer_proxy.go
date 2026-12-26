@@ -3,6 +3,7 @@ package shareweb
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -316,4 +317,113 @@ func (s *Server) transferSnapshotDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.proxyToNode(w, r, nid, http.MethodDelete, "/api/integration/v1/snapshots/"+id, nil)
+}
+
+func (s *Server) transferSnapshotsBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Items []struct {
+			NodeID int64 `json:"nodeId"`
+			ID     int64 `json:"id"`
+		} `json:"items"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Items) == 0 {
+		writeErr(w, http.StatusBadRequest, "未选择快照")
+		return
+	}
+	groups := map[int64][]int64{}
+	seen := map[int64]map[int64]bool{}
+	for _, it := range req.Items {
+		if it.NodeID <= 0 || it.ID <= 0 {
+			writeErr(w, http.StatusBadRequest, "快照参数无效")
+			return
+		}
+		if seen[it.NodeID] == nil {
+			seen[it.NodeID] = map[int64]bool{}
+		}
+		if seen[it.NodeID][it.ID] {
+			continue
+		}
+		seen[it.NodeID][it.ID] = true
+		groups[it.NodeID] = append(groups[it.NodeID], it.ID)
+	}
+	if len(groups) == 0 {
+		writeErr(w, http.StatusBadRequest, "未选择快照")
+		return
+	}
+	nodes, err := s.st.TransferNodes()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	byID := make(map[int64]store.TransferNode, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	nodeIDs := make([]int64, 0, len(groups))
+	for nid := range groups {
+		nodeIDs = append(nodeIDs, nid)
+	}
+	sort.Slice(nodeIDs, func(i, j int) bool { return nodeIDs[i] < nodeIDs[j] })
+	type nodeResult struct {
+		NodeID   int64  `json:"nodeId"`
+		NodeName string `json:"nodeName,omitempty"`
+		Deleted  int64  `json:"deleted"`
+		Error    string `json:"error,omitempty"`
+	}
+	results := make([]nodeResult, len(nodeIDs))
+	var wg sync.WaitGroup
+	for idx, nid := range nodeIDs {
+		idx, nid := idx, nid
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := nodeResult{NodeID: nid}
+			n, ok := byID[nid]
+			if !ok {
+				res.Error = "传输节点不存在"
+				results[idx] = res
+				return
+			}
+			res.NodeName = n.Name
+			if !n.Enabled {
+				res.Error = fmt.Sprintf("传输节点「%s」已禁用", n.Name)
+				results[idx] = res
+				return
+			}
+			body, _ := json.Marshal(map[string]any{"ids": groups[nid]})
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			status, raw, err := callNodeRaw(ctx, &n, http.MethodPost, "/api/integration/v1/snapshots/batch-delete", body)
+			if err != nil {
+				res.Error = fmt.Sprintf("连接传输节点「%s」失败: %v", n.Name, err)
+				results[idx] = res
+				return
+			}
+			if status != http.StatusOK {
+				res.Error = fmt.Sprintf("传输节点「%s」返回 HTTP %d", n.Name, status)
+				var m map[string]any
+				if json.Unmarshal(raw, &m) == nil && m["error"] != nil {
+					res.Error = fmt.Sprint(m["error"])
+				}
+				results[idx] = res
+				return
+			}
+			var out struct {
+				Deleted int64 `json:"deleted"`
+			}
+			if json.Unmarshal(raw, &out) == nil {
+				res.Deleted = out.Deleted
+			}
+			results[idx] = res
+		}()
+	}
+	wg.Wait()
+	var total int64
+	for _, res := range results {
+		total += res.Deleted
+	}
+	writeJSON(w, map[string]any{"ok": true, "deleted": total, "results": results})
 }

@@ -9,7 +9,7 @@
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
     washBytes: 4096,
     nodes: [], jobs: [], jobNodeFilter: 0, jobTimer: null, shareTimer: null, snapshotNodeFilter: 0,
-    snapshots: [], snapshotDetail: null, jobRuns: null,
+    snapshots: [], snapshotSelected: new Set(), snapshotDetail: null, jobRuns: null,
     expandedJobs: {}, queueTab: {}, queuePager: {}, lastItems: {}, loadingHistory: {}, pendingFileActions: {},
     queueDefaultPageSize: (() => { try { const v = Number(localStorage.getItem('q2s-queue-page-size')); return [10,20,50,100].includes(v) ? v : 10; } catch (_) { return 10; } })(),
     accounts: [],
@@ -2611,6 +2611,27 @@
     const a = Number(s.startedAt || 0), b = Number(s.finishedAt || 0);
     return b > a ? b - a : 0;
   }
+  function snapshotKey(s) {
+    return `${Number(s && s.nodeId) || 0}:${Number(s && s.id) || 0}`;
+  }
+  function selectedSnapshots() {
+    return state.snapshots.filter(s => state.snapshotSelected.has(snapshotKey(s)));
+  }
+  function syncSnapshotSelectionUI() {
+    const visible = state.snapshots || [];
+    const selected = selectedSnapshots();
+    const all = $('#snapshotSelectAll');
+    if (all) {
+      all.disabled = !visible.length;
+      all.checked = visible.length > 0 && selected.length === visible.length;
+      all.indeterminate = selected.length > 0 && selected.length < visible.length;
+    }
+    const btn = $('#snapshotBatchDeleteBtn');
+    if (btn) {
+      btn.disabled = !selected.length;
+      btn.textContent = selected.length ? `批量删除 (${selected.length})` : '批量删除';
+    }
+  }
   function transferSnapshotDelete(id, nodeId, snap) {
     return uiConfirm({
       title: '删除传输快照',
@@ -2623,12 +2644,18 @@
     const box = $('#snapshotsList'); if (!box) return;
     if (!state.snapshots.length) {
       box.innerHTML = '<div class="empty-card">暂无传输快照。传输任务至少有文件成功传输后会在对应节点自动生成快照。</div>';
+      syncSnapshotSelectionUI();
       return;
     }
     box.innerHTML = state.snapshots.map(s => {
       const nodeLabel = s.nodeName || ('节点 #' + s.nodeId);
       const target = s.status === 'config' ? '删除前配置快照' : '';
-      return `<div class="job-card snapshot-card" data-snapshot-id="${s.id}" data-node-id="${s.nodeId || 0}">
+      const key = snapshotKey(s);
+      const checked = state.snapshotSelected.has(key);
+      return `<div class="job-card snapshot-card${checked ? ' selected' : ''}" data-snapshot-id="${s.id}" data-node-id="${s.nodeId || 0}">
+        <label class="snapshot-select" title="选择快照">
+          <input type="checkbox" data-snap-select="1" data-id="${s.id}" data-node-id="${s.nodeId || 0}" ${checked ? 'checked' : ''}>
+        </label>
         <div>
           <div class="job-title">${esc(s.jobName || '未知任务')}
             <span class="job-node-tag">🖥 ${esc(nodeLabel)}</span>
@@ -2653,14 +2680,20 @@
         </div>
       </div>`;
     }).join('');
+    syncSnapshotSelectionUI();
   }
   async function loadSnapshots() {
     try {
       const nodeId = Number(state.snapshotNodeFilter || 0);
       const list = await api('/api/transfer/snapshots' + (nodeId > 0 ? `?nodeId=${nodeId}` : ''));
       state.snapshots = list || [];
+      const visibleKeys = new Set(state.snapshots.map(snapshotKey));
+      state.snapshotSelected = new Set(Array.from(state.snapshotSelected).filter(k => visibleKeys.has(k)));
       renderSnapshots();
     } catch (err) {
+      state.snapshots = [];
+      state.snapshotSelected = new Set();
+      syncSnapshotSelectionUI();
       const box = $('#snapshotsList'); if (box) box.innerHTML = `<div class="empty-card">${esc(err.message)}</div>`;
     }
   }
@@ -2736,12 +2769,73 @@
       return true;
     } catch (err) { toast(err.message, true); return false; }
   }
+  function snapshotBatchDeleteConfirm(items) {
+    const nodes = Array.from(new Set(items.map(s => s.nodeName || ('节点 #' + s.nodeId))));
+    return uiConfirm({
+      title: '批量删除传输快照',
+      message: `确定删除选中的 ${items.length} 条传输快照？`,
+      sub: `涉及节点：${nodes.join('、')} · 仅删除历史快照，不影响传输任务、运行记录及已完成记录；删除后无法恢复。`,
+      confirmText: `删除 ${items.length} 条`, danger: true,
+    });
+  }
+  async function deleteSnapshotsBatch() {
+    const selected = selectedSnapshots();
+    if (!selected.length) return;
+    if (!(await snapshotBatchDeleteConfirm(selected))) return;
+    const items = selected.map(s => ({ nodeId: Number(s.nodeId) || 0, id: Number(s.id) || 0 }));
+    try {
+      const res = await api('/api/transfer/snapshots/batch-delete', { method: 'POST', body: { items } });
+      const failedKeys = new Set();
+      const errors = [];
+      for (const r of (res.results || [])) {
+        if (!r.error) continue;
+        errors.push(`${r.nodeName || ('节点 #' + r.nodeId)}: ${r.error}`);
+        for (const s of selected) {
+          if (Number(s.nodeId) === Number(r.nodeId)) failedKeys.add(snapshotKey(s));
+        }
+      }
+      const detail = state.snapshotDetail;
+      if (detail) {
+        const failedDetail = (res.results || []).some(r => r.error && Number(r.nodeId) === Number(detail.nodeId));
+        if (!failedDetail) {
+          state.snapshotDetail = null;
+          hideModal('transferSnapshotModal');
+        }
+      }
+      state.snapshotSelected = failedKeys;
+      await loadSnapshots();
+      if (errors.length) {
+        toast(`已删除 ${res.deleted || 0} 条，部分失败：${errors.join('；')}`, true);
+      } else {
+        toast(`已删除 ${res.deleted || items.length} 条快照`);
+      }
+    } catch (err) { toast(err.message, true); }
+  }
   on('#snapshotNodeFilter', 'change', () => {
     state.snapshotNodeFilter = Number($('#snapshotNodeFilter').value) || 0;
+    state.snapshotSelected = new Set();
     loadSnapshots();
   });
   on('#snapshotRefreshBtn', 'click', () => loadSnapshots());
+  on('#snapshotSelectAll', 'change', () => {
+    if ($('#snapshotSelectAll').checked) {
+      state.snapshotSelected = new Set(state.snapshots.map(snapshotKey));
+    } else {
+      state.snapshotSelected = new Set();
+    }
+    renderSnapshots();
+  });
+  on('#snapshotBatchDeleteBtn', 'click', deleteSnapshotsBatch);
+  on('#snapshotsList', 'change', e => {
+    const cb = e.target.closest('[data-snap-select]'); if (!cb) return;
+    const key = `${Number(cb.dataset.nodeId) || 0}:${Number(cb.dataset.id) || 0}`;
+    if (cb.checked) state.snapshotSelected.add(key); else state.snapshotSelected.delete(key);
+    const card = cb.closest('.snapshot-card');
+    if (card) card.classList.toggle('selected', cb.checked);
+    syncSnapshotSelectionUI();
+  });
   on('#snapshotsList', 'click', async e => {
+    if (e.target.closest('[data-snap-select]')) return;
     const btn = e.target.closest('[data-snap-act]'); if (!btn) return;
     const id = Number(btn.dataset.id), nodeId = Number(btn.dataset.nodeId);
     if (btn.dataset.snapAct === 'view') {

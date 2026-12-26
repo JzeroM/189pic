@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,6 +107,38 @@ func TestIntegrationForgetLogsAndSnapshots(t *testing.T) {
 	}
 	if rec, _ := integrationReq(t, handler, "DELETE", "/api/integration/v1/snapshots/"+itoa(snapID)); rec.Code != http.StatusNotFound {
 		t.Fatalf("delete missing snapshot = %d", rec.Code)
+	}
+	// Batch delete snapshots.
+	var batchIDs []int64
+	for i := 0; i < 2; i++ {
+		id, err := st.SaveTransferSnapshot(&store.TransferSnapshot{
+			JobID: id, JobName: "批量任务", Trigger: "manual", Status: "success",
+			StartedAt: 100, FinishedAt: 160, Total: 1, OK: 1, SnapshotJSON: `{}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batchIDs = append(batchIDs, id)
+	}
+	post := func(body string) (*httptest.ResponseRecorder, map[string]any) {
+		req := httptest.NewRequest("POST", "/api/integration/v1/snapshots/batch-delete", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec, out
+	}
+	rec, out = post(fmt.Sprintf(`{"ids":[%d,%d,%d,999999]}`, batchIDs[0], batchIDs[1], batchIDs[0]))
+	if rec.Code != http.StatusOK || out["ok"] != true || out["deleted"].(float64) != 2 {
+		t.Fatalf("batch delete = %d %v", rec.Code, out)
+	}
+	if rec, _ := integrationReq(t, handler, "GET", "/api/integration/v1/snapshots/"+itoa(batchIDs[0])); rec.Code != http.StatusNotFound {
+		t.Fatalf("batch deleted snapshot still exists = %d", rec.Code)
+	}
+	if rec, _ := post(`{"ids":[]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty batch delete = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
