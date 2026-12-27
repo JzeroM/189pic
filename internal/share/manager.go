@@ -263,6 +263,18 @@ func (m *Manager) CheckNow(ctx context.Context, id int64) (Result, error) {
 	if err != nil {
 		return Result{}, errors.New("追更任务不存在")
 	}
+	m.mu.Lock()
+	if _, ok := m.running[id]; ok {
+		m.mu.Unlock()
+		return Result{}, errors.New("该追更任务正在检查")
+	}
+	m.running[id] = func() {}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, id)
+		m.mu.Unlock()
+	}()
 	return m.checkAndRecord(ctx, task)
 }
 
@@ -281,6 +293,14 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 			status = "link_invalid"
 			msg = le.Reason
 			_ = m.st.SetShareTaskLinkInvalid(t.ID, true, le.Reason, now)
+		} else if quark.IsTransientError(err) && !t.LinkInvalid && (t.LastStatus == "success" || t.LastStatus == "partial") {
+			// Transient network/API failures must not flap a healthy task to
+			// failed; keep the last successful badge and surface the warning.
+			msg := fmt.Sprintf("本次检查暂时失败：%s（已保留上次成功状态）", err.Error())
+			_ = m.st.SetShareTaskTransientMessage(t.ID, msg, now)
+			m.logs.Warn(0, "追更任务「%s」%s", t.Name, msg)
+			m.fireCheckHook(t.ID)
+			return res, err
 		}
 		_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
 		m.fireCheckHook(t.ID)
@@ -329,6 +349,11 @@ func (m *Manager) checkAndRecord(ctx context.Context, t *store.ShareTask) (Resul
 		}
 	}
 	_ = m.st.SetShareTaskResult(t.ID, status, msg, now)
+	if t.QuarkAccountID > 0 {
+		if a, aerr := m.st.CloudAccount(t.QuarkAccountID); aerr == nil && a != nil && a.Status != "ok" {
+			_ = m.st.UpdateCloudAccountState(t.QuarkAccountID, "ok", "", 0)
+		}
+	}
 	m.logs.Info(0, "追更任务「%s」检查完成：%s", t.Name, msg)
 	// Completion snapshot on the following -> complete transition.
 	if fresh, ferr := m.st.ShareTask(t.ID); ferr == nil {
@@ -479,10 +504,12 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	visited := map[string]bool{}
 
 	rootName := ""
+	rootPrefix := ""
 	flattenSelected := false
 	flatten := false
 	if len(entries) == 1 && entries[0].IsDir && link.PdirFID == "" {
 		root := entries[0]
+		rootPrefix = "/" + root.Name
 		rootPath := "/" + root.Name
 		rootNum := -1
 		if hasNumByFID[root.FID] {
@@ -511,8 +538,42 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		}
 	}
 
+	selectedPath := func(relPath string) bool {
+		if selPaths[relPath] {
+			return true
+		}
+		if rootPrefix != "" && strings.HasPrefix(relPath, rootPrefix+"/") {
+			if selPaths[strings.TrimPrefix(relPath, rootPrefix)] {
+				return true
+			}
+		}
+		return false
+	}
+	hasSelectedUnder := func(relPath string) bool {
+		prefix := relPath + "/"
+		altPrefix := ""
+		if rootPrefix != "" && strings.HasPrefix(relPath, rootPrefix+"/") {
+			altPrefix = strings.TrimPrefix(relPath, rootPrefix) + "/"
+		}
+		for p := range selPaths {
+			if strings.HasPrefix(p, prefix) || (altPrefix != "" && strings.HasPrefix(p, altPrefix)) {
+				return true
+			}
+		}
+		if rootPrefix != "" && relPath == rootPrefix {
+			for p := range selPaths {
+				if strings.HasPrefix(p, "/") {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	var files []shareFile
 	sawAnyFile := false
+	matchedSelection := false
+	visitedDirs := 0
+	scannedFiles := 0
 	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error
 	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error {
 		for _, e := range list {
@@ -520,7 +581,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				return ctx.Err()
 			}
 			relPath := "/" + strings.TrimPrefix(path.Join(srcRelDir, e.Name), "/")
-			isSel := selFIDs[e.FID] || selPaths[relPath]
+			isSel := selFIDs[e.FID] || selectedPath(relPath)
+			if isSel {
+				matchedSelection = true
+			}
 			seenFIDs[e.FID] = true
 			seenPaths[relPath] = true
 			if e.IsDir {
@@ -548,17 +612,13 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				}
 				includeBranch := !selectionActive || dirInherited
 				if !includeBranch {
-					prefix := relPath + "/"
-					for p := range selPaths {
-						if strings.HasPrefix(p, prefix) {
-							includeBranch = true
-							break
-						}
-					}
-					for _, it := range t.SelectedItems {
-						if it.FID == e.FID {
-							includeBranch = true
-							break
+					includeBranch = hasSelectedUnder(relPath)
+					if !includeBranch {
+						for _, it := range t.SelectedItems {
+							if it.FID == e.FID {
+								includeBranch = true
+								break
+							}
 						}
 					}
 				}
@@ -566,6 +626,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					continue
 				}
 				visited[e.FID] = true
+				visitedDirs++
 				sub, err := q.ListShare(ctx, link.PwdID, stoken, e.FID)
 				if err != nil {
 					if le := classifyShareError(err); le != err {
@@ -578,6 +639,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				}
 				continue
 			}
+			scannedFiles++
 			if selectionActive && !inherited && !isSel {
 				continue
 			}
@@ -615,6 +677,11 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		return res, err
 	}
 	if !sawAnyFile {
+		if selectionActive && !matchedSelection {
+			m.logs.Warn(0, "追更任务「%s」所选内容未匹配到：选中 %d 项，遍历目录 %d 个，扫描文件 %d 个", t.Name, len(t.SelectedItems), visitedDirs, scannedFiles)
+			return res, errors.New("所选目录不存在或分享内容已变化，请重新选择分享内容")
+		}
+		m.logs.Warn(0, "追更任务「%s」所选链接目录为空：选中 %d 项，遍历目录 %d 个，扫描文件 %d 个", t.Name, len(t.SelectedItems), visitedDirs, scannedFiles)
 		return res, &LinkInvalidError{Reason: "所选链接目录为空"}
 	}
 	_ = rootInherited

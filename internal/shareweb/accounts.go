@@ -247,8 +247,18 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	entries, err := q.List(ctx, quark.DriveRoot)
 	if err != nil {
-		_ = s.st.UpdateCloudAccountState(id, "error", err.Error(), 0)
-		writeErr(w, http.StatusBadRequest, "夸克 Cookie 无效: "+err.Error())
+		msg := err.Error()
+		if quark.IsTransientError(err) {
+			if a.Status == "ok" {
+				_ = s.st.UpdateCloudAccountState(id, "ok", "最近一次连接暂时异常: "+msg, 0)
+			} else {
+				_ = s.st.UpdateCloudAccountState(id, "unreachable", "连接暂时异常: "+msg, 0)
+			}
+			writeErr(w, http.StatusBadRequest, "连接暂时异常: "+msg)
+			return
+		}
+		_ = s.st.UpdateCloudAccountState(id, "error", msg, 0)
+		writeErr(w, http.StatusBadRequest, "夸克 Cookie 无效: "+msg)
 		return
 	}
 	_ = s.st.UpdateCloudAccountState(id, "ok", "", 0)

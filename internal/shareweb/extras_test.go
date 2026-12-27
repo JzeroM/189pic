@@ -379,6 +379,7 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 		"share-list-table", "share-list-actions", "share-list-sub", "share-list-task",
 		"backToTopBtn", "syncBackToTop", "window.scrollTo({ top: 0, behavior: 'smooth' })",
 		"持续监控", "share-ellipsis", "ignoreYear", "shareIgnoreYear", "忽略年份",
+		"请求超时，请重试", "timeoutMs: 25000", "timeoutMs: 20000", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)

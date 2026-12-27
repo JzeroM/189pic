@@ -240,7 +240,18 @@ func (e *Engine) keepAlive() {
 			err := c.KeepAlive(ctx)
 			cancel()
 			if err != nil {
-				e.logs.Warn(0, "天翼会话保活失败: %v", err)
+				if cloud189.IsTransientError(err) {
+					e.logs.Warn(0, "天翼会话保活暂时失败: %v", err)
+					continue
+				}
+				rctx, rcancel := context.WithTimeout(context.Background(), 45*time.Second)
+				rerr := c.RecoverSession(rctx)
+				rcancel()
+				if rerr != nil {
+					e.logs.Warn(0, "天翼会话刷新恢复失败: %v", rerr)
+				} else {
+					e.logs.Info(0, "天翼会话已自动刷新恢复")
+				}
 			}
 		}
 	}

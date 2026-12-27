@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -159,5 +161,46 @@ func TestEnsureDirCreatesMissingSegments(t *testing.T) {
 	}
 	if strings.Contains(fid, "/") {
 		t.Fatal("fid must be a bare id")
+	}
+}
+
+func TestListReadRetryAndSessionCookiePersistence(t *testing.T) {
+	var calls int32
+	var gotCookie string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotCookie = r.Header.Get("Cookie")
+		mu.Unlock()
+		n := atomic.AddInt32(&calls, 1)
+		if n < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":503,"message":"系统繁忙，请稍后重试"}`))
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "__puus", Value: "new-puus"})
+		_, _ = w.Write([]byte(`{"status":200,"code":0,"data":{"list":[{"fid":"F1","file_name":"a.mkv","size":10,"file":true}]},"metadata":{"_total":1}}`))
+	}))
+	defer srv.Close()
+	var saved []string
+	c := New(Options{Cookie: "foo=keep; __puus=old-puus", OnCookie: func(v string) { saved = append(saved, v) }})
+	c.SetTestBase(srv.URL)
+	entries, err := c.List(context.Background(), DriveRoot)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("List entries=%v err=%v", entries, err)
+	}
+	if atomic.LoadInt32(&calls) != 3 {
+		t.Fatalf("retry calls = %d, want 3", calls)
+	}
+	if !strings.Contains(c.Cookie(), "foo=keep") || !strings.Contains(c.Cookie(), "__puus=new-puus") {
+		t.Fatalf("updated cookie = %q", c.Cookie())
+	}
+	if len(saved) == 0 || saved[len(saved)-1] != c.Cookie() {
+		t.Fatalf("persisted callback = %v, want %q", saved, c.Cookie())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(gotCookie, "__puus=") {
+		t.Fatalf("request cookie = %q", gotCookie)
 	}
 }

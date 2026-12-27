@@ -59,9 +59,22 @@
   function badge(s) { return `<span class="badge ${esc(s)}">${esc(statusLabel(s))}</span>`; }
   function toast(msg, isError = false) { const el = $('#toast'); el.textContent = msg; el.className = 'toast' + (isError ? ' error' : ''); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add('hidden'), 3500); }
   async function api(path, opts = {}) {
-    const options = { headers: {}, ...opts };
+    const { timeoutMs, ...fetchOpts } = opts;
+    const options = { headers: {}, ...fetchOpts };
     if (options.body && typeof options.body !== 'string') { options.body = JSON.stringify(options.body); options.headers['Content-Type'] = 'application/json'; }
-    const res = await fetch(path, options);
+    let timer = null, controller = null;
+    if (timeoutMs) {
+      controller = new AbortController();
+      options.signal = controller.signal;
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    }
+    let res;
+    try {
+      res = await fetch(path, options);
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw new Error('请求超时，请重试');
+      throw err;
+    } finally { if (timer) clearTimeout(timer); }
     let data = null; try { data = await res.json(); } catch (_) {}
     if (res.status === 401) { showLogin(); throw new Error('未登录'); }
     if (!res.ok) throw new Error((data && data.error) || `请求失败 (${res.status})`);
@@ -479,13 +492,16 @@
       }).join('') : '<div class="muted small" style="padding:10px 0">还没有选择内容</div>';
     }
   }
-  async function loadPickerRoot() {
+  async function loadPickerRoot(force) {
     const p = state.picker; if (!p) return;
-    const list = $('#pickerList'); if (list) list.innerHTML = '<span class="muted small">读取中…</span>';
+    p.rootSeq = (p.rootSeq || 0) + 1;
+    const seq = p.rootSeq;
+    const list = $('#pickerList'); if (list) list.innerHTML = '<span class="muted small">读取中…（目录较大时可能需要几秒）</span>';
     try {
-      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, quarkAccountId: p.quarkAccountId || 0 } });
+      const entries = await api('/api/shares/browse' + (force ? '?refresh=1' : ''), { method: 'POST', timeoutMs: 25000, body: { shareUrl: p.url, passcode: p.passcode, quarkAccountId: p.quarkAccountId || 0 } });
+      if (state.picker !== p || seq !== p.rootSeq) return;
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
-      p.children = {}; p.expanded = {}; p.loading = {};
+      p.children = {}; p.expanded = {}; p.loading = {}; p.childSeq = {};
       renderTree();
       if (p.root.length && !(state.tmdb && state.tmdb.selected) && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
         try {
@@ -493,7 +509,10 @@
           if (r && r.title) { state.nameSuggested = r.title; $('#shareName').value = r.title; updateTitleSourceHint(); }
         } catch (_) {}
       }
-    } catch (err) { if (list) list.innerHTML = `<span class="error-text">${esc(err.message)}</span>`; }
+    } catch (err) {
+      if (state.picker !== p || seq !== p.rootSeq) return;
+      if (list) list.innerHTML = `<span class="error-text">${esc(err.message)}</span> <button type="button" class="btn small ghost" id="pickerRootRetry">重试</button>`;
+    }
   }
   function findItemByKey(key) {
     const p = state.picker; if (!p) return null;
@@ -504,16 +523,18 @@
   async function loadPickerChildren(fid) {
     const p = state.picker; if (!p || p.loading[fid] || p.children[fid]) return;
     p.loading[fid] = true;
+    p.childSeq = p.childSeq || {};
+    const seq = (p.childSeq[fid] = (p.childSeq[fid] || 0) + 1);
     renderTree();
     try {
-      const entries = await api('/api/shares/browse', { method: 'POST', body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid, quarkAccountId: p.quarkAccountId || 0 } });
+      const entries = await api('/api/shares/browse', { method: 'POST', timeoutMs: 25000, body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid, quarkAccountId: p.quarkAccountId || 0 } });
+      if (state.picker !== p || seq !== p.childSeq[fid]) return;
       const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
       const parent = all.find(x => x.fid === fid);
       const base = parent ? parent.path : '';
       p.children[fid] = (entries || []).map(x => ({ fid: x.fid, name: x.name, isDir: x.isDir, size: x.size, path: base + '/' + x.name }));
-    } catch (err) { toast(err.message, true); delete p.expanded[fid]; }
-    delete p.loading[fid];
-    renderTree();
+    } catch (err) { if (state.picker === p && seq === p.childSeq[fid]) { toast(err.message, true); delete p.expanded[fid]; } }
+    if (state.picker === p && seq === p.childSeq[fid]) { delete p.loading[fid]; renderTree(); }
   }
   function treeRows(items, depth) {
     const p = state.picker;
@@ -651,7 +672,8 @@
     p.root.forEach(it => p.selected.set(selKey(it), { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined }));
     renderTree();
   });
-  on('#pickerRefreshBtn', 'click', () => { if (state.picker) loadPickerRoot(); });
+  on('#pickerRefreshBtn', 'click', () => { if (state.picker) loadPickerRoot(true); });
+  on('#pickerList', 'click', e => { if (e.target.closest('#pickerRootRetry')) loadPickerRoot(true); });
   on('#pickerExpandAllBtn', 'click', async () => {
     const p = state.picker; if (!p) return;
     const queue = p.root.filter(x => x.isDir);
@@ -690,11 +712,14 @@
   }
   async function loadDirCurrent() {
     const d = state.dir; if (!d) return;
+    const seq = (state.dirSeq = (state.dirSeq || 0) + 1);
     const fid = d.stack.length ? d.stack[d.stack.length - 1].fid : '';
     const listEl = $('#dirList');
-    if (listEl && (!d.entries || !d.entries.length)) listEl.innerHTML = '<div class="muted small" style="padding:16px">加载中…</div>';
+    $('#dirError').textContent = '';
+    if (listEl) listEl.innerHTML = '<div class="muted small" style="padding:16px">加载中…（目录较大时可能需要几秒）</div>';
     try {
-      const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''));
+      const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''), { timeoutMs: 20000 });
+      if (state.dir !== d || seq !== state.dirSeq) return;
       let list = (entries || []).filter(x => x.isDir);
       if (d.pin) {
         const idx = list.findIndex(e => (d.pin.id && String(e.id) === String(d.pin.id)) || e.name === d.pin.name);
@@ -709,7 +734,11 @@
       d.entries = list;
       $('#dirError').textContent = '';
       renderDir();
-    } catch (err) { $('#dirError').textContent = err.message; if (listEl) listEl.innerHTML = ''; }
+    } catch (err) {
+      if (state.dir !== d || seq !== state.dirSeq) return;
+      $('#dirError').textContent = err.message;
+      if (listEl) listEl.innerHTML = `<div class="muted small" style="padding:16px">${esc(err.message)} <button type="button" class="btn small ghost" id="dirRetryBtn">重试</button></div>`;
+    }
   }
   function renderDir() {
     const d = state.dir; if (!d) return;
@@ -739,6 +768,7 @@
   }
   on('#dirCrumb', 'click', e => { const b = e.target.closest('[data-crumb]'); if (!b) return; const i = Number(b.dataset.crumb); state.dir.pin = null; state.dir.stack = i < 0 ? [] : state.dir.stack.slice(0, i + 1); loadDirCurrent(); });
   on('#dirList', 'click', e => {
+    if (e.target.closest('#dirRetryBtn')) { loadDirCurrent(); return; }
     const enter = e.target.closest('[data-dir-enter]');
     if (enter) { state.dir.pin = null; state.dir.stack.push({ fid: enter.dataset.dirEnter, name: enter.dataset.dirName }); loadDirCurrent(); return; }
     const ren = e.target.closest('[data-dir-rename]');
@@ -1553,7 +1583,7 @@
     }
     sel.disabled = false;
     if (hint) hint.textContent = '默认账号带 ⭐ 标记；保存后任务绑定所选账号，切换默认不影响已有任务。';
-    sel.innerHTML = list.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ 默认 · ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`).join('');
+    sel.innerHTML = list.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ 默认 · ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : (a.status === 'unreachable' ? '（连接异常）' : '')}</option>`).join('');
     const fallback = (list.find(a => a.isDefault) || list[0]).id;
     const want = Number(selectedId) > 0 ? Number(selectedId) : fallback;
     sel.value = String(want);
@@ -2209,8 +2239,9 @@
     let statusText = a.status || '';
     if (a.status === 'ok') statusText = '正常';
     else if (a.status === 'error') statusText = 'Cookie 失效';
-    else statusText = a.hasCookie ? '未验证' : '未配置';
-    const badgeCls = a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : 'logged_out');
+    else if (a.status === 'unreachable') statusText = '连接异常';
+    else statusText = (a.hasCookie || a.loggedIn) ? '未验证' : '未配置';
+    const badgeCls = a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'error' : (a.status === 'unreachable' ? 'partial' : 'logged_out'));
     const act = (action) => `data-acct-act="${action}" data-id="${a.id}"`;
     let actions = `<button class="btn small ghost" ${act('test')}>测试连接</button>`;
     if (!a.isDefault) actions += `<button class="btn small ghost" ${act('default')}>设为默认</button>`;
@@ -2519,7 +2550,7 @@
     const ta = (list || []).filter(a => a.provider === 'tianyi');
     const qDef = qa.find(a => a.isDefault) || qa[0];
     const tDef = ta.find(a => a.isDefault) || ta[0];
-    qs.innerHTML = `<option value="0">默认账号${qDef ? '（' + esc(qDef.name) + '）' : '（该节点暂无夸克账号）'}</option>` + qa.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : ''}</option>`).join('');
+    qs.innerHTML = `<option value="0">默认账号${qDef ? '（' + esc(qDef.name) + '）' : '（该节点暂无夸克账号）'}</option>` + qa.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.status === 'error' ? '（Cookie 失效）' : (a.status === 'unreachable' ? '（连接异常）' : '')}</option>`).join('');
     ts.innerHTML = `<option value="0">默认账号${tDef ? '（' + esc(tDef.name) + '）' : '（该节点暂无天翼账号）'}</option>` + ta.map(a => `<option value="${a.id}">${a.isDefault ? '⭐ ' : ''}${esc(a.name)}${a.loggedIn ? '（已登录）' : '（未登录）'}</option>`).join('');
     if (qSel && Array.from(qs.options).some(o => o.value === String(qSel))) qs.value = String(qSel);
     if (tSel && Array.from(ts.options).some(o => o.value === String(tSel))) ts.value = String(tSel);

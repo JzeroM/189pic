@@ -139,6 +139,31 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 }
 
 func (c *Client) requestBase(ctx context.Context, base, method, path string, query url.Values, body any, out any) ([]byte, error) {
+	attempts := 1
+	if isSafeReadRequest(method, path) {
+		attempts = len(RetryBackoffs) + 1
+	}
+	var data []byte
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		data, err = c.requestBaseOnce(ctx, base, method, path, query, body, out)
+		if err == nil {
+			return data, nil
+		}
+		if attempt == attempts-1 || !IsTransientError(err) {
+			return nil, err
+		}
+		if !sleepRetry(ctx, attempt) {
+			return nil, ctx.Err()
+		}
+	}
+	return data, err
+}
+
+func (c *Client) requestBaseOnce(ctx context.Context, base, method, path string, query url.Values, body any, out any) ([]byte, error) {
 	u := base + path
 	if query == nil {
 		query = url.Values{}
@@ -183,10 +208,10 @@ func (c *Client) requestBase(ctx context.Context, base, method, path string, que
 		if msg == "" {
 			msg = fmt.Sprintf("http %d", resp.StatusCode)
 		}
-		return nil, fmt.Errorf("夸克接口错误: %s", msg)
+		return nil, &APIError{HTTPStatus: resp.StatusCode, Status: apiErr.Status, Code: apiErr.Code, Message: msg}
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("夸克 http %d: %.200s", resp.StatusCode, string(data))
+		return nil, &APIError{HTTPStatus: resp.StatusCode, Raw: fmt.Sprintf("夸克 http %d: %.200s", resp.StatusCode, string(data))}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -200,10 +225,14 @@ func (c *Client) mergeCookies(cookies []*http.Cookie) {
 	if len(cookies) == 0 {
 		return
 	}
+	// Upstream OpenList keeps Quark's login stable by absorbing the refreshed
+	// session cookies (__puus, and __pus for some endpoints) from every
+	// response and persisting them immediately. Only those session keys are
+	// updated; unrelated cookies are preserved untouched.
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	pairs := map[string]string{}
 	order := []string{}
+	keys := map[string]string{}
 	for _, part := range strings.Split(c.cookie, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if ok && k != "" {
@@ -211,6 +240,7 @@ func (c *Client) mergeCookies(cookies []*http.Cookie) {
 				order = append(order, k)
 			}
 			pairs[k] = v
+			keys[strings.ToLower(k)] = k
 		}
 	}
 	changed := false
@@ -218,15 +248,24 @@ func (c *Client) mergeCookies(cookies []*http.Cookie) {
 		if ck.Name == "" {
 			continue
 		}
-		if _, exists := pairs[ck.Name]; !exists {
-			order = append(order, ck.Name)
+		low := strings.ToLower(ck.Name)
+		if low != "__puus" && low != "__pus" {
+			continue
 		}
-		if pairs[ck.Name] != ck.Value {
-			pairs[ck.Name] = ck.Value
+		name := ck.Name
+		if existing, ok := keys[low]; ok {
+			name = existing
+		} else {
+			keys[low] = name
+			order = append(order, name)
+		}
+		if pairs[name] != ck.Value {
+			pairs[name] = ck.Value
 			changed = true
 		}
 	}
 	if !changed {
+		c.mu.Unlock()
 		return
 	}
 	parts := make([]string, 0, len(order))
@@ -234,53 +273,126 @@ func (c *Client) mergeCookies(cookies []*http.Cookie) {
 		parts = append(parts, k+"="+pairs[k])
 	}
 	c.cookie = strings.Join(parts, "; ")
-	if c.onCookie != nil {
-		c.onCookie(c.cookie)
+	updated := c.cookie
+	cb := c.onCookie
+	c.mu.Unlock()
+	if cb != nil {
+		cb(updated)
 	}
+}
+
+type sortItem struct {
+	FID        string `json:"fid"`
+	FileName   string `json:"file_name"`
+	Size       int64  `json:"size"`
+	File       bool   `json:"file"`
+	Category   int    `json:"category"`
+	UpdatedAt  int64  `json:"updated_at"`
+	LCreatedAt int64  `json:"l_created_at"`
 }
 
 type sortResp struct {
 	Data struct {
-		List []struct {
-			FID        string `json:"fid"`
-			FileName   string `json:"file_name"`
-			Size       int64  `json:"size"`
-			File       bool   `json:"file"`
-			Category   int    `json:"category"`
-			UpdatedAt  int64  `json:"updated_at"`
-			LCreatedAt int64  `json:"l_created_at"`
-		} `json:"list"`
+		List []sortItem `json:"list"`
 	} `json:"data"`
+	Metadata struct {
+		Total int `json:"_total"`
+	} `json:"metadata"`
 }
 
-// List returns all entries of a folder.
+func (c *Client) fetchSortPage(ctx context.Context, fid string, page int) ([]sortItem, int, error) {
+	q := url.Values{}
+	q.Set("pdir_fid", fid)
+	q.Set("_size", "100")
+	q.Set("_page", strconv.Itoa(page))
+	q.Set("_fetch_total", "1")
+	q.Set("fetch_all_file", "1")
+	q.Set("fetch_risk_file_name", "1")
+	q.Set("_sort", "file_type:asc,file_name:asc")
+	var resp sortResp
+	if _, err := c.request(ctx, http.MethodGet, "/file/sort", q, nil, &resp); err != nil {
+		return nil, 0, err
+	}
+	return resp.Data.List, resp.Metadata.Total, nil
+}
+
+func sortItemsToEntries(items []sortItem) []Entry {
+	out := make([]Entry, 0, len(items))
+	for _, f := range items {
+		out = append(out, Entry{
+			FID:      f.FID,
+			Name:     html.UnescapeString(f.FileName),
+			Size:     f.Size,
+			IsDir:    !f.File,
+			Category: f.Category,
+			Modified: time.UnixMilli(f.UpdatedAt),
+		})
+	}
+	return out
+}
+
+// List returns all entries of a folder. Large folders use bounded concurrent
+// page fetches once the API reports a total; failures are retried by the
+// safe-read retry layer.
 func (c *Client) List(ctx context.Context, fid string) ([]Entry, error) {
-	out := make([]Entry, 0, 32) // never nil: JSON must be [] not null
-	for page := 1; ; page++ {
-		q := url.Values{}
-		q.Set("pdir_fid", fid)
-		q.Set("_size", "100")
-		q.Set("_page", strconv.Itoa(page))
-		q.Set("_fetch_total", "1")
-		q.Set("fetch_all_file", "1")
-		q.Set("fetch_risk_file_name", "1")
-		q.Set("_sort", "file_type:asc,file_name:asc")
-		var resp sortResp
-		if _, err := c.request(ctx, http.MethodGet, "/file/sort", q, nil, &resp); err != nil {
-			return nil, err
+	first, total, err := c.fetchSortPage(ctx, fid, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := sortItemsToEntries(first)
+	if total > 100 {
+		pages := (total + 99) / 100
+		if pages > 500 {
+			pages = 500
 		}
-		for _, f := range resp.Data.List {
-			out = append(out, Entry{
-				FID:      f.FID,
-				Name:     html.UnescapeString(f.FileName),
-				Size:     f.Size,
-				IsDir:    !f.File,
-				Category: f.Category,
-				Modified: time.UnixMilli(f.UpdatedAt),
-			})
+		if pages > 1 {
+			results := make([][]sortItem, pages-1)
+			errs := make([]error, pages-1)
+			sem := make(chan struct{}, 4)
+			var wg sync.WaitGroup
+			for p := 2; p <= pages; p++ {
+				p := p
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						errs[p-2] = ctx.Err()
+						return
+					}
+					items, _, err := c.fetchSortPage(ctx, fid, p)
+					if err != nil {
+						errs[p-2] = err
+						return
+					}
+					results[p-2] = items
+				}()
+			}
+			wg.Wait()
+			for _, err := range errs {
+				if err != nil {
+					return nil, err
+				}
+			}
+			for _, items := range results {
+				out = append(out, sortItemsToEntries(items)...)
+			}
+			return out, nil
 		}
-		if len(resp.Data.List) < 100 {
-			break
+	}
+	// Fallback for servers that don't report total: sequential until short page.
+	if total == 0 && len(first) >= 100 {
+		for page := 2; ; page++ {
+			items, _, err := c.fetchSortPage(ctx, fid, page)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sortItemsToEntries(items)...)
+			if len(items) < 100 {
+				break
+			}
 		}
 	}
 	return out, nil

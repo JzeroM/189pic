@@ -1158,3 +1158,91 @@ func TestIgnoreYearRenameRules(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedDirectoryWithFilesAndStaleFIDPathMatch(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	// Single root folder 剧集 contains 电影/{01.mkv,2.mkv,3.mkv}.
+	fq.addShareDir("SF", "MOV", "电影")
+	fq.addShareFile("MOV", "M1", "01.mkv", 10)
+	fq.addShareFile("MOV", "M2", "2.mkv", 20)
+	fq.addShareFile("MOV", "M3", "3.mkv", 30)
+	// Stale FID + path without root prefix: should still match by normalized path.
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "电影合集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{{FID: "STALE-FID", Path: "/电影", Name: "电影", IsDir: true}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatalf("check err: %v", err)
+	}
+	if res.Saved != 3 || res.Failed != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	task, _ := st.ShareTask(id)
+	if task.LinkInvalid || task.LastStatus != "success" {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+func TestSelectedDirectoryMissingAndExtensionMismatch(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.addShareDir("SF", "ONLY", "onlymkv")
+	fq.addShareFile("ONLY", "O1", "01.mkv", 10)
+	// Missing selection must not be reported as an empty link.
+	id1, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "不存在目录", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst1",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{{FID: "GONE", Path: "/不存在", Name: "不存在", IsDir: true}},
+	})
+	_, err := m.CheckNow(context.Background(), id1)
+	if err == nil || !strings.Contains(err.Error(), "所选目录不存在或分享内容已变化") || strings.Contains(err.Error(), "所选链接目录为空") {
+		t.Fatalf("missing selection err = %v", err)
+	}
+	t1, _ := st.ShareTask(id1)
+	if t1.LinkInvalid || t1.LastStatus != "failed" {
+		t.Fatalf("missing selection task = %+v", t1)
+	}
+	// Existing selected directory with only mkv files but task filters mp4:
+	// not a link-invalid state; just no new files.
+	id2, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "扩展名不匹配", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst2",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{{FID: "ONLY", Path: "/剧集/onlymkv", Name: "onlymkv", IsDir: true}},
+	})
+	if _, err := m.CheckNow(context.Background(), id2); err != nil {
+		t.Fatalf("extension mismatch check err: %v", err)
+	}
+	t2, _ := st.ShareTask(id2)
+	if t2.LinkInvalid || t2.LastStatus != "success" {
+		t.Fatalf("extension mismatch task = %+v", t2)
+	}
+}
+
+func TestTransientCheckFailureKeepsLastSuccessStatus(t *testing.T) {
+	m, st, _, _ := newShareTestEnv(t)
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"status":503,"message":"系统繁忙，请稍后重试"}`))
+	}))
+	t.Cleanup(failSrv.Close)
+	failQ := quark.New(quark.Options{Cookie: "a=b"})
+	failQ.SetTestBase(failSrv.URL)
+	m.quark = func() *quark.Client { return failQ }
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "临时失败", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+	})
+	now := time.Now().Unix()
+	_ = st.SetShareTaskResult(id, "success", "新增转存 1，重命名 0，跳过 0，失败 0", now)
+	if _, err := m.CheckNow(context.Background(), id); err == nil {
+		t.Fatal("transient failure should return error")
+	}
+	task, _ := st.ShareTask(id)
+	if task.LastStatus != "success" || task.LinkInvalid {
+		t.Fatalf("transient failure must keep success status: %+v", task)
+	}
+	if !strings.Contains(task.LastMessage, "本次检查暂时失败") || !strings.Contains(task.LastMessage, "已保留上次成功状态") {
+		t.Fatalf("transient message = %q", task.LastMessage)
+	}
+}

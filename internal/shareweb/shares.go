@@ -2,6 +2,7 @@ package shareweb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -56,32 +57,38 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	stoken, err := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode)
+	key := fmt.Sprintf("share|%d|%s|%s|%s", req.QuarkAccountID, link.PwdID, link.Passcode, req.PdirFID)
+	force := r.URL.Query().Get("refresh") == "1"
+	data, err := s.cachedBrowseJSON(ctx, key, 30*time.Second, force, func(ctx context.Context) ([]byte, error) {
+		stoken, err := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode)
+		if err != nil {
+			return nil, errors.New("读取分享失败: " + err.Error())
+		}
+		q := s.QuarkFor(req.QuarkAccountID)
+		if q == nil {
+			return nil, errors.New("所选工作台夸克账号不存在")
+		}
+		entries, err := q.ListShare(ctx, link.PwdID, stoken, req.PdirFID)
+		if err != nil {
+			return nil, errors.New("读取分享目录失败: " + err.Error())
+		}
+		type item struct {
+			FID   string `json:"fid"`
+			Name  string `json:"name"`
+			IsDir bool   `json:"isDir"`
+			Size  int64  `json:"size"`
+		}
+		out := make([]item, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, item{FID: e.FID, Name: e.Name, IsDir: e.IsDir, Size: e.Size})
+		}
+		return json.Marshal(out)
+	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取分享失败: "+err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	q := s.QuarkFor(req.QuarkAccountID)
-	if q == nil {
-		writeErr(w, http.StatusBadRequest, "所选工作台夸克账号不存在")
-		return
-	}
-	entries, err := q.ListShare(ctx, link.PwdID, stoken, req.PdirFID)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取分享目录失败: "+err.Error())
-		return
-	}
-	type item struct {
-		FID   string `json:"fid"`
-		Name  string `json:"name"`
-		IsDir bool   `json:"isDir"`
-		Size  int64  `json:"size"`
-	}
-	out := make([]item, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, item{FID: e.FID, Name: e.Name, IsDir: e.IsDir, Size: e.Size})
-	}
-	writeJSON(w, out)
+	writeRawPass(w, http.StatusOK, data)
 }
 
 type shareTaskView struct {

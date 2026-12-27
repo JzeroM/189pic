@@ -1,13 +1,18 @@
 package shareweb
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/JzeroM/189pic/internal/quark"
 	"github.com/JzeroM/189pic/internal/store"
 )
 
@@ -203,5 +208,97 @@ func TestResourceProxySettingsAndScope(t *testing.T) {
 	}
 	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"qqchannel","config":{"appId":"a"}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "AppSecret") {
 		t.Fatalf("qq required validation = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBrowseCacheSingleflightAndRefresh(t *testing.T) {
+	srv := &Server{}
+	var calls int32
+	fn := func(ctx context.Context) ([]byte, error) {
+		atomic.AddInt32(&calls, 1)
+		time.Sleep(20 * time.Millisecond)
+		return []byte(`["ok"]`), nil
+	}
+	// Concurrent identical calls coalesce to one upstream request.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			data, err := srv.cachedBrowseJSON(context.Background(), "own|1|fid=0", time.Minute, false, fn)
+			if err != nil || string(data) != `["ok"]` {
+				t.Errorf("cached data=%q err=%v", data, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("singleflight calls = %d", n)
+	}
+	// Hit TTL cache.
+	if _, err := srv.cachedBrowseJSON(context.Background(), "own|1|fid=0", time.Minute, false, fn); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("ttl cache calls = %d", n)
+	}
+	// Force refresh bypasses cache.
+	if _, err := srv.cachedBrowseJSON(context.Background(), "own|1|fid=0", time.Minute, true, fn); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 2 {
+		t.Fatalf("refresh calls = %d", n)
+	}
+	srv.invalidateBrowseCache("own|1|")
+	if _, err := srv.cachedBrowseJSON(context.Background(), "own|1|fid=0", time.Minute, false, fn); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 3 {
+		t.Fatalf("invalidate calls = %d", n)
+	}
+}
+
+func TestQuarkAccountTransientStatusAndRetry(t *testing.T) {
+	srv, _, handler, ck := newTestShareServer(t)
+	rec, body := doJSONTest(t, handler, "POST", "/api/accounts?scope=local", `{"name":"临时测试账号","cookie":"a=b"}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create account = %d %s", rec.Code, rec.Body.String())
+	}
+	accID := int64(body["account"].(map[string]any)["id"].(float64))
+	var calls int32
+	alwaysFail := int32(0)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if atomic.LoadInt32(&alwaysFail) == 1 || n <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"status":503,"message":"系统繁忙，请稍后重试"}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":200,"code":0,"data":{"list":[],"total":0},"metadata":{"_total":0}}`)
+	}))
+	defer fake.Close()
+	fq := quark.New(quark.Options{Cookie: "a=b"})
+	fq.SetTestBase(fake.URL)
+	srv.qmu.Lock()
+	srv.qclients[accID] = fq
+	srv.qmu.Unlock()
+	// Transient failures retry and eventually succeed.
+	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/accounts/%d/test?scope=local", accID), `{}`, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("retry test = %d %s", rec.Code, rec.Body.String())
+	}
+	acc, _ := srv.st.CloudAccount(accID)
+	if acc.Status != "ok" || acc.LastError != "" {
+		t.Fatalf("after success = %+v", acc)
+	}
+	// Persistent transient failure keeps previous ok status and never claims Cookie invalid.
+	atomic.StoreInt32(&alwaysFail, 1)
+	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/accounts/%d/test?scope=local", accID), `{}`, ck)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "连接暂时异常") || strings.Contains(rec.Body.String(), "Cookie 无效") {
+		t.Fatalf("transient failure = %d %s", rec.Code, rec.Body.String())
+	}
+	acc, _ = srv.st.CloudAccount(accID)
+	if acc.Status != "ok" || !strings.Contains(acc.LastError, "暂时异常") {
+		t.Fatalf("transient preserved status = %+v", acc)
 	}
 }

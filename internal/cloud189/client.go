@@ -206,6 +206,10 @@ func (c *Client) Init(ctx context.Context) error {
 	if c.LoggedIn() {
 		if err := c.refreshSession(ctx); err == nil {
 			return nil
+		} else if IsTransientError(err) {
+			// Keep the saved session on transient network failures; a later
+			// request/keepAlive will recover without forcing a new login.
+			return err
 		}
 	}
 	return c.Login(ctx, "")
@@ -571,11 +575,52 @@ func (c *Client) authRequest(ctx context.Context, method, rawURL string, form ur
 }
 
 // refreshSession renews the short-lived sessionKey using the access token.
+// Safe read-only retries (3 retries, short backoff) are used for transient
+// network/5xx failures; an invalid/expired access token transparently rotates
+// through refreshToken. Tokens are never cleared on transient errors.
 func (c *Client) refreshSession(ctx context.Context) error {
+	return c.refreshSessionDepth(ctx, 0)
+}
+
+var errInvalidOpenToken = errors.New("UserInvalidOpenToken")
+
+func (c *Client) refreshSessionDepth(ctx context.Context, depth int) error {
 	tok := c.Token()
-	if tok == nil || tok.AccessToken == "" {
+	if tok == nil {
 		return errors.New("no access token")
 	}
+	if tok.AccessToken == "" && tok.RefreshToken != "" {
+		return c.refreshTokenDepth(ctx, depth)
+	}
+	if tok.AccessToken == "" {
+		return errors.New("no access token")
+	}
+	var lastErr error
+	for attempt := 0; attempt <= len(tianyiRetryBackoffs); attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		lastErr = c.refreshSessionOnce(ctx, tok)
+		if lastErr == nil {
+			return nil
+		}
+		if errors.Is(lastErr, errInvalidOpenToken) || strings.Contains(strings.ToLower(lastErr.Error()), "userinvalidopentoken") {
+			if depth >= 2 {
+				return lastErr
+			}
+			return c.refreshTokenDepth(ctx, depth+1)
+		}
+		if !IsTransientError(lastErr) || attempt == len(tianyiRetryBackoffs) {
+			return lastErr
+		}
+		if !sleepTianyiRetry(ctx, attempt) {
+			return ctx.Err()
+		}
+	}
+	return lastErr
+}
+
+func (c *Client) refreshSessionOnce(ctx context.Context, tok *Token) error {
 	u := c.apiBase + "/getSessionForPC.action?" + clientSuffix().Encode() + "&appId=" + appID + "&accessToken=" + url.QueryEscape(tok.AccessToken)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	req.Header.Set("X-Request-ID", randomID())
@@ -591,7 +636,7 @@ func (c *Client) refreshSession(ctx context.Context) error {
 	_ = decodeAny(body, &erron)
 	if erron.HasError() {
 		if fmt.Sprint(erron.ResCode) == "UserInvalidOpenToken" || strings.Contains(string(body), "UserInvalidOpenToken") {
-			return c.refreshToken(ctx)
+			return errInvalidOpenToken
 		}
 		return &erron
 	}
@@ -611,48 +656,86 @@ func (c *Client) refreshSession(ctx context.Context) error {
 }
 
 func (c *Client) refreshToken(ctx context.Context) error {
+	return c.refreshTokenDepth(ctx, 0)
+}
+
+func (c *Client) refreshTokenDepth(ctx context.Context, depth int) error {
 	tok := c.Token()
 	if tok == nil || tok.RefreshToken == "" {
 		return errors.New("refresh token is empty")
 	}
-	data, err := c.authRaw(ctx, http.MethodPost, c.authBase+"/api/oauth2/refreshToken.do",
-		url.Values{
-			"clientId":     {appID},
-			"refreshToken": {tok.RefreshToken},
-			"grantType":    {"refresh_token"},
-			"format":       {"json"},
-		}, nil)
-	if err != nil {
-		return err
+	var lastErr error
+	for attempt := 0; attempt <= len(tianyiRetryBackoffs); attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		data, err := c.authRaw(ctx, http.MethodPost, c.authBase+"/api/oauth2/refreshToken.do",
+			url.Values{
+				"clientId":     {appID},
+				"refreshToken": {tok.RefreshToken},
+				"grantType":    {"refresh_token"},
+				"format":       {"json"},
+			}, nil)
+		if err != nil {
+			lastErr = err
+			if IsTransientError(err) && attempt < len(tianyiRetryBackoffs) {
+				if !sleepTianyiRetry(ctx, attempt) {
+					return ctx.Err()
+				}
+				continue
+			}
+			return err
+		}
+		var erron RespErr
+		_ = decodeAny(data, &erron)
+		if erron.HasError() {
+			lastErr = &erron
+			if IsTransientError(lastErr) && attempt < len(tianyiRetryBackoffs) {
+				if !sleepTianyiRetry(ctx, attempt) {
+					return ctx.Err()
+				}
+				continue
+			}
+			return lastErr
+		}
+		var token appSessionResp
+		if err := decodeAny(data, &token); err != nil {
+			return err
+		}
+		if token.AccessToken == "" {
+			return fmt.Errorf("刷新 token 失败")
+		}
+		updated := *tok
+		updated.AccessToken = token.AccessToken
+		if token.RefreshToken != "" {
+			updated.RefreshToken = token.RefreshToken
+		}
+		c.setToken(&updated)
+		return c.refreshSessionDepth(ctx, depth)
 	}
-	var erron RespErr
-	_ = decodeAny(data, &erron)
-	if erron.HasError() {
-		return &erron
-	}
-	var token appSessionResp
-	if err := decodeAny(data, &token); err != nil {
-		return err
-	}
-	if token.AccessToken == "" {
-		return fmt.Errorf("刷新 token 失败")
-	}
-	updated := *tok
-	updated.AccessToken = token.AccessToken
-	updated.RefreshToken = token.RefreshToken
-	c.setToken(&updated)
-	return c.refreshSession(ctx)
+	return lastErr
 }
 
 // ensureSession refreshes the session once; callers retry on auth errors.
+// Transient failures keep the current token/session untouched and never
+// trigger a fresh interactive login.
 func (c *Client) ensureSession(ctx context.Context) error {
-	if err := c.refreshSession(ctx); err == nil {
+	err := c.refreshSession(ctx)
+	if err == nil {
 		return nil
+	}
+	if IsTransientError(err) {
+		return err
 	}
 	if c.username == "" || c.password == "" {
 		return errors.New("天翼登录已失效，请重新登录")
 	}
 	return c.Login(ctx, "")
+}
+
+// RecoverSession attempts to refresh the current session/token chain.
+func (c *Client) RecoverSession(ctx context.Context) error {
+	return c.ensureSession(ctx)
 }
 
 // TokenError marks errors that can be fixed by logging in again.
@@ -702,14 +785,52 @@ func (c *Client) requestRetry(ctx context.Context, method, rawURL string, params
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
+	var data []byte
+	var doErr error
+	attempts := 1
+	if strings.EqualFold(method, http.MethodGet) {
+		attempts = len(tianyiRetryBackoffs) + 1
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			// Re-sign with fresh date/request-id for each retry.
+			date = time.Now().UTC().Format(http.TimeFormat)
+			req.Header.Set("Date", date)
+			req.Header.Set("X-Request-ID", randomID())
+			req.Header.Set("Signature", sign(tok.SessionSecret, tok.SessionKey, method, rawURL, date, paramsData))
+			if form != nil {
+				req.Body = io.NopCloser(strings.NewReader(form.Encode()))
+			}
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			doErr = err
+			if attempt < attempts-1 && IsTransientError(err) && sleepTianyiRetry(ctx, attempt) {
+				continue
+			}
+			return nil, err
+		}
+		func() {
+			defer resp.Body.Close()
+			data, doErr = io.ReadAll(resp.Body)
+		}()
+		if doErr != nil {
+			if attempt < attempts-1 && IsTransientError(doErr) && sleepTianyiRetry(ctx, attempt) {
+				continue
+			}
+			return nil, doErr
+		}
+		var erronCheck RespErr
+		if json.Unmarshal(data, &erronCheck) != nil {
+			_ = xml.Unmarshal(data, &erronCheck)
+		}
+		if erronCheck.HasError() && IsTransientError(&erronCheck) && attempt < attempts-1 {
+			if sleepTianyiRetry(ctx, attempt) {
+				continue
+			}
+			return nil, ctx.Err()
+		}
+		break
 	}
 	if strings.Contains(string(data), "InvalidSessionKey") || strings.Contains(string(data), "userSessionBO is null") {
 		if allowRefresh {

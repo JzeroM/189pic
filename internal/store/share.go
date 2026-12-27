@@ -254,6 +254,17 @@ func (s *Store) SetShareTaskResult(id int64, status, message string, checkAt int
 	return err
 }
 
+// SetShareTaskTransientMessage records a transient check failure without
+// overwriting the last known-good status.
+func (s *Store) SetShareTaskTransientMessage(id int64, message string, checkAt int64) error {
+	if checkAt == 0 {
+		checkAt = time.Now().Unix()
+	}
+	_, err := s.db.Exec(`UPDATE share_tasks SET last_check_at=?, last_message=?, updated_at=? WHERE id=?`,
+		checkAt, message, checkAt, id)
+	return err
+}
+
 // SetShareTaskManualComplete updates the manual-complete flag.
 func (s *Store) SetShareTaskManualComplete(id int64, complete bool) error {
 	v := 0

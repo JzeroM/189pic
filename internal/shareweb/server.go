@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -53,6 +54,10 @@ type Server struct {
 	tmdbBase      string
 	tmdbImageBase string
 	cleanupMu     sync.Mutex
+
+	browseMu       sync.Mutex
+	browseCache    map[string]browseCacheEntry
+	browseInflight map[string]*browseInflight
 }
 
 type shareToken struct {
@@ -682,7 +687,8 @@ func (s *Server) tmdbImage(w http.ResponseWriter, r *http.Request) {
 // --- quark directory management ---
 
 func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
-	q := s.QuarkFor(parseInt64(r.URL.Query().Get("accountId")))
+	accountID := parseInt64(r.URL.Query().Get("accountId"))
+	q := s.QuarkFor(accountID)
 	if q == nil || strings.TrimSpace(q.Cookie()) == "" {
 		writeErr(w, http.StatusBadRequest, "未配置夸克 Cookie")
 		return
@@ -690,33 +696,42 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	fid := r.URL.Query().Get("fid")
-	if rawPath := r.URL.Query().Get("path"); rawPath != "" {
-		resolved, err := q.ResolvePath(ctx, rawPath)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "目录不存在: "+rawPath)
-			return
+	rawPath := r.URL.Query().Get("path")
+	key := "own|" + strconv.FormatInt(accountID, 10) + "|fid=" + fid + "|path=" + rawPath
+	force := r.URL.Query().Get("refresh") == "1"
+	data, err := s.cachedBrowseJSON(ctx, key, 30*time.Second, force, func(ctx context.Context) ([]byte, error) {
+		localFID := fid
+		if rawPath != "" {
+			resolved, err := q.ResolvePath(ctx, rawPath)
+			if err != nil {
+				return nil, fmt.Errorf("目录不存在: %s", rawPath)
+			}
+			localFID = resolved
 		}
-		fid = resolved
-	}
-	if fid == "" {
-		fid = quark.DriveRoot
-	}
-	entries, err := q.List(ctx, fid)
+		if localFID == "" {
+			localFID = quark.DriveRoot
+		}
+		entries, err := q.List(ctx, localFID)
+		if err != nil {
+			return nil, err
+		}
+		type entry struct {
+			Name  string `json:"name"`
+			ID    string `json:"id"`
+			IsDir bool   `json:"isDir"`
+			Size  int64  `json:"size"`
+		}
+		out := make([]entry, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, entry{Name: e.Name, ID: e.FID, IsDir: e.IsDir, Size: e.Size})
+		}
+		return json.Marshal(out)
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	type entry struct {
-		Name  string `json:"name"`
-		ID    string `json:"id"`
-		IsDir bool   `json:"isDir"`
-		Size  int64  `json:"size"`
-	}
-	out := make([]entry, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, entry{Name: e.Name, ID: e.FID, IsDir: e.IsDir, Size: e.Size})
-	}
-	writeJSON(w, out)
+	writeRawPass(w, http.StatusOK, data)
 }
 
 func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
@@ -749,6 +764,7 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.invalidateBrowseCache("own|" + strconv.FormatInt(req.QuarkAccountID, 10) + "|")
 	writeJSON(w, map[string]any{"fid": fid, "path": full})
 }
 
@@ -787,6 +803,7 @@ func (s *Server) renameDir(w http.ResponseWriter, r *http.Request) {
 	if parent == "/" {
 		newPath = "/" + strings.TrimSpace(req.NewName)
 	}
+	s.invalidateBrowseCache("own|" + strconv.FormatInt(req.QuarkAccountID, 10) + "|")
 	writeJSON(w, map[string]any{"ok": true, "path": newPath})
 }
 
