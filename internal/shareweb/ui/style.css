@@ -835,9 +835,9 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 /* compact follow-task page */
 #view-shares .section-head { margin-bottom: 10px; align-items: center; }
 #view-shares .section-head h2 { font-size: 18px; }
-#sharesList .share-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
-#sharesList .share-card { display: grid; grid-template-columns: 58px minmax(0, 1fr); grid-template-rows: 1fr auto; padding: 0; overflow: hidden; border-radius: 11px; }
-#sharesList .share-card .share-poster { width: 58px; height: 100%; min-height: 84px; aspect-ratio: auto; grid-row: 1 / span 2; font-size: 24px; }
+#sharesList .share-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+#sharesList .share-card { display: grid; grid-template-columns: 68px minmax(0, 1fr); grid-template-rows: 1fr auto; padding: 0; overflow: hidden; border-radius: 11px; }
+#sharesList .share-card .share-poster { width: 68px; height: auto; min-height: 0; aspect-ratio: 2 / 3; object-fit: contain; align-self: center; grid-row: 1 / span 2; font-size: 24px; background: #e8eef5; }
 #sharesList .share-card-body { grid-column: 2; grid-row: 1; padding: 9px 11px 3px; gap: 3px; min-width: 0; }
 #sharesList .share-card-actions { grid-column: 2; grid-row: 2; padding: 0 11px 9px; gap: 4px; }
 #sharesList .share-card .job-title { font-size: 13.5px; gap: 5px; flex-wrap: wrap; }
@@ -863,9 +863,16 @@ textarea { resize: vertical; min-height: 80px; font-family: ui-monospace, SFMono
 .back-to-top { position: fixed; right: 20px; bottom: 22px; z-index: 40; display: inline-flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow); cursor: pointer; font-size: 12.5px; font-weight: 650; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .16s ease, transform .16s ease, visibility .16s ease, border-color .16s ease; }
 .back-to-top.show { opacity: 1; visibility: visible; transform: none; }
 .back-to-top:hover { border-color: var(--primary); color: var(--primary-dark); }
+@media (max-width: 1280px) {
+  #sharesList .share-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  #sharesList .share-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) {
-  #sharesList .share-card { grid-template-columns: 54px minmax(0, 1fr); }
-  #sharesList .share-card .share-poster { width: 54px; min-height: 84px; height: 100%; }
+  #sharesList .share-grid { grid-template-columns: 1fr; }
+  #sharesList .share-card { grid-template-columns: 62px minmax(0, 1fr); }
+  #sharesList .share-card .share-poster { width: 62px; min-height: 0; height: auto; aspect-ratio: 2 / 3; object-fit: contain; }
   #sharesList .share-card .share-card-body { padding: 8px 9px 3px; }
   #sharesList .share-card .share-card-actions { padding: 0 9px 8px; }
   .share-list-actions { flex-wrap: wrap; }

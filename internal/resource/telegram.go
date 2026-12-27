@@ -27,6 +27,8 @@ var (
 	reTgTime         = regexp.MustCompile(`(?i)<time[^>]*datetime="([^"]+)"`)
 	reTgPreviewTitle = regexp.MustCompile(`(?s)class="[^"]*tgme_widget_message_link_preview[^"]*"[^>]*>.*?class="[^"]*link_preview_title[^"]*"[^>]*>(.*?)</div>`)
 	reTGChannel      = regexp.MustCompile(`^[A-Za-z0-9_]{2,64}$`)
+	reTgImage        = regexp.MustCompile(`(?i)background-image:url\('([^']+)'\)|<img[^>]+src="([^"]+)"`)
+	reTgTag          = regexp.MustCompile(`#([^\s#<>"'，。；、]+)`)
 )
 
 func (s *Service) fetchTelegram(ctx context.Context, src store.ResourceSource, opts FetchOptions) (Result, error) {
@@ -116,7 +118,7 @@ func (s *Service) fetchTelegram(ctx context.Context, src store.ResourceSource, o
 					Title: title, Snippet: SnippetFromText(msg.Content),
 					PageURL: msg.PageURL, ShareURL: link.ShareURL,
 					ShareID: link.ShareID, Passcode: link.Passcode,
-					PublishedAt: msg.PublishedAt,
+					PublishedAt: msg.PublishedAt, Tags: msg.Tags, Images: msg.Images,
 				})
 			}
 			if opts.Limit > 0 && len(out) >= opts.Limit {
@@ -140,6 +142,8 @@ type telegramMessage struct {
 	Content     string
 	PageURL     string
 	PublishedAt int64
+	Tags        []string
+	Images      []string
 }
 
 func parseTelegramPage(page, channel string, now time.Time) ([]telegramMessage, int64) {
@@ -206,6 +210,26 @@ func parseTelegramPage(page, channel string, now time.Time) ([]telegramMessage, 
 		}
 		if msg.PublishedAt == 0 {
 			msg.PublishedAt = now.Unix()
+		}
+		tagSeen := map[string]bool{}
+		for _, tm := range reTgTag.FindAllStringSubmatch(textPlain, -1) {
+			if len(tm) > 1 && !tagSeen[tm[1]] {
+				tagSeen[tm[1]] = true
+				msg.Tags = append(msg.Tags, tm[1])
+			}
+		}
+		imgSeen := map[string]bool{}
+		for _, im := range reTgImage.FindAllStringSubmatch(block, -1) {
+			u := ""
+			if len(im) > 1 && im[1] != "" {
+				u = html.UnescapeString(im[1])
+			} else if len(im) > 2 && im[2] != "" {
+				u = html.UnescapeString(im[2])
+			}
+			if strings.HasPrefix(u, "http") && !imgSeen[u] {
+				imgSeen[u] = true
+				msg.Images = append(msg.Images, u)
+			}
 		}
 		out = append(out, msg)
 	}

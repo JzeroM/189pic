@@ -101,7 +101,7 @@
       <div class="section-head">
         <div>
           <h2>资源搜索</h2>
-          <p class="muted">按资源名称聚合搜索 Telegram 频道、资源网站与 QQ 频道中的夸克分享链接；支持直接带入新建追更任务。</p>
+          <p class="muted">按资源名称并发聚合搜索多个 Telegram 公开频道中的夸克分享链接；支持相关性过滤、包含/排除词与直接带入新建追更任务。</p>
         </div>
         <div class="share-toolbar">
           <button id="resourceSourcesBtn" class="btn ghost" type="button">来源管理</button>
@@ -110,12 +110,17 @@
       <div class="card resource-search-bar">
         <div class="input-row">
           <input id="resourceQuery" placeholder="输入资源名称，如：沙丘 2021 / 怪奇物语 S01">
-          <select id="resourceSourceFilter" class="input compact"><option value="0">全部来源</option></select>
+          <select id="resourceSourceFilter" class="input compact"><option value="0">全部频道</option></select>
           <button id="resourceSearchBtn" class="btn primary" type="button">搜索资源</button>
+          <button id="resourceRefreshBtn" class="btn ghost" type="button" title="忽略缓存重新搜索">刷新搜索</button>
+        </div>
+        <div class="input-row" style="margin-top:8px">
+          <input id="resourceInclude" placeholder="包含词（可选，逗号分隔）">
+          <input id="resourceExclude" placeholder="排除词（可选，逗号分隔，如：预告,花絮）">
         </div>
         <div id="resourceSearchStats" class="muted small" style="margin-top:8px"></div>
       </div>
-      <div id="resourceResults"><div class="empty-card">输入资源名称开始搜索。Telegram / QQ 频道需先在「来源管理」配置并同步，网站源会实时搜索。</div></div>
+      <div id="resourceResults"><div class="empty-card">输入资源名称开始搜索。Telegram 频道通过「来源管理」添加，搜索时实时抓取并自动过滤无关结果。</div></div>
     </section>
 
     <section id="view-priority" class="view">
@@ -268,7 +273,7 @@
         </div>
         <div class="card">
           <div class="card-head">网络代理</div>
-          <p class="muted small">仅在勾选的功能中生效；未勾选的功能及资源网站、RSS/Atom、JSON、QQ 频道始终直连。</p>
+          <p class="muted small">仅在勾选的功能中生效；未勾选的功能及所有其他请求始终直连。</p>
           <div class="form-grid">
             <label class="field"><span>代理协议</span><select id="proxyProto"><option value="">不使用代理</option><option value="HTTP">HTTP</option><option value="HTTPS">HTTPS</option><option value="SOCKS5">SOCKS5</option></select></label>
             <label class="field"><span>地址</span><input id="proxyHost" placeholder="127.0.0.1"></label>
@@ -675,73 +680,18 @@
         <div id="resourceSourceList"><div class="empty-state muted small">暂无来源</div></div>
       </div>
       <div class="card" style="margin-top:10px">
-        <div class="card-head" id="resourceSourceFormTitle">新增来源</div>
+        <div class="card-head" id="resourceSourceFormTitle">新增 Telegram 频道</div>
         <input type="hidden" id="resourceSourceId">
         <div class="form-grid">
-          <label class="field"><span>名称</span><input id="resourceSourceName" placeholder="例如：XX 频道 / XX 资源站"></label>
-          <label class="field"><span>类型</span><select id="resourceSourceType">
-            <option value="telegram">Telegram 公开频道</option>
-            <option value="html">资源网站 HTML</option>
-            <option value="rss">RSS / Atom</option>
-            <option value="json">JSON API</option>
-            <option value="qqchannel">QQ 频道（官方机器人）</option>
-          </select></label>
-          <label class="check"><input id="resourceSourceEnabled" type="checkbox" checked><span>启用来源</span></label>
+          <label class="field"><span>频道名称</span><input id="resourceSourceName" placeholder="例如：jnjy_5 / PanjClub"></label>
+          <label class="field"><span>频道用户名或链接</span><input id="resTgChannel" placeholder="例如：jnjy_5 或 https://t.me/jnjy_5"></label>
+          <label class="check"><input id="resourceSourceEnabled" type="checkbox" checked><span>启用频道</span></label>
         </div>
-        <div id="resourceSourceFields" style="margin-top:10px">
-          <div class="form-grid" data-resource-fields="telegram">
-            <label class="field span2"><span>频道用户名或链接</span><input id="resTgChannel" placeholder="例如：jnjy_5 或 https://t.me/jnjy_5"></label>
-          </div>
-          <div data-resource-fields="html">
-            <div class="form-grid">
-              <label class="field span2"><span>搜索地址（支持 {query} 占位符）</span><input id="resHtmlSearchUrl" placeholder="https://example.com/search?q={query}"></label>
-              <label class="field"><span>结果区块正则（可选）</span><input id="resHtmlItemRegex" placeholder="&lt;article[^&gt;]*&gt;.*?&lt;/article&gt;"></label>
-              <label class="field"><span>标题正则（可选，第 1 个捕获组）</span><input id="resHtmlTitleRegex" placeholder="&lt;h2[^&gt;]*&gt;(.*?)&lt;/h2&gt;"></label>
-              <label class="field"><span>详情链接正则（可选，第 1 个捕获组）</span><input id="resHtmlLinkRegex" placeholder="href=&quot;([^&quot;]+)&quot;"></label>
-              <label class="field"><span>最多详情页数（可选）</span><input id="resHtmlMaxDetail" type="number" min="1" max="50" placeholder="10"></label>
-              <label class="check span2"><input id="resHtmlFollowDetail" type="checkbox" checked><span>结果中没有夸克链接时进入详情页提取</span></label>
-            </div>
-          </div>
-          <div data-resource-fields="rss">
-            <div class="form-grid">
-              <label class="field span2"><span>Feed 地址</span><input id="resRssUrl" placeholder="https://example.com/feed.xml"></label>
-              <label class="field span2"><span>搜索地址模板（可选，支持 {query}）</span><input id="resRssSearchUrl" placeholder="https://example.com/search?q={query}"></label>
-              <label class="check span2"><input id="resRssFollowDetail" type="checkbox" checked><span>条目中没有夸克链接时进入详情页提取</span></label>
-            </div>
-          </div>
-          <div data-resource-fields="json">
-            <div class="form-grid">
-              <label class="field span2"><span>请求地址（支持 {query} 占位符）</span><input id="resJsonSearchUrl" placeholder="https://example.com/api/search?q={query}"></label>
-              <label class="field"><span>结果数组路径</span><input id="resJsonItemPath" placeholder="data.list"></label>
-              <label class="field"><span>标题字段</span><input id="resJsonTitlePath" placeholder="title"></label>
-              <label class="field"><span>内容字段</span><input id="resJsonContentPath" placeholder="content"></label>
-              <label class="field"><span>链接字段</span><input id="resJsonUrlPath" placeholder="url"></label>
-              <label class="field"><span>时间字段</span><input id="resJsonTimePath" placeholder="publishedAt"></label>
-              <label class="check span2"><input id="resJsonFollowDetail" type="checkbox"><span>结果中没有夸克链接时进入详情页提取</span></label>
-            </div>
-          </div>
-          <div data-resource-fields="qqchannel">
-            <div class="form-grid">
-              <label class="field"><span>AppID</span><input id="resQqAppId" placeholder="QQ 开放平台机器人 AppID"></label>
-              <label class="field"><span>AppSecret</span><input id="resQqAppSecret" type="password" autocomplete="new-password" placeholder="留空保持已保存密钥"></label>
-              <label class="field"><span>频道 ID（多个换行或逗号分隔）</span><textarea id="resQqGuildIds" rows="2" placeholder="频道 ID"></textarea></label>
-              <label class="field"><span>子频道 ID（可选，多个换行或逗号分隔）</span><textarea id="resQqChannelIds" rows="2" placeholder="子频道 ID"></textarea></label>
-              <label class="field"><span>每频道拉取条数</span><input id="resQqLimit" type="number" min="1" max="100" value="50"></label>
-            </div>
-          </div>
-          <details class="resource-advanced" id="resourceAdvanced">
-            <summary>高级选项（可选）</summary>
-            <div class="form-grid">
-              <label class="field"><span>Cookie</span><input id="resHeaderCookie" autocomplete="off" placeholder="站点 Cookie（可选）"></label>
-              <label class="field"><span>User-Agent</span><input id="resHeaderUA" placeholder="自定义 User-Agent（可选）"></label>
-            </div>
-          </details>
-        </div>
-        <p id="resourceSourceHint" class="muted small"></p>
+        <p class="muted small">搜索时直接请求 t.me/s/{channel}?q=关键词，多频道并发聚合，无需先同步。可一次添加多个频道（逗号或换行分隔）。</p>
         <p id="resourceSourceError" class="error-text"></p>
         <div class="row" style="margin-top:8px">
-          <button id="resourceSourceResetBtn" class="btn ghost small" type="button">清空 / 新增来源</button>
-          <button id="resourceSourceSaveBtn" class="btn primary" type="button">保存来源</button>
+          <button id="resourceSourceResetBtn" class="btn ghost small" type="button">清空 / 新增频道</button>
+          <button id="resourceSourceSaveBtn" class="btn primary" type="button">保存频道</button>
         </div>
       </div>
     </div>

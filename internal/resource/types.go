@@ -10,11 +10,7 @@ import (
 )
 
 const (
-	TypeTelegram  = "telegram"
-	TypeHTML      = "html"
-	TypeRSS       = "rss"
-	TypeJSON      = "json"
-	TypeQQChannel = "qqchannel"
+	TypeTelegram = "telegram"
 )
 
 // SourceView is the API-safe representation of a source. Secret config fields
@@ -30,6 +26,9 @@ type SearchRequest struct {
 	Query     string   `json:"query"`
 	SourceIDs []int64  `json:"sourceIds,omitempty"`
 	Types     []string `json:"types,omitempty"`
+	Include   []string `json:"include,omitempty"`
+	Exclude   []string `json:"exclude,omitempty"`
+	Refresh   bool     `json:"refresh,omitempty"`
 	Limit     int      `json:"limit,omitempty"`
 }
 

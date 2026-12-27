@@ -16,90 +16,69 @@ import (
 	"github.com/JzeroM/189pic/internal/store"
 )
 
-func TestResourceSourcesAPIMaskingAndSearch(t *testing.T) {
+func TestResourceSourcesAPIAndSearch(t *testing.T) {
 	_, st, handler, ck := newTestShareServer(t)
-	// QQ source secret must be masked in list and preserved when saving edits.
-	rec, body := doJSONTest(t, handler, "POST", "/api/resource/sources", `{
-		"name":"QQ资源","type":"qqchannel","enabled":true,"syncIntervalMinutes":15,
-		"config":{"appId":"app1","appSecret":"sec1","guildIds":["G1"]}
-	}`, ck)
-	if rec.Code != http.StatusOK || body["id"] == nil {
-		t.Fatalf("create qq source = %d %s", rec.Code, rec.Body.String())
+	// Only Telegram sources are accepted now.
+	for _, body := range []string{
+		`{"name":"QQ","type":"qqchannel","enabled":true,"config":{"appId":"a"}}`,
+		`{"name":"HTML","type":"html","enabled":true,"config":{"searchUrl":"https://example.com"}}`,
+		`{"name":"RSS","type":"rss","enabled":true,"config":{"url":"https://example.com/feed"}}`,
+		`{"name":"JSON","type":"json","enabled":true,"config":{"url":"https://example.com/api"}}`,
+		`{"name":"x","type":"bad","config":{}}`,
+	} {
+		rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", body, ck)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "仅支持 Telegram") {
+			t.Fatalf("unsupported source = %d %s", rec.Code, rec.Body.String())
+		}
 	}
-	qqID := int64(body["id"].(float64))
-	rec, _ = doJSONTest(t, handler, "GET", "/api/resource/sources", ``, ck)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), maskedSecret) || strings.Contains(rec.Body.String(), `"sec1"`) {
-		t.Fatalf("masked source list = %d %s", rec.Code, rec.Body.String())
-	}
-	rec, body = doJSONTest(t, handler, "PUT", fmt.Sprintf("/api/resource/sources/%d", qqID), `{
-		"name":"QQ资源改名","type":"qqchannel","enabled":true,"syncIntervalMinutes":15,
-		"config":{"appId":"app1","appSecret":"`+maskedSecret+`","guildIds":["G1"]}
-	}`, ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update qq source = %d %s", rec.Code, rec.Body.String())
-	}
-	src, err := st.ResourceSource(qqID)
-	if err != nil || !strings.Contains(src.Config, `"sec1"`) || strings.Contains(src.Config, maskedSecret) {
-		t.Fatalf("secret not preserved: %+v err=%v", src, err)
-	}
-	// Invalid source validation.
-	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"bad","config":{}}`, ck); rec.Code != http.StatusBadRequest {
-		t.Fatalf("bad type = %d", rec.Code)
-	}
-	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"","type":"rss","config":{}}`, ck); rec.Code != http.StatusBadRequest {
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"","type":"telegram","config":{"channel":"demo"}}`, ck); rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty name = %d", rec.Code)
 	}
-	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"bad","type":"rss","config":[]}`, ck); rec.Code != http.StatusBadRequest {
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"bad","type":"telegram","config":[]}`, ck); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad config = %d", rec.Code)
 	}
-
-	// Telegram sync + HTML live search aggregate through the API.
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"缺频道","type":"telegram","config":{}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "频道") {
+		t.Fatalf("missing channel = %d %s", rec.Code, rec.Body.String())
+	}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/s/demo":
-			_, _ = io.WriteString(w, `<div class="tgme_widget_message" data-post="demo/7"><div class="tgme_widget_message_text js-message_text">沙丘 2021 4K https://pan.quark.cn/s/tgapi1 提取码：abcd</div><time datetime="2026-01-02T03:04:05+00:00"></time></div>`)
-		case "/search":
-			_, _ = io.WriteString(w, `<html><body><article class="item"><a href="/s/detail1">沙丘 2021 1080p</a></article></body></html>`)
-		case "/s/detail1":
-			_, _ = io.WriteString(w, `<html><head><title>沙丘 2021 1080p</title></head><body>https://pan.quark.cn/s/webapi1?pwd=9k8m</body></html>`)
-		default:
+		if r.URL.Path != "/s/demo" {
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = io.WriteString(w, `<div class="tgme_widget_message" data-post="demo/7"><div class="tgme_widget_message_text js-message_text">沙丘 2021 4K https://pan.quark.cn/s/tgapi1 提取码：abcd</div><time datetime="2026-01-02T03:04:05+00:00"></time></div>
+<div class="tgme_widget_message" data-post="demo/8"><div class="tgme_widget_message_text js-message_text">无关电影 2020 https://pan.quark.cn/s/other1</div><time datetime="2026-01-03T03:04:05+00:00"></time></div>`)
 	}))
 	defer remote.Close()
-	rec, body = doJSONTest(t, handler, "POST", "/api/resource/sources", fmt.Sprintf(`{
-		"name":"TG频道","type":"telegram","enabled":true,"syncIntervalMinutes":30,
+	rec, body := doJSONTest(t, handler, "POST", "/api/resource/sources", fmt.Sprintf(`{
+		"name":"TG频道","type":"telegram","enabled":true,
 		"config":{"channel":"demo","baseUrl":%q,"maxPages":1}
 	}`, remote.URL), ck)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusOK || body["id"] == nil {
 		t.Fatalf("create tg source = %d %s", rec.Code, rec.Body.String())
 	}
 	tgID := int64(body["id"].(float64))
-	rec, body = doJSONTest(t, handler, "POST", "/api/resource/sources", fmt.Sprintf(`{
-		"name":"资源站","type":"html","enabled":true,"syncIntervalMinutes":30,
-		"config":{"searchUrl":%q,"itemRegex":"<article class=\"item\">.*?</article>","linkRegex":"href=\"([^\"]+)\"","followDetail":true}
-	}`, remote.URL+"/search?q={query}"), ck)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create html source = %d %s", rec.Code, rec.Body.String())
+	rec, _ = doJSONTest(t, handler, "GET", "/api/resource/sources", ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TG频道") {
+		t.Fatalf("source list = %d %s", rec.Code, rec.Body.String())
 	}
-	// Direct live search works without any prior sync/local index.
+	// Direct live search filters unrelated results and works without sync.
 	rec, body = doJSONTest(t, handler, "POST", "/api/resource/search", `{"query":"沙丘 2021"}`, ck)
-	if rec.Code != http.StatusOK || body["total"].(float64) != 2 {
+	if rec.Code != http.StatusOK || body["total"].(float64) != 1 {
 		t.Fatalf("search api = %d %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "tgapi1") || !strings.Contains(rec.Body.String(), "webapi1") || !strings.Contains(rec.Body.String(), `"media"`) {
+	if !strings.Contains(rec.Body.String(), "tgapi1") || strings.Contains(rec.Body.String(), "other1") || !strings.Contains(rec.Body.String(), `"media"`) {
 		t.Fatalf("search result content = %s", rec.Body.String())
 	}
 	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/search", `{"query":"  "}`, ck); rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty query = %d", rec.Code)
 	}
-	// Delete source with purge removes indexed items.
 	if rec, _ := doJSONTest(t, handler, "DELETE", fmt.Sprintf("/api/resource/sources/%d", tgID), ``, ck); rec.Code != http.StatusOK {
 		t.Fatalf("delete source = %d", rec.Code)
 	}
 	if rec, _ := doJSONTest(t, handler, "DELETE", "/api/resource/sources/999999", ``, ck); rec.Code != http.StatusNotFound {
 		t.Fatalf("delete missing source = %d", rec.Code)
 	}
+	_ = st
 }
 
 func TestResourceSearchUIStatic(t *testing.T) {
@@ -110,15 +89,15 @@ func TestResourceSearchUIStatic(t *testing.T) {
 	for _, want := range []string{
 		`data-view="resources"`, `id="view-resources"`, `id="resourceQuery"`, `id="resourceSourceFilter"`,
 		`id="resourceSearchBtn"`, `id="resourceSourcesBtn"`, `id="resourceSourceModal"`, `id="resourceSourceList"`,
-		`id="resTgChannel"`, `id="resHtmlSearchUrl"`, `id="resRssUrl"`, `id="resJsonSearchUrl"`, `id="resQqAppId"`,
-		`id="resourceSourceSaveBtn"`, "资源搜索", "来源管理",
+		`id="resTgChannel"`, `id="resourceInclude"`, `id="resourceExclude"`, `id="resourceRefreshBtn"`,
+		`id="resourceSourceSaveBtn"`, "资源搜索", "来源管理", "Telegram 频道",
 		`id="proxyProto"`, `id="proxyHost"`, `id="proxyUseTMDB"`, `id="proxyUseTelegram"`, `id="saveProxyBtn"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("workbench index missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`id="resourceSourceConfig"`, `id="resourceSourceInterval"`, "metaProxyProto", "metaProxyHost"} {
+	for _, unwanted := range []string{`id="resourceSourceConfig"`, `id="resourceSourceInterval"`, `id="resHtmlSearchUrl"`, `id="resRssUrl"`, `id="resJsonSearchUrl"`, `id="resQqAppId"`, "metaProxyProto", "metaProxyHost", "QQ 频道"} {
 		if strings.Contains(string(html), unwanted) {
 			t.Fatalf("workbench index must not contain %q", unwanted)
 		}
@@ -131,13 +110,13 @@ func TestResourceSearchUIStatic(t *testing.T) {
 		"loadResourceSources", "renderResourceSources", "runResourceSearch", "renderResourceSearch",
 		"/api/resource/sources", "/api/resource/search", "data-resource-act", "data-resource-src-act",
 		"resourceSourceModal", "openShareModal(null, { name: it.title", "copyToClipboard", "RESOURCE_SOURCE_HINTS",
-		"buildResourceSourceConfig", "validateResourceSource", "splitResourceList", "proxyUseTMDB", "proxyUseTelegram", "saveProxyBtn",
+		"proxyUseTMDB", "proxyUseTelegram", "saveProxyBtn", "resourceInclude", "resourceExclude", "resourceRefreshBtn", "resourceForceRefresh",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("workbench app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"resourceSourceConfig", "resourceSourceInterval", "data-resource-src-act=\"sync\"", "先同步 Telegram/QQ"} {
+	for _, unwanted := range []string{"resourceSourceConfig", "resourceSourceInterval", "data-resource-src-act=\"sync\"", "qqchannel", "TypeQQChannel", "resHtmlSearchUrl"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("workbench app.js must not contain %q", unwanted)
 		}
@@ -202,12 +181,12 @@ func TestResourceProxySettingsAndScope(t *testing.T) {
 	if cfg.Proxy.URL != "http://127.0.0.1:8888" || !cfg.Proxy.UseForTMDB || cfg.Proxy.UseForTelegram || cfg.MetaProxy != "" {
 		t.Fatalf("legacy proxy config = %+v metaProxy=%q", cfg.Proxy, cfg.MetaProxy)
 	}
-	// Backend source validation returns friendly errors for required fields.
-	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"html","config":{}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "搜索地址") {
-		t.Fatalf("html required validation = %d %s", rec.Code, rec.Body.String())
+	// Backend source validation returns friendly errors for removed types / missing channel.
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"html","config":{}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "仅支持 Telegram") {
+		t.Fatalf("html validation = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"qqchannel","config":{"appId":"a"}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "AppSecret") {
-		t.Fatalf("qq required validation = %d %s", rec.Code, rec.Body.String())
+	if rec, _ := doJSONTest(t, handler, "POST", "/api/resource/sources", `{"name":"x","type":"qqchannel","config":{"appId":"a"}}`, ck); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "仅支持 Telegram") {
+		t.Fatalf("qq validation = %d %s", rec.Code, rec.Body.String())
 	}
 }
 

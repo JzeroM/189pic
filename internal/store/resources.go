@@ -25,19 +25,21 @@ type ResourceSource struct {
 
 // ResourceItem is one indexed Quark share link discovered from a source.
 type ResourceItem struct {
-	ID           int64  `json:"id"`
-	SourceID     int64  `json:"sourceId"`
-	SourceName   string `json:"sourceName,omitempty"`
-	SourceType   string `json:"sourceType,omitempty"`
-	ExternalID   string `json:"externalId,omitempty"`
-	Title        string `json:"title"`
-	Snippet      string `json:"snippet,omitempty"`
-	PageURL      string `json:"pageUrl,omitempty"`
-	ShareURL     string `json:"shareUrl"`
-	ShareID      string `json:"shareId"`
-	Passcode     string `json:"passcode,omitempty"`
-	PublishedAt  int64  `json:"publishedAt"`
-	DiscoveredAt int64  `json:"discoveredAt,omitempty"`
+	ID           int64    `json:"id"`
+	SourceID     int64    `json:"sourceId"`
+	SourceName   string   `json:"sourceName,omitempty"`
+	SourceType   string   `json:"sourceType,omitempty"`
+	ExternalID   string   `json:"externalId,omitempty"`
+	Title        string   `json:"title"`
+	Snippet      string   `json:"snippet,omitempty"`
+	PageURL      string   `json:"pageUrl,omitempty"`
+	ShareURL     string   `json:"shareUrl"`
+	ShareID      string   `json:"shareId"`
+	Passcode     string   `json:"passcode,omitempty"`
+	PublishedAt  int64    `json:"publishedAt"`
+	DiscoveredAt int64    `json:"discoveredAt,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Images       []string `json:"images,omitempty"`
 }
 
 // ResourceSources returns all configured resource sources.

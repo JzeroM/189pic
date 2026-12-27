@@ -110,38 +110,11 @@ func resourceSourceView(src store.ResourceSource, count int) resource.SourceView
 }
 
 func validateResourceSourceConfig(typ string, cfg map[string]any) error {
-	str := func(keys ...string) string {
-		for _, k := range keys {
-			if v, ok := cfg[k].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		}
-		return ""
+	if typ != resource.TypeTelegram {
+		return errors.New("仅支持 Telegram 公开频道来源")
 	}
-	switch typ {
-	case resource.TypeTelegram:
-		if str("channel") == "" {
-			return errors.New("请填写 Telegram 频道用户名或链接")
-		}
-	case resource.TypeHTML:
-		if str("searchUrl", "url") == "" {
-			return errors.New("请填写资源网站搜索地址")
-		}
-	case resource.TypeRSS:
-		if str("url", "searchUrl") == "" {
-			return errors.New("请填写 Feed 地址或搜索地址模板")
-		}
-	case resource.TypeJSON:
-		if str("searchUrl", "url") == "" {
-			return errors.New("请填写 JSON 接口请求地址")
-		}
-	case resource.TypeQQChannel:
-		if str("appId") == "" {
-			return errors.New("请填写 QQ 机器人 AppID")
-		}
-		if str("appSecret") == "" {
-			return errors.New("请填写 QQ 机器人 AppSecret")
-		}
+	if v, ok := cfg["channel"].(string); !ok || strings.TrimSpace(v) == "" {
+		return errors.New("请填写 Telegram 频道用户名或链接")
 	}
 	return nil
 }
@@ -162,10 +135,8 @@ func (s *Server) resourceSourceInput(r *http.Request, id int64) (*store.Resource
 		return nil, errors.New("来源名称不能为空")
 	}
 	typ := strings.ToLower(strings.TrimSpace(in.Type))
-	switch typ {
-	case resource.TypeTelegram, resource.TypeHTML, resource.TypeRSS, resource.TypeJSON, resource.TypeQQChannel:
-	default:
-		return nil, fmt.Errorf("不支持的来源类型: %s", in.Type)
+	if typ != resource.TypeTelegram {
+		return nil, fmt.Errorf("仅支持 Telegram 公开频道来源")
 	}
 	cfgObj, err := parseConfigObject(in.Config)
 	if err != nil {
@@ -212,6 +183,9 @@ func (s *Server) listResourceSources(w http.ResponseWriter, r *http.Request) {
 	counts, _ := s.st.ResourceItemCounts()
 	out := make([]resource.SourceView, 0, len(sources))
 	for _, src := range sources {
+		if src.Type != resource.TypeTelegram {
+			continue
+		}
 		out = append(out, resourceSourceView(src, counts[src.ID]))
 	}
 	writeJSON(w, out)

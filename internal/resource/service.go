@@ -23,6 +23,13 @@ type Service struct {
 	stopCh  chan struct{}
 	// proxyForType returns the proxy URL for a source type (empty = direct).
 	proxyForType func(sourceType string) string
+	searchMu     sync.Mutex
+	searchCache  map[string]searchCacheEntry
+}
+
+type searchCacheEntry struct {
+	expires time.Time
+	result  SearchResult
 }
 
 // SetProxyResolver configures which source types use the global proxy.
@@ -44,7 +51,7 @@ func (s *Service) proxyFor(sourceType string) string {
 
 // New creates a resource service bound to a store.
 func New(st *store.Store) *Service {
-	return &Service{st: st, syncing: map[int64]bool{}, stopCh: make(chan struct{})}
+	return &Service{st: st, syncing: map[int64]bool{}, stopCh: make(chan struct{}), searchCache: map[string]searchCacheEntry{}}
 }
 
 // StartScheduler starts a lightweight background sync loop for enabled
@@ -104,20 +111,10 @@ func (s *Service) FetchSource(ctx context.Context, src store.ResourceSource, opt
 	if opts.Limit <= 0 {
 		opts.Limit = 100
 	}
-	switch src.Type {
-	case TypeTelegram:
-		return s.fetchTelegram(ctx, src, opts)
-	case TypeHTML:
-		return s.fetchHTML(ctx, src, opts)
-	case TypeRSS:
-		return s.fetchRSS(ctx, src, opts)
-	case TypeJSON:
-		return s.fetchJSON(ctx, src, opts)
-	case TypeQQChannel:
-		return s.fetchQQChannel(ctx, src, opts)
-	default:
-		return Result{}, fmt.Errorf("不支持的资源来源类型: %s", src.Type)
+	if src.Type != TypeTelegram {
+		return Result{}, fmt.Errorf("仅支持 Telegram 资源来源")
 	}
+	return s.fetchTelegram(ctx, src, opts)
 }
 
 // TestSource checks connectivity/configuration for a source.
@@ -169,7 +166,9 @@ func (s *Service) SyncSource(ctx context.Context, id int64) (SyncOutcome, error)
 	return out, nil
 }
 
-// Search aggregates local indexed items and live website searches.
+// Search concurrently queries enabled Telegram channels directly (no prior
+// sync/local index required), applies PanSou-style keyword relevance and
+// include/exclude filters, dedupes by share ID and caches results briefly.
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, error) {
 	query := strings.TrimSpace(req.Query)
 	if query == "" {
@@ -186,29 +185,32 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 	if err != nil {
 		return SearchResult{}, err
 	}
-	typeSet := map[string]bool{}
-	for _, t := range req.Types {
-		typeSet[strings.ToLower(strings.TrimSpace(t))] = true
-	}
 	idSet := map[int64]bool{}
 	for _, id := range req.SourceIDs {
 		idSet[id] = true
 	}
 	selected := make([]store.ResourceSource, 0, len(sources))
 	for _, src := range sources {
-		if !src.Enabled {
+		if !src.Enabled || src.Type != TypeTelegram {
 			continue
 		}
 		if len(idSet) > 0 && !idSet[src.ID] {
-			continue
-		}
-		if len(typeSet) > 0 && !typeSet[src.Type] {
 			continue
 		}
 		selected = append(selected, src)
 	}
 	if len(selected) == 0 {
 		return SearchResult{Items: []Item{}, Stats: []SourceStat{}}, nil
+	}
+	cacheKey := s.searchCacheKey(req, selected)
+	if !req.Refresh {
+		s.searchMu.Lock()
+		if e, ok := s.searchCache[cacheKey]; ok && time.Now().Before(e.expires) {
+			res := e.result
+			s.searchMu.Unlock()
+			return res, nil
+		}
+		s.searchMu.Unlock()
 	}
 	type sourceOutcome struct {
 		items []store.ResourceItem
@@ -225,7 +227,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 			defer wg.Done()
 			subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			res, err := s.FetchSource(subCtx, src, FetchOptions{Query: query, Limit: limit, Now: time.Now()})
+			res, err := s.FetchSource(subCtx, src, FetchOptions{Query: query, Limit: limit * 2, Now: time.Now()})
 			if err != nil {
 				outcomes[idx].err = err.Error()
 				return
@@ -235,10 +237,11 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 		}()
 	}
 	wg.Wait()
-
 	stats := make([]SourceStat, 0, len(selected))
 	errs := make([]string, 0)
 	allRaw := make([]store.ResourceItem, 0)
+	include := cleanKeywords(req.Include)
+	exclude := cleanKeywords(req.Exclude)
 	for idx, src := range selected {
 		oc := outcomes[idx]
 		st := SourceStat{SourceID: src.ID, SourceName: src.Name, SourceType: src.Type, Count: oc.count, Error: oc.err}
@@ -252,14 +255,13 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 			if it.SourceName == "" {
 				it.SourceName = src.Name
 			}
-			if it.SourceType == "" {
-				it.SourceType = src.Type
+			it.SourceType = TypeTelegram
+			if !itemRelevant(it, query, include, exclude) {
+				continue
 			}
 			allRaw = append(allRaw, it)
 		}
 	}
-
-	// Merge duplicate share IDs across sources.
 	type mergedEntry struct {
 		item    Item
 		score   int
@@ -281,16 +283,13 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 			merged[raw.ShareID] = entry
 			order = append(order, raw.ShareID)
 		}
-		if it.ResourceItem.SourceName != "" {
-			ref := SourceRef{SourceID: raw.SourceID, SourceName: raw.SourceName, SourceType: raw.SourceType}
-			if !entry.sources[raw.SourceID] {
-				entry.sources[raw.SourceID] = true
-				entry.item.Sources = append(entry.item.Sources, ref)
-			}
+		ref := SourceRef{SourceID: raw.SourceID, SourceName: raw.SourceName, SourceType: raw.SourceType}
+		if !entry.sources[raw.SourceID] {
+			entry.sources[raw.SourceID] = true
+			entry.item.Sources = append(entry.item.Sources, ref)
 		}
 		if score > entry.score || (score == entry.score && raw.PublishedAt > entry.item.PublishedAt) {
 			entry.score = score
-			// Keep merged source list while replacing metadata.
 			srcs := entry.item.Sources
 			entry.item = it
 			entry.item.Sources = srcs
@@ -298,8 +297,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 	}
 	items := make([]Item, 0, len(order))
 	for _, id := range order {
-		entry := merged[id]
-		items = append(items, entry.item)
+		items = append(items, merged[id].item)
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		si, sj := ScoreItem(items[i], query), ScoreItem(items[j], query)
@@ -314,7 +312,92 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 	if len(items) > limit {
 		items = items[:limit]
 	}
-	return SearchResult{Items: items, Stats: stats, Errors: errs, Total: len(items)}, nil
+	res := SearchResult{Items: items, Stats: stats, Errors: errs, Total: len(items)}
+	s.searchMu.Lock()
+	if len(s.searchCache) > 128 {
+		s.searchCache = map[string]searchCacheEntry{}
+	}
+	s.searchCache[cacheKey] = searchCacheEntry{expires: time.Now().Add(60 * time.Second), result: res}
+	s.searchMu.Unlock()
+	return res, nil
+}
+
+func cleanKeywords(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, k := range in {
+		for _, part := range strings.FieldsFunc(k, func(r rune) bool { return r == ',' || r == ';' || r == '，' || r == '；' }) {
+			part = strings.ToLower(strings.TrimSpace(part))
+			if part != "" && !seen[part] {
+				seen[part] = true
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
+func ItemText(it store.ResourceItem) string {
+	return strings.ToLower(strings.TrimSpace(it.Title + " " + it.Snippet + " " + strings.Join(it.Tags, " ")))
+}
+
+// itemRelevant implements strict keyword matching plus optional include/exclude
+// filters so unrelated channel search hits are not returned.
+func itemRelevant(it store.ResourceItem, query string, include, exclude []string) bool {
+	text := ItemText(it)
+	tokens := TokenizeQuery(query)
+	if len(tokens) == 0 {
+		return false
+	}
+	title := strings.ToLower(it.Title)
+	if len(tokens) == 1 {
+		if !strings.Contains(text, tokens[0]) {
+			return false
+		}
+	} else {
+		matched := 0
+		for _, tok := range tokens {
+			if strings.Contains(text, tok) {
+				matched++
+			}
+		}
+		// Require all query tokens; at least one must appear in the title or
+		// the exact query must appear in the combined text.
+		if matched < len(tokens) {
+			return false
+		}
+		if !strings.Contains(title, tokens[0]) && !strings.Contains(text, strings.ToLower(query)) {
+			return false
+		}
+	}
+	if len(include) > 0 {
+		found := false
+		for _, kw := range include {
+			if strings.Contains(text, kw) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	for _, kw := range exclude {
+		if kw != "" && strings.Contains(text, kw) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) searchCacheKey(req SearchRequest, sources []store.ResourceSource) string {
+	ids := make([]int64, 0, len(sources))
+	for _, src := range sources {
+		ids = append(ids, src.ID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	parts := []string{strings.ToLower(strings.TrimSpace(req.Query)), fmt.Sprint(ids), strings.Join(cleanKeywords(req.Include), ","), strings.Join(cleanKeywords(req.Exclude), ","), fmt.Sprint(req.Limit)}
+	return strings.Join(parts, "|")
 }
 
 // decodeConfig unmarshals a source config JSON.
