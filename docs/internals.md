@@ -89,6 +89,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 ## 转存追更与批量重命名
 
 - 夸克分享接口：`POST /share/sharepage/token` 换 stoken、`GET /share/sharepage/detail` 分页列目录、`POST /share/sharepage/save` 转存并轮询 `/task` 取 `save_as.save_as_top_fids`；目录自动创建用 `POST /file`（逐级），重命名用 `POST /file/rename`；分享接口使用 `drive-pc.quark.cn`。
+- 分享链接解析（v0.8.5）：`quark.ParseShareURL` 先剥离 `#` 后网页路由再解析，`https://pan.quark.cn/s/<id>#/list/share/<32位目录ID>` 与 `#/list/share` 等价，不再把 Hash 中的 32 位 ID 误当旧版 `PdirFID`（旧版路径式 FID 仍兼容）；分享选择器父/子目录独立勾选（无 covered 联动），后端把每个显式勾选目录作为路径根：不保存所选目录自身和未勾选父路径，所选目录内未勾选的子目录整棵跳过，显式勾选的内部子目录保留相对路径，编号目录仍映射到 `Season N`。
 - 转存任务（`internal/share`）：按 `share_tasks` 表配置间隔调度（类似同步任务 watch loop），每次递归遍历分享、按扩展名筛选、用 `share_saved(task_id, src_fid)` 去重；根目录只有一个文件夹时自动展开；目标目录按子目录镜像自动创建，保存后按命名规则重命名并记录实际文件名；已有同名目标文件跳过；支持立即检查、停止、重置记录、失败状态记录。
 - 重命名（`internal/rename`）：`Rule.ApplyWithContext` 对文件名主体做正则替换并展开模板变量，默认补回原扩展名；`{seq}` 在追更任务中从已转存数量继续递增。追更任务中 `{title}` 优先取 TMDB 标题，其次任务名称，为空时回退文件名/目录/字幕组识别标题；`{original_title}` 优先 TMDB 原名，否则保留识别原名。追更任务勾选 `ignoreYear`（`share_tasks.ignore_year`）时，通过 `renameInfoForTask` / `renameTMDBYearForTask` 在重命名上下文中把识别年份与 TMDB 年份兜底均置 0，`{year}` 为空且 `{if:year}` 不渲染（即使来源目录名带年份也忽略）；任务名本身含年份时 `{title}` 仍自然输出任务名中的年份。
 

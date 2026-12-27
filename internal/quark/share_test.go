@@ -27,6 +27,23 @@ func TestParseShareURL(t *testing.T) {
 	if _, err := ParseShareURL("https://example.com/not-share", ""); err == nil {
 		t.Fatal("invalid URL must error")
 	}
+	// Modern hash directory routes are web UI state, not a legacy subfolder fid.
+	base, err := ParseShareURL("https://pan.quark.cn/s/d4cc9c17e94d#/list/share", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withDir, err := ParseShareURL("https://pan.quark.cn/s/d4cc9c17e94d#/list/share/8a3e848cd0ef41d289335f54b4cc3093", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.PwdID != "d4cc9c17e94d" || withDir.PwdID != "d4cc9c17e94d" || base.PdirFID != "" || withDir.PdirFID != "" {
+		t.Fatalf("hash route mismatch: base=%+v withDir=%+v", base, withDir)
+	}
+	// Legacy path-style subfolder fid outside the fragment remains supported.
+	legacy, err := ParseShareURL("https://pan.quark.cn/s/abc/8a3e848cd0ef41d289335f54b4cc3093", "")
+	if err != nil || legacy.PdirFID != "8a3e848cd0ef41d289335f54b4cc3093" {
+		t.Fatalf("legacy fid = %+v err=%v", legacy, err)
+	}
 }
 
 func newShareTestClient(t *testing.T, mux *http.ServeMux) (*Client, *httptest.Server) {

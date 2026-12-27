@@ -574,8 +574,8 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	matchedSelection := false
 	visitedDirs := 0
 	scannedFiles := 0
-	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error
-	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inherited bool, seasonInherited int) error {
+	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inSelected bool, seasonInherited int) error
+	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inSelected bool, seasonInherited int) error {
 		for _, e := range list {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -595,34 +595,52 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				} else if hasNumByPath[relPath] {
 					num = numByPath[relPath]
 				}
-				dirTarget := ""
+				dirTarget := targetRel
 				dirSeason := seasonInherited
-				dirInherited := inherited || isSel
-				if hasNum {
-					// Numbered directories all flatten to saveRoot/Season N,
-					// regardless of their original location; deepest wins.
-					dirTarget = fmt.Sprintf("Season %d", num)
-					dirSeason = num
-					dirInherited = true
-				} else {
-					dirTarget = path.Join(targetRel, e.Name)
-					if dirInherited {
-						// inherited stays true for contents of selected/numbered ancestors
-					}
-				}
-				includeBranch := !selectionActive || dirInherited
-				if !includeBranch {
-					includeBranch = hasSelectedUnder(relPath)
-					if !includeBranch {
-						for _, it := range t.SelectedItems {
-							if it.FID == e.FID {
-								includeBranch = true
-								break
-							}
+				dirInSelected := inSelected
+				if selectionActive {
+					if isSel {
+						if hasNum {
+							dirTarget = fmt.Sprintf("Season %d", num)
+							dirSeason = num
+						} else if inSelected {
+							// An explicitly checked nested subfolder keeps its
+							// relative name under the selected parent's target.
+							dirTarget = path.Join(targetRel, e.Name)
+						} else {
+							// A checked folder is a root: its own name and all
+							// unselected ancestor directories are not saved.
+							dirTarget = targetRel
 						}
+						dirInSelected = true
+					} else if inSelected {
+						// Inside a selected directory, unchecked child folders
+						// are skipped completely (neither folder nor files saved).
+						continue
+					} else {
+						// Ancestor scaffolding outside the selection: only walk it
+						// if it contains an explicitly selected descendant.
+						if !hasSelectedUnder(relPath) {
+							for _, it := range t.SelectedItems {
+								if it.FID == e.FID {
+									goto hasSelection
+								}
+							}
+							continue
+						}
+					hasSelection:
+						dirTarget = targetRel
+						dirInSelected = false
+					}
+				} else {
+					if hasNum {
+						dirTarget = fmt.Sprintf("Season %d", num)
+						dirSeason = num
+					} else {
+						dirTarget = path.Join(targetRel, e.Name)
 					}
 				}
-				if !includeBranch || visited[e.FID] {
+				if visited[e.FID] {
 					continue
 				}
 				visited[e.FID] = true
@@ -634,13 +652,13 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					}
 					return fmt.Errorf("读取分享子目录「%s」失败: %w", e.Name, err)
 				}
-				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirInherited, dirSeason); err != nil {
+				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirInSelected, dirSeason); err != nil {
 					return err
 				}
 				continue
 			}
 			scannedFiles++
-			if selectionActive && !inherited && !isSel {
+			if selectionActive && !inSelected && !isSel {
 				continue
 			}
 			sawAnyFile = true

@@ -433,8 +433,15 @@ func TestShareSelectionOnlyTransfersSelectedDirectory(t *testing.T) {
 	if len(saved) != 1 || saved[0].FileName != "E03.mp4" || saved[0].Episode != 3 {
 		t.Fatalf("saved = %+v", saved)
 	}
-	if fq.findPath("/选/剧集/Seasonal") == "" {
-		t.Fatal("selected nested directory should be mirrored under save path")
+	root := fq.findPath("/选")
+	if root == "" {
+		t.Fatal("save root missing")
+	}
+	if names := strings.Join(entryNames(fq, root), ","); names != "E03.mp4" {
+		t.Fatalf("selected nested directory should save directly under save root, got %q", names)
+	}
+	if fq.findPath("/选/剧集") != "" || fq.findPath("/选/剧集/Seasonal") != "" {
+		t.Fatal("selected directory and parent paths must not be created")
 	}
 }
 
@@ -1166,6 +1173,8 @@ func TestSelectedDirectoryWithFilesAndStaleFIDPathMatch(t *testing.T) {
 	fq.addShareFile("MOV", "M1", "01.mkv", 10)
 	fq.addShareFile("MOV", "M2", "2.mkv", 20)
 	fq.addShareFile("MOV", "M3", "3.mkv", 30)
+	fq.addShareDir("MOV", "SKIP", "未勾选子目录")
+	fq.addShareFile("SKIP", "SK1", "skip.mkv", 40)
 	// Stale FID + path without root prefix: should still match by normalized path.
 	id, _ := st.SaveShareTask(&store.ShareTask{
 		Name: "电影合集", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
@@ -1182,6 +1191,46 @@ func TestSelectedDirectoryWithFilesAndStaleFIDPathMatch(t *testing.T) {
 	task, _ := st.ShareTask(id)
 	if task.LinkInvalid || task.LastStatus != "success" {
 		t.Fatalf("task = %+v", task)
+	}
+	root := fq.findPath("/dst")
+	if names := strings.Join(entryNames(fq, root), ","); names != "01.mkv,2.mkv,3.mkv" {
+		t.Fatalf("root names = %q", names)
+	}
+	if fq.findPath("/dst/电影") != "" || fq.findPath("/dst/剧集") != "" || fq.findPath("/dst/电影/未勾选子目录") != "" {
+		t.Fatal("selected dir / parents / unchecked subdir must not be saved")
+	}
+}
+
+func TestNestedCheckedChildKeepsRelativePathOnly(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.addShareDir("SF", "MOV", "电影")
+	fq.addShareFile("MOV", "M1", "01.mkv", 10)
+	fq.addShareDir("MOV", "SUB", "花絮")
+	fq.addShareFile("SUB", "S1", "sp.mkv", 20)
+	fq.addShareDir("SUB", "DEEP", "未勾选")
+	fq.addShareFile("DEEP", "D1", "deep.mkv", 30)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "嵌套勾选", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/dst",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: false,
+		SelectedItems: []store.SelectedItem{
+			{FID: "MOV", Path: "/剧集/电影", Name: "电影", IsDir: true},
+			{FID: "SUB", Path: "/剧集/电影/花絮", Name: "花絮", IsDir: true},
+		},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 2 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	root := fq.findPath("/dst")
+	if names := strings.Join(entryNames(fq, root), ","); names != "01.mkv,花絮" {
+		t.Fatalf("root names = %q", names)
+	}
+	sub := fq.findPath("/dst/花絮")
+	if names := strings.Join(entryNames(fq, sub), ","); names != "sp.mkv" {
+		t.Fatalf("sub names = %q", names)
+	}
+	if fq.findPath("/dst/电影") != "" || fq.findPath("/dst/花絮/未勾选") != "" {
+		t.Fatal("unchecked structure must not be saved")
 	}
 }
 

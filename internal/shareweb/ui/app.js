@@ -437,14 +437,7 @@
 
   // selected share content picker
   function selKey(it) { return it.fid || it.path; }
-  function isAncestorSel(it) {
-    if (!state.picker) return false;
-    for (const x of state.picker.selected.values()) {
-      if (x.isDir && x.path !== it.path && it.path.startsWith(x.path + '/')) return true;
-    }
-    return false;
-  }
-  function isChecked(it) { return state.picker.selected.has(selKey(it)) || isAncestorSel(it); }
+  function isChecked(it) { return state.picker.selected.has(selKey(it)); }
   function currentShareAccountId() { return Number(($('#shareQuarkAccount') && $('#shareQuarkAccount').value) || 0); }
   function initPicker(url, passcode, selected, accountId) {
     state.picker = { url: url || '', passcode: passcode || '', quarkAccountId: Number(accountId || 0), root: [], children: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
@@ -482,7 +475,7 @@
         const num = it.number;
         const isDup = it.isDir && num !== null && num !== undefined && dup.has(num);
         const map = it.isDir
-          ? (num !== null && num !== undefined ? `→ 保存目录/Season ${num}` : '未填编号（保持原结构）')
+          ? (num !== null && num !== undefined ? `→ 保存目录/Season ${num}` : '未填编号（直接保存到目标目录，不保留父路径和所选目录名）')
           : '→ 保存目录下原文件名';
         return `<div class="picker-sel-item${isDup ? ' dup' : ''}">
           <div class="psi-top"><span>${it.isDir ? '📁' : '🎬'}</span><b title="${esc(it.name)}">${esc(it.name)}</b><button type="button" class="icon-btn" data-unselect="${esc(key)}" title="移除">×</button></div>
@@ -542,7 +535,6 @@
       if (p.onlyDirs && !it.isDir) return '';
       const key = it.fid || it.path;
       const checked = isChecked(it);
-      const covered = isAncestorSel(it);
       const exp = p.expanded[it.fid];
       const selectedDirect = p.selected.has(key);
       const selItem = p.selected.get(key);
@@ -551,9 +543,9 @@
         ? `<input type="number" min="0" step="1" class="tree-num" data-tree-num="${esc(key)}" value="${selItem && selItem.number !== null && selItem.number !== undefined ? selItem.number : ''}" placeholder="编号" title="编号 N → 保存目录/Season N">`
         : '<span class="pr-num-empty"></span>';
       const childCount = it.isDir && p.children[it.fid] ? p.children[it.fid].length + ' 项' : (it.isDir ? '目录' : fmtBytes(it.size));
-      return `<div class="picker-row ${it.isDir ? 'dir' : 'file'}${checked ? ' selected' : ''}${covered ? ' covered' : ''}" style="--depth:${depth}" data-row-key="${esc(key)}">
+      return `<div class="picker-row ${it.isDir ? 'dir' : 'file'}${checked ? ' selected' : ''}" style="--depth:${depth}" data-row-key="${esc(key)}">
         <div class="pr-num">${numInput}</div>
-        <div class="pr-check"><input type="checkbox" data-tree-check="${esc(key)}" ${checked ? 'checked' : ''} ${covered ? 'disabled title="随父目录选中"' : ''}></div>
+        <div class="pr-check"><input type="checkbox" data-tree-check="${esc(key)}" ${checked ? 'checked' : ''}></div>
         <div class="pr-exp">${it.isDir ? `<button type="button" class="icon-btn tree-toggle" data-tree-toggle="${esc(key)}" title="${exp ? '收起' : '展开'}">${exp ? '▾' : '▸'}</button>` : '<span class="file-ic">🎬</span>'}</div>
         <button type="button" class="pr-name" data-tree-toggle="${esc(key)}" title="${esc(it.path)}"><span class="pr-icon">${it.isDir ? '📁' : ''}</span><span class="pr-name-text">${esc(it.name)}</span></button>
         <div class="pr-size">${esc(childCount)}</div>
@@ -579,22 +571,8 @@
     const checked = force !== undefined ? force : !isChecked(it);
     if (checked) {
       p.selected.set(key, { fid: it.fid, path: it.path, name: it.name, isDir: it.isDir, number: it.isDir ? null : undefined });
-      if (it.isDir) {
-        for (const [k, x] of Array.from(p.selected.entries())) {
-          if (x.path !== it.path && x.path.startsWith(it.path + '/')) p.selected.delete(k);
-        }
-      } else {
-        for (const [k, x] of Array.from(p.selected.entries())) {
-          if (x.isDir && it.path.startsWith(x.path + '/')) p.selected.delete(k);
-        }
-      }
     } else {
       p.selected.delete(key);
-      if (it.isDir) {
-        for (const [k, x] of Array.from(p.selected.entries())) {
-          if (x.path.startsWith(it.path + '/')) p.selected.delete(k);
-        }
-      }
     }
   }
   on('#pickerList', 'click', e => {

@@ -366,7 +366,7 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`id="backToTopBtn"`, `title="回到顶部"`, "0=持续监控，有新资源才运行", `id="shareIgnoreYear"`, "忽略年份"} {
+	for _, want := range []string{`id="backToTopBtn"`, `title="回到顶部"`, "0=持续监控，有新资源才运行", `id="shareIgnoreYear"`, "忽略年份", "父目录和子目录独立勾选", "未勾选的子目录及其文件不会保存"} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("index missing %q", want)
 		}
@@ -380,12 +380,13 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 		"backToTopBtn", "syncBackToTop", "window.scrollTo({ top: 0, behavior: 'smooth' })",
 		"持续监控", "share-ellipsis", "ignoreYear", "shareIgnoreYear", "忽略年份",
 		"请求超时，请重试", "timeoutMs: 25000", "timeoutMs: 20000", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
+		"直接保存到目标目录，不保留父路径和所选目录名", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"<th>封面</th>", "不间断监控"} {
+	for _, unwanted := range []string{"<th>封面</th>", "不间断监控", "isAncestorSel", "随父目录选中"} {
 		if strings.Contains(string(js), unwanted) {
 			t.Fatalf("app.js must not contain %q", unwanted)
 		}

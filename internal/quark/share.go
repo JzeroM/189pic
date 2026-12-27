@@ -35,6 +35,12 @@ func ParseShareURL(raw, passcode string) (ShareLink, error) {
 	if raw == "" {
 		return ShareLink{}, errors.New("分享链接不能为空")
 	}
+	// Modern Quark share URLs may include a web UI route fragment such as
+	// #/list/share/<directory-id>. The fragment is not part of the share
+	// identity and must not be mistaken for the legacy subfolder fid.
+	if i := strings.Index(raw, "#"); i >= 0 {
+		raw = strings.TrimSpace(raw[:i])
+	}
 	m := reShareID.FindStringSubmatch(raw)
 	if m == nil {
 		return ShareLink{}, errors.New("无法识别夸克分享链接（应形如 https://pan.quark.cn/s/xxxx）")
