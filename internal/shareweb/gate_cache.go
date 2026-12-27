@@ -3,6 +3,7 @@ package shareweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -11,9 +12,9 @@ import (
 	"github.com/JzeroM/189pic/internal/store"
 )
 
-const (
-	gateNodeTimeout     = 1500 * time.Millisecond
-	gateProgressTimeout = 1500 * time.Millisecond
+var (
+	gateNodeTimeout     = 4 * time.Second
+	gateProgressTimeout = 10 * time.Second
 	gateJobsTTL         = 6 * time.Second
 	gateProgressTTL     = 8 * time.Second
 )
@@ -151,19 +152,25 @@ func (s *Server) fetchGateJobs(ctx context.Context, old []gateJob) []gateJob {
 	return out
 }
 
-func fetchGateProgress(ctx context.Context, j gateJob, target string, expected int) (gateProgressResp, bool) {
+func fetchGateProgress(ctx context.Context, j gateJob, target string, expected int) (gateProgressResp, bool, error) {
 	var out gateProgressResp
 	q := fmt.Sprintf("sourcePath=%s&expectedEpisodes=%d", urlQueryEscape(target), expected)
 	nctx, cancel := context.WithTimeout(ctx, gateProgressTimeout)
 	defer cancel()
 	status, raw, err := callNodeRaw(nctx, &j.Node, http.MethodGet, fmt.Sprintf("/api/integration/v1/jobs/%d/gate-progress?%s", j.ID, q), nil)
-	if err != nil || status != http.StatusOK {
-		return out, false
+	if err != nil {
+		if errors.Is(nctx.Err(), context.DeadlineExceeded) {
+			return out, false, context.DeadlineExceeded
+		}
+		return out, false, err
 	}
-	if json.Unmarshal(raw, &out) != nil {
-		return out, false
+	if status != http.StatusOK {
+		return out, false, fmt.Errorf("节点返回 HTTP %d", status)
 	}
-	return out, true
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, false, err
+	}
+	return out, true, nil
 }
 
 // queryGateProgressCached caches per-node/job/season CAS progress, coalesces
@@ -197,7 +204,7 @@ func (s *Server) queryGateProgressCached(ctx context.Context, j gateJob, target 
 	s.gateProgressCalls[key] = call
 	s.gateMu.Unlock()
 
-	resp, ok := fetchGateProgress(ctx, j, target, expected)
+	resp, ok, fetchErr := fetchGateProgress(ctx, j, target, expected)
 
 	s.gateMu.Lock()
 	if s.gateProgressCache == nil {
@@ -208,8 +215,12 @@ func (s *Server) queryGateProgressCached(ctx context.Context, j gateJob, target 
 	} else if hasStale && stale.ok {
 		resp, ok = stale.resp, true
 		s.gateProgressCache[key] = gateProgressCacheEntry{resp: resp, ok: true, expires: time.Now().Add(2 * time.Second)}
+	} else if ctx.Err() != nil || errors.Is(fetchErr, context.DeadlineExceeded) || errors.Is(fetchErr, context.Canceled) {
+		// Do not cache cancellation/timeout as a zero result; the next poll
+		// should be able to recover immediately.
+		delete(s.gateProgressCache, key)
 	} else {
-		s.gateProgressCache[key] = gateProgressCacheEntry{ok: false, expires: time.Now().Add(2 * time.Second)}
+		s.gateProgressCache[key] = gateProgressCacheEntry{ok: false, expires: time.Now().Add(time.Second)}
 	}
 	call.resp, call.ok = resp, ok
 	delete(s.gateProgressCalls, key)

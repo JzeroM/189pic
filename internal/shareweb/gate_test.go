@@ -478,6 +478,9 @@ func TestSharesLocalDoesNotBlockOnSlowNode(t *testing.T) {
 }
 
 func TestGateStatusBoundedWhenNodeHangs(t *testing.T) {
+	oldNodeTimeout := gateNodeTimeout
+	gateNodeTimeout = 80 * time.Millisecond
+	defer func() { gateNodeTimeout = oldNodeTimeout }()
 	_, st, handler, ck := newTestShareServer(t)
 	gate := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -496,5 +499,92 @@ func TestGateStatusBoundedWhenNodeHangs(t *testing.T) {
 	elapsed := time.Since(start)
 	if rec.Code != http.StatusOK || elapsed > 3*time.Second {
 		t.Fatalf("gate-status should be bounded by short timeout: code=%d elapsed=%v body=%s", rec.Code, elapsed, rec.Body.String())
+	}
+}
+
+func TestGateStatusToleratesSlowProgressAndKeepsStaleOnTimeout(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	var mu sync.Mutex
+	mode := "ok"
+	progressCalls := 0
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/integration/v1/jobs":
+			fmt.Fprint(w, `[{"id":60,"name":"门控","kind":"quark","sourcePath":"/cas","externalGate":true,"deleteSource":true}]`)
+		case strings.HasSuffix(r.URL.Path, "/gate-progress"):
+			mu.Lock()
+			progressCalls++
+			m := mode
+			mu.Unlock()
+			if m == "slow" {
+				time.Sleep(1700 * time.Millisecond)
+			}
+			if m == "hang" {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+			}
+			fmt.Fprint(w, `{"exists":true,"videos":2,"casDone":1,"casMissing":1,"ready":false}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(nodeSrv.Close)
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: nodeSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	id := seedGateShare(t, st, "/cas/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+
+	// 1.7s progress exceeds the old 1.5s timeout but must still populate CAS.
+	mu.Lock()
+	mode = "slow"
+	mu.Unlock()
+	if got := fetchGateStatus(t, handler, ck, id); got["casHave"].(float64) != 1 {
+		t.Fatalf("slow progress must not be zeroed: %v", got)
+	}
+
+	// Force cache expiry and hang the node: the previous successful value
+	// must be served as stale rather than flashing 0.
+	oldTimeout, oldTTL := gateProgressTimeout, gateProgressTTL
+	gateProgressTimeout = 80 * time.Millisecond
+	gateProgressTTL = 20 * time.Millisecond
+	defer func() { gateProgressTimeout, gateProgressTTL = oldTimeout, oldTTL }()
+	srv.invalidateGateProgressCache()
+	mu.Lock()
+	mode = "ok"
+	mu.Unlock()
+	if got := fetchGateStatus(t, handler, ck, id); got["casHave"].(float64) != 1 {
+		t.Fatalf("prime cache: %v", got)
+	}
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	mode = "hang"
+	mu.Unlock()
+	if got := fetchGateStatus(t, handler, ck, id); got["casHave"].(float64) != 1 {
+		t.Fatalf("timeout should keep stale CAS progress: %v", got)
+	}
+
+	// With no stale entry, a timeout must not be cached: the immediate next
+	// request after recovery should return the real value.
+	srv.invalidateGateProgressCache()
+	mu.Lock()
+	mode = "hang"
+	mu.Unlock()
+	if got := fetchGateStatus(t, handler, ck, id); got["casHave"].(float64) != 0 {
+		t.Fatalf("timeout without cache should be unknown/zero: %v", got)
+	}
+	mu.Lock()
+	mode = "ok"
+	mu.Unlock()
+	if got := fetchGateStatus(t, handler, ck, id); got["casHave"].(float64) != 1 {
+		t.Fatalf("timeout must not be negative-cached: %v", got)
+	}
+	mu.Lock()
+	calls := progressCalls
+	mu.Unlock()
+	if calls < 4 {
+		t.Fatalf("progress calls = %d, want attempts", calls)
 	}
 }

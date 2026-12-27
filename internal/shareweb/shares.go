@@ -183,7 +183,7 @@ func (s *Server) listShareGateStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, []shareGateStatus{})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	jobs := s.loadGateJobs(ctx)
 	out := make([]shareGateStatus, len(tasks))

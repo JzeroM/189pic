@@ -208,7 +208,7 @@
       // Remote gate status is fetched separately so slow/offline nodes never
       // block the follow list from rendering.
       const statusSeq = ++state.shareStatusSeq;
-      api('/api/shares/gate-status', { timeoutMs: 15000 }).then(statuses => {
+      api('/api/shares/gate-status', { timeoutMs: 25000 }).then(statuses => {
         if (seq !== state.shareReqSeq || statusSeq !== state.shareStatusSeq) return;
         const byId = new Map((statuses || []).map(s => [Number(s.id), s]));
         state.shares = state.shares.map(t => ({ ...t, ...(byId.get(Number(t.id)) || {}) }));

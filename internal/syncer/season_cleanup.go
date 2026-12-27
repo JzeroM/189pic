@@ -75,14 +75,21 @@ func (e *Engine) quarkForGateJob(job *store.Job) (*quark.Client, error) {
 	return q, nil
 }
 
-// scanGateVideos recursively counts matching source videos and how many are
-// covered by this job's done record or an existing target .cas file.
-func (e *Engine) scanGateVideos(ctx context.Context, job *store.Job, q *quark.Client, rootFID, seasonRoot string, inv *gateCASInventory) (videos int, casDone int, missing int, err error) {
+type gateVideo struct {
+	rel  string
+	name string
+	done bool
+}
+
+// collectGateVideos recursively lists matching source videos and checks this
+// job's exact done records. Target CAS matching is applied afterwards so the
+// source and target directory scans can run in parallel.
+func (e *Engine) collectGateVideos(ctx context.Context, job *store.Job, q *quark.Client, rootFID, seasonRoot string) ([]gateVideo, error) {
 	exts := job.Exts
 	if strings.TrimSpace(exts) == "" {
 		exts = defaultVideoExts
 	}
-	casSet := inv.unitMap()
+	var out []gateVideo
 	var walk func(fid, rel string) error
 	walk = func(fid, rel string) error {
 		if err := ctx.Err(); err != nil {
@@ -102,29 +109,36 @@ func (e *Engine) scanGateVideos(ctx context.Context, job *store.Job, q *quark.Cl
 			if en.Size <= 0 || isIgnorable(en.Name) || !isVideoName(en.Name, exts) || !MatchInclude(en.Name, job.IncludeRules) {
 				continue
 			}
-			videos++
 			srcPath := cleanAbsPath(path.Join(seasonRoot, rel, en.Name))
 			done, derr := e.st.IsDone(job.ID, srcPath, en.Size, en.Modified.UnixMilli())
 			if derr != nil {
 				return derr
 			}
-			unit := gateSourceUnitKey(rel, en.Name)
-			matched := false
-			if !done {
-				_, matched = inv.match(rel, en.Name)
-			}
-			if done || matched {
-				casSet[unit] = en.Name
-			} else {
-				missing++
-			}
+			out = append(out, gateVideo{rel: rel, name: en.Name, done: done})
 		}
 		return nil
 	}
 	if err := walk(rootFID, ""); err != nil {
-		return 0, 0, 0, err
+		return nil, err
 	}
-	return videos, len(casSet), missing, nil
+	return out, nil
+}
+
+func matchGateVideos(videos []gateVideo, inv *gateCASInventory) (casDone int, missing int) {
+	casSet := inv.unitMap()
+	for _, v := range videos {
+		unit := gateSourceUnitKey(v.rel, v.name)
+		matched := v.done
+		if !matched {
+			_, matched = inv.match(v.rel, v.name)
+		}
+		if matched {
+			casSet[unit] = v.name
+		} else {
+			missing++
+		}
+	}
+	return len(casSet), missing
 }
 
 // GateProgress inspects one target directory for a gate job.
@@ -144,9 +158,13 @@ func (e *Engine) GateProgress(ctx context.Context, jobID int64, sourcePath strin
 		return out, err
 	}
 	relBase := strings.TrimPrefix(strings.TrimPrefix(clean, root), "/")
-	inv := e.scanGateTargetCAS(ctx, job, relBase)
+	scanCtx, scanCancel := context.WithCancel(ctx)
+	defer scanCancel()
+	invCh := make(chan *gateCASInventory, 1)
+	go func() { invCh <- e.scanGateTargetCAS(scanCtx, job, relBase) }()
 	fid, err := q.ResolvePath(ctx, clean)
 	if err != nil {
+		inv := <-invCh
 		out.Exists = false
 		out.Reason = "目录不存在或已清理"
 		casSet := inv.unitMap()
@@ -169,13 +187,16 @@ func (e *Engine) GateProgress(ctx context.Context, jobID int64, sourcePath strin
 		return out, nil
 	}
 	out.Exists = true
-	videos, casDone, missing, err := e.scanGateVideos(ctx, job, q, fid, clean, inv)
+	videos, err := e.collectGateVideos(ctx, job, q, fid, clean)
 	if err != nil {
+		scanCancel()
 		return out, err
 	}
-	out.Videos, out.CASDone = videos, casDone
+	inv := <-invCh
+	casDone, missing := matchGateVideos(videos, inv)
+	out.Videos, out.CASDone = len(videos), casDone
 	out.CASMissing = missing
-	out.Ready = videos > 0 && missing == 0
+	out.Ready = len(videos) > 0 && missing == 0
 	return out, nil
 }
 
