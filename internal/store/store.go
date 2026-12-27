@@ -384,6 +384,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT 'interval'`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN cron TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN ignore_extension INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN ignore_year INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN reopen_pending INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN quark_account_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN transfer_node_id INTEGER NOT NULL DEFAULT 0`)
@@ -434,6 +435,7 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   trigger_mode TEXT NOT NULL DEFAULT 'interval',
   cron TEXT NOT NULL DEFAULT '',
   ignore_extension INTEGER NOT NULL DEFAULT 1,
+  ignore_year INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   rename_pattern TEXT NOT NULL DEFAULT '',
   rename_template TEXT NOT NULL DEFAULT '',

@@ -281,3 +281,30 @@ func TestProxyConfigLegacyMigration(t *testing.T) {
 		t.Fatalf("migrated proxy = %+v metaProxy=%q", cfg.Proxy, cfg.MetaProxy)
 	}
 }
+
+func TestShareTaskIgnoreYearPersistence(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.SaveShareTask(&ShareTask{
+		Name: "追更", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/a", Extensions: "mp4",
+		IntervalMinutes: 30, Enabled: true, IgnoreYear: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ShareTask(id)
+	if err != nil || !got.IgnoreYear {
+		t.Fatalf("saved ignoreYear = %+v err=%v", got, err)
+	}
+	got.IgnoreYear = false
+	if _, err := st.SaveShareTask(got); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.ShareTask(id)
+	if got.IgnoreYear {
+		t.Fatalf("updated ignoreYear = %+v", got)
+	}
+}

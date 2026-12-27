@@ -16,6 +16,7 @@ import (
 	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/media"
 	"github.com/JzeroM/189pic/internal/quark"
+	"github.com/JzeroM/189pic/internal/rename"
 	"github.com/JzeroM/189pic/internal/store"
 )
 
@@ -1133,5 +1134,27 @@ func TestSharePathTemplateUsesTMDBAndTechnicalTags(t *testing.T) {
 	wantPath := "/归档/沙丘 (2021) {tmdb=438631}/" + wantName
 	if saved[0].SavedName != wantName || saved[0].DstPath != wantPath {
 		t.Fatalf("saved = %+v, want name=%q path=%q", saved[0], wantName, wantPath)
+	}
+}
+
+func TestIgnoreYearRenameRules(t *testing.T) {
+	rule := rename.Rule{Template: `{title}{if:year}.{year}{/if}.S{season:02}E{episode:02}.{ext}`}
+	info := media.Info{Title: "Dune", Year: 2021, Season: 1, Episode: 1}
+	cases := []struct {
+		name string
+		task *store.ShareTask
+		want string
+	}{
+		{"unchecked keeps year", &store.ShareTask{Name: "沙丘", TmdbYear: 2021}, "沙丘.2021.S01E01.mkv"},
+		{"checked ignores parsed and tmdb year", &store.ShareTask{Name: "沙丘", IgnoreYear: true, TmdbYear: 2021}, "沙丘.S01E01.mkv"},
+		{"checked ignores folder-derived year", &store.ShareTask{Name: "沙丘", IgnoreYear: true}, "沙丘.S01E01.mkv"},
+		{"checked task name year remains title only", &store.ShareTask{Name: "沙丘 2021", IgnoreYear: true, TmdbYear: 2021}, "沙丘 2021.S01E01.mkv"},
+	}
+	for _, c := range cases {
+		ctx := rename.Context{Task: c.task.Name, Seq: 1, Info: renameInfoForTask(c.task, info), TMDBID: c.task.TmdbID, TMDBYear: renameTMDBYearForTask(c.task)}
+		out, _, err := rule.ApplyWithContext("orig.mkv", ctx)
+		if err != nil || out != c.want {
+			t.Fatalf("%s: out=%q err=%v want=%q", c.name, out, err, c.want)
+		}
 	}
 }

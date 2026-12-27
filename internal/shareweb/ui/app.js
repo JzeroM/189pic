@@ -305,7 +305,7 @@
     if (state.shareView === 'list') {
       box.innerHTML = `<div class="table-wrap card share-list-wrap"><table class="share-list-table"><thead><tr><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => {
         const m = shareCardMeta(t);
-        const sub = [tmdbSummary(t), scheduleLabel(t), '更新：' + relativeUpdateLabel(t.lastUpdateAt), m.acc, m.node].filter(Boolean).join(' · ');
+        const sub = [tmdbSummary(t), scheduleLabel(t), t.ignoreYear ? '忽略年份' : '', '更新：' + relativeUpdateLabel(t.lastUpdateAt), m.acc, m.node].filter(Boolean).join(' · ');
         return `
         <tr>
           <td class="share-list-task"><div class="share-list-title"><b>${esc(t.name)}</b></div><div class="share-list-sub" title="${esc(sub)}">${esc(sub)}</div>${linkInvalidBanner(t)}${cleanupSummary(t)}</td>
@@ -319,7 +319,7 @@
     }
     box.innerHTML = `<div class="share-grid">${state.shares.map(t => {
       const m = shareCardMeta(t);
-      const line1 = `更新：${relativeUpdateLabel(t.lastUpdateAt)} · ${scheduleLabel(t)} · 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 忽略扩展名' : ''}`;
+      const line1 = `更新：${relativeUpdateLabel(t.lastUpdateAt)} · ${scheduleLabel(t)} · 已转存 ${t.savedCount || 0} 个${t.templateId ? ' · 模板 #' + t.templateId : ''}${t.renameTemplate ? ' · 临时模板' : ''}${t.ignoreExtension ? ' · 忽略扩展名' : ''}${t.ignoreYear ? ' · 忽略年份' : ''}`;
       const line2 = [m.acc, m.node, '上次：' + m.last].filter(Boolean).join(' · ');
       return `
       <div class="card share-card${t.linkInvalid ? ' link-invalid' : ''}">
@@ -1581,6 +1581,7 @@
     $('#shareCronErr').textContent = '';
     toggleShareMode();
     $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
+    $('#shareIgnoreYear').checked = t ? !!t.ignoreYear : false;
     updateIgnoreExtHint();
     $('#shareSavePath').value = t ? t.savePath : '';
     $('#shareExtensions').value = t ? t.extensions : state.defaultExts;
@@ -1635,6 +1636,7 @@
       triggerMode: triggerMode,
       cron: cronVal,
       ignoreExtension: $('#shareIgnoreExtension').checked,
+      ignoreYear: $('#shareIgnoreYear').checked,
       maxUpdateDays: Math.max(1, Math.floor(Number($('#shareMaxUpdateDays').value)) || 10),
       enabled: $('#shareEnabled').checked, renamePattern: $('#shareRenamePattern').value, renameTemplate: $('#shareRenameTemplate').value,
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,

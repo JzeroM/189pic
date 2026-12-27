@@ -366,7 +366,7 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`id="backToTopBtn"`, `title="回到顶部"`, "0=持续监控，有新资源才运行"} {
+	for _, want := range []string{`id="backToTopBtn"`, `title="回到顶部"`, "0=持续监控，有新资源才运行", `id="shareIgnoreYear"`, "忽略年份"} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("index missing %q", want)
 		}
@@ -378,7 +378,7 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 	for _, want := range []string{
 		"share-list-table", "share-list-actions", "share-list-sub", "share-list-task",
 		"backToTopBtn", "syncBackToTop", "window.scrollTo({ top: 0, behavior: 'smooth' })",
-		"持续监控", "share-ellipsis",
+		"持续监控", "share-ellipsis", "ignoreYear", "shareIgnoreYear", "忽略年份",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js missing %q", want)

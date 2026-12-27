@@ -382,6 +382,9 @@ func renameInfoForTask(t *store.ShareTask, info media.Info) media.Info {
 	if t == nil {
 		return out
 	}
+	if t.IgnoreYear {
+		out.Year = 0
+	}
 	if t.TmdbID > 0 && strings.TrimSpace(t.TmdbTitle) != "" {
 		out.Title = strings.TrimSpace(t.TmdbTitle)
 		out.OriginalTitle = strings.TrimSpace(t.TmdbOriginalTitle)
@@ -389,6 +392,15 @@ func renameInfoForTask(t *store.ShareTask, info media.Info) media.Info {
 		out.Title = strings.TrimSpace(t.Name)
 	}
 	return out
+}
+
+// renameTMDBYearForTask suppresses the TMDB fallback year when the task asks
+// to ignore years.
+func renameTMDBYearForTask(t *store.ShareTask) int {
+	if t == nil || t.IgnoreYear {
+		return 0
+	}
+	return t.TmdbYear
 }
 
 func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error) {
@@ -663,7 +675,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		desired := sf.entry.Name
 		relDir := strings.Trim(sf.targetRelDir, "/")
 		if hasRename {
-			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info), TMDBID: t.TmdbID, TMDBYear: t.TmdbYear}
+			ctxRule := rename.Context{Task: t.Name, Seq: seq, Info: renameInfoForTask(t, sf.info), TMDBID: t.TmdbID, TMDBYear: renameTMDBYearForTask(t)}
 			newPath, matched, aerr := rule.ApplyPathWithContext(sf.entry.Name, ctxRule)
 			if aerr != nil {
 				m.logs.Warn(0, "追更任务「%s」重命名规则错误（%s）：%v", t.Name, sf.entry.Name, aerr)

@@ -375,7 +375,7 @@ func TestShareModuleUI(t *testing.T) {
 		`id="tmdbApiKey"`,
 		`data-view="templates"`, `id="templateModal"`, `id="commonTags"`, `id="templatePreviewBox"`, `id="templatePreviewTaskName"`, `id="templatePreviewTmdbId"`, `class="syntax-help"`, "模板语法说明（简洁版）", "标题与 TMDB", "画质与片源", "音频与版本",
 		`id="shareTemplateId"`, `id="shareArchiveBtn"`, `id="snapshotModal"`, `id="shareTempTags"`,
-		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`,
+		`id="shareTriggerMode"`, `id="shareModeSeg"`, `id="shareIntervalField"`, `id="shareCronField"`, `id="shareCron"`, `id="shareCronErr"`, `id="shareIgnoreExtension"`, `id="shareIgnoreHint"`, `id="shareIgnoreYear"`, `id="globalCron"`, `id="saveGlobalCronBtn"`, `id="shareGlobalHint"`,
 		`id="view-priority"`, `id="priorityQuality"`, `id="priorityExtensions"`, `id="prioritySaveBtn"`, `id="priorityResetBtn"`, `id="priorityTagModal"`,
 		`id="view-nodes"`, `id="nodeTransferModal"`, `id="nodeTransferForm"`, `id="ntReadConcurrency"`, `id="ntStreamWindow"`, `id="ntMemBudgetMB"`, `id="ntMinFreeMemMB"`, `id="ntMaxConn"`, `id="ntFailCooldownMinutes"`, `id="ntDownLimitKbps"`, `id="ntUpLimitKbps"`,
 		`id="jobModeSeg"`, `data-job-mode="cron"`, `id="jobCron" type="text" autocomplete="off"`, `id="jobCronField"`,
@@ -846,5 +846,33 @@ func TestGlobalCronSettingAndTaskModes(t *testing.T) {
 	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"globalCron":""}`, ck)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clear global cron = %d", rec.Code)
+	}
+}
+
+func TestShareIgnoreYearAPI(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", `{
+		"name":"忽略年份任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,
+		"ignoreYear":true,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create ignoreYear = %d %s", rec.Code, rec.Body.String())
+	}
+	id := int64(body["id"].(float64))
+	waitShareIdle(t, handler, ck, id)
+	rec, body = doJSONTest(t, handler, "GET", "/api/shares", ``, ck)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ignoreYear":true`) {
+		t.Fatalf("list ignoreYear = %d %s", rec.Code, rec.Body.String())
+	}
+	// Editing with ignoreYear omitted defaults false.
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/shares/"+fmt.Sprint(id), `{
+		"name":"忽略年份任务","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/a","extensions":"mp4","intervalMinutes":30,"enabled":false
+	}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update ignoreYear = %d %s", rec.Code, rec.Body.String())
+	}
+	rec, body = doJSONTest(t, handler, "GET", "/api/shares", ``, ck)
+	if strings.Contains(fmt.Sprint(body), `"ignoreYear":true`) {
+		t.Fatalf("ignoreYear should default false: %s", rec.Body.String())
 	}
 }

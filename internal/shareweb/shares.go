@@ -144,6 +144,7 @@ type shareTaskInput struct {
 	TriggerMode     string               `json:"triggerMode"`
 	Cron            string               `json:"cron"`
 	IgnoreExtension *bool                `json:"ignoreExtension"`
+	IgnoreYear      *bool                `json:"ignoreYear"`
 	Enabled         bool                 `json:"enabled"`
 	MaxUpdateDays   int                  `json:"maxUpdateDays"`
 	RenamePattern   string               `json:"renamePattern"`
@@ -209,6 +210,10 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	ignoreExt := true
 	if in.IgnoreExtension != nil {
 		ignoreExt = *in.IgnoreExtension
+	}
+	ignoreYear := false
+	if in.IgnoreYear != nil {
+		ignoreYear = *in.IgnoreYear
 	}
 	maxUpdateDays := in.MaxUpdateDays
 	if maxUpdateDays <= 0 {
@@ -291,7 +296,7 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 	t := store.ShareTask{
 		Name: name, ShareURL: rawURL, Passcode: passcode, SavePath: savePath,
 		Extensions: exts, IntervalMinutes: in.IntervalMinutes,
-		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, Enabled: in.Enabled, MaxUpdateDays: maxUpdateDays,
+		TriggerMode: mode, Cron: cronExpr, IgnoreExtension: ignoreExt, IgnoreYear: ignoreYear, Enabled: in.Enabled, MaxUpdateDays: maxUpdateDays,
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
 		TemplateID: in.TemplateID, QuarkAccountID: in.QuarkAccountID,
 		TransferJobID: in.TransferJobID, TransferNodeID: in.TransferNodeID,
