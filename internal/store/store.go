@@ -390,6 +390,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN transfer_node_id INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN max_update_days INTEGER NOT NULL DEFAULT 7`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN last_new_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN progress_reset_at INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
@@ -458,6 +459,7 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   reopen_pending INTEGER NOT NULL DEFAULT 0,
   max_update_days INTEGER NOT NULL DEFAULT 7,
   last_new_at INTEGER NOT NULL DEFAULT 0,
+  progress_reset_at INTEGER NOT NULL DEFAULT 0,
   link_invalid INTEGER NOT NULL DEFAULT 0,
   link_invalid_reason TEXT NOT NULL DEFAULT '',
   link_invalid_at INTEGER NOT NULL DEFAULT 0,

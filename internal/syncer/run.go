@@ -49,10 +49,11 @@ type runState struct {
 
 	targetRootID string
 
-	mu       sync.Mutex
-	dirIDs   map[string]string
-	casNames map[string]map[string]bool
-	casStems map[string]map[string]string
+	mu          sync.Mutex
+	dirIDs      map[string]string
+	casNames    map[string]map[string]bool
+	casStems    map[string]map[string]string
+	casEpisodes map[string]map[string]string
 
 	// srcRootID is the FID of the job's source root (never deleted).
 	srcRootID string
@@ -144,6 +145,7 @@ func (e *Engine) execute(ctx context.Context, ar *ActiveRun, job *store.Job) {
 		targetRootID: targetRootID,
 		dirIDs:       map[string]string{"": targetRootID},
 		casNames:     map[string]map[string]bool{},
+		casEpisodes:  map[string]map[string]string{},
 	}
 
 	rootFID, err := q.ResolvePath(ctx, job.SourcePath)
@@ -231,10 +233,13 @@ func (e *Engine) prefilterCompletedFiles(ctx context.Context, st *runState, file
 	job := st.job
 	pending := make([]sourceFile, 0, len(files))
 	loadedCAS := map[string]bool{}
+	// Episode-level matching is reserved for externally gated follow tasks.
+	// Ordinary tasks keep same-name CAS matching so different versions coexist.
+	matchEpisode := job.ExternalGate && job.SkipExistingCAS
+	pendingEpisodes := map[string]string{}
 	skipped := 0
 	for _, f := range files {
 		rel := path.Join(f.relDir, f.entry.Name)
-		casName := cas.FileName(f.entry.Name)
 		done, _ := e.st.IsDone(job.ID, f.src, f.entry.Size, f.entry.Modified.UnixMilli())
 		if !done && job.SkipExistingCAS {
 			if !loadedCAS[f.relDir] {
@@ -245,28 +250,39 @@ func (e *Engine) prefilterCompletedFiles(ctx context.Context, st *runState, file
 				}
 			}
 			if loadedCAS[f.relDir] {
-				if actual, ok := st.findCAS(f.relDir, casName); ok {
+				if actual, _, ok := st.findCASForFile(f.relDir, f.entry.Name, matchEpisode); ok {
 					done = true
 					targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, actual), "/")
 					_ = e.st.MarkDone(job.ID, f.src, targetPath, f.entry.Size, f.entry.Modified.UnixMilli(), actual)
 				}
 			}
 		}
-		if !done {
-			pending = append(pending, f)
+		if done {
+			skipped++
+			if st.ledger != nil {
+				st.ledger.markCAS(rel)
+			}
+			if job.DeleteSource && !job.ExternalGate && st.q != nil {
+				if err := st.q.Delete(ctx, f.entry.FID); err != nil {
+					e.logs.Warn(st.ar.RunID, "跳过已完成源文件，但删除夸克源文件失败 %s: %v", f.entry.Name, shortErr(err))
+				} else {
+					e.logs.Info(st.ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+				}
+			}
 			continue
 		}
-		skipped++
-		if st.ledger != nil {
-			st.ledger.markCAS(rel)
-		}
-		if job.DeleteSource && !job.ExternalGate && st.q != nil {
-			if err := st.q.Delete(ctx, f.entry.FID); err != nil {
-				e.logs.Warn(st.ar.RunID, "跳过已完成源文件，但删除夸克源文件失败 %s: %v", f.entry.Name, shortErr(err))
-			} else {
-				e.logs.Info(st.ar.RunID, "已删除夸克源文件：%s", f.entry.Name)
+		if matchEpisode {
+			if key, ok := episodeCASKey(f.relDir, f.entry.Name); ok {
+				composite := f.relDir + "\x00" + key
+				if prev, exists := pendingEpisodes[composite]; exists {
+					e.logs.Info(st.ar.RunID, "跳过同目录同剧集重复版本：%s（已有待处理文件 %s）", f.entry.Name, prev)
+					skipped++
+					continue
+				}
+				pendingEpisodes[composite] = f.entry.Name
 			}
 		}
+		pending = append(pending, f)
 	}
 	return pending, skipped
 }
@@ -379,6 +395,39 @@ func (st *runState) targetDir(ctx context.Context, rel string) (string, error) {
 	return id, nil
 }
 
+// resolveExistingDir resolves an existing target subdirectory without
+// creating it. It is used by the monitor's read-only has-work scan.
+func (st *runState) resolveExistingDir(ctx context.Context, rel string) (string, error) {
+	st.mu.Lock()
+	if id, ok := st.dirIDs[rel]; ok {
+		st.mu.Unlock()
+		return id, nil
+	}
+	st.mu.Unlock()
+	parent := path.Dir(rel)
+	if parent == "." {
+		parent = ""
+	}
+	parentID, err := st.resolveExistingDir(ctx, parent)
+	if err != nil {
+		return "", err
+	}
+	found, err := st.c.Find(ctx, parentID, path.Base(rel))
+	if err != nil {
+		return "", err
+	}
+	if found == nil || !found.IsDir {
+		return "", fmt.Errorf("目标目录不存在: %s", rel)
+	}
+	st.mu.Lock()
+	if st.dirIDs == nil {
+		st.dirIDs = map[string]string{}
+	}
+	st.dirIDs[rel] = found.ID
+	st.mu.Unlock()
+	return found.ID, nil
+}
+
 // findCAS returns the actual existing CAS file name in relDir matching
 // casName. Same-name CAS (same stem ignoring video extension, e.g.
 // a.mp4.cas and a.mkv.cas) match each other.
@@ -406,6 +455,38 @@ func (st *runState) findCAS(relDir, casName string) (string, bool) {
 	return "", false
 }
 
+// findEpisodeCAS looks up an existing TV episode CAS in the same target
+// directory, ignoring quality/codec/release-group naming variants.
+func (st *runState) findEpisodeCAS(relDir, sourceName string) (string, bool) {
+	key, ok := episodeCASKey(relDir, sourceName)
+	if !ok {
+		return "", false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if m := st.casEpisodes[relDir]; m != nil {
+		if actual := m[key]; actual != "" {
+			return actual, true
+		}
+	}
+	return "", false
+}
+
+// findCASForFile first tries the original same-name CAS match, then (only when
+// allowed) the series-episode identity match.
+func (st *runState) findCASForFile(relDir, sourceName string, matchEpisode bool) (actual string, sameName bool, ok bool) {
+	casName := cas.FileName(sourceName)
+	if actual, ok := st.findCAS(relDir, casName); ok {
+		return actual, true, true
+	}
+	if matchEpisode {
+		if actual, ok := st.findEpisodeCAS(relDir, sourceName); ok {
+			return actual, false, true
+		}
+	}
+	return "", false, false
+}
+
 func (st *runState) casExists(relDir, casName string) bool {
 	_, ok := st.findCAS(relDir, casName)
 	return ok
@@ -428,6 +509,17 @@ func (st *runState) markCAS(relDir, casName string) {
 		st.casStems[relDir] = map[string]string{}
 	}
 	st.casStems[relDir][cas.Stem(casName)] = casName
+	if key, ok := episodeCASKey(relDir, sourceNameFromCASName(casName)); ok {
+		if st.casEpisodes == nil {
+			st.casEpisodes = map[string]map[string]string{}
+		}
+		if st.casEpisodes[relDir] == nil {
+			st.casEpisodes[relDir] = map[string]string{}
+		}
+		if st.casEpisodes[relDir][key] == "" {
+			st.casEpisodes[relDir][key] = casName
+		}
+	}
 }
 
 // loadCASNames primes the per-directory CAS name set (thread-safe).
@@ -444,10 +536,16 @@ func (st *runState) loadCASNames(ctx context.Context, dirID, relDir string) erro
 	}
 	set := map[string]bool{}
 	stems := map[string]string{}
+	episodes := map[string]string{}
 	for _, en := range entries {
 		if !en.IsDir && cas.IsName(en.Name) {
 			set[en.Name] = true
 			stems[cas.Stem(en.Name)] = en.Name
+			if key, ok := episodeCASKey(relDir, sourceNameFromCASName(en.Name)); ok {
+				if cur := episodes[key]; cur == "" || en.Name < cur {
+					episodes[key] = en.Name
+				}
+			}
 		}
 	}
 	st.mu.Lock()
@@ -459,6 +557,12 @@ func (st *runState) loadCASNames(ctx context.Context, dirID, relDir string) erro
 	}
 	if _, ok := st.casStems[relDir]; !ok {
 		st.casStems[relDir] = stems
+	}
+	if st.casEpisodes == nil {
+		st.casEpisodes = map[string]map[string]string{}
+	}
+	if _, ok := st.casEpisodes[relDir]; !ok {
+		st.casEpisodes[relDir] = episodes
 	}
 	st.mu.Unlock()
 	return nil
@@ -556,7 +660,7 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 			done = &store.Done{SrcPath: f.src, TargetPath: targetPath, Size: f.entry.Size, SrcUpdated: f.entry.Modified.UnixMilli(), CASName: casName}
 		}
 	}
-	matchedCAS, hasCAS := st.findCAS(f.relDir, casName)
+	matchedCAS, sameNameCAS, hasCAS := st.findCASForFile(f.relDir, f.entry.Name, job.ExternalGate)
 
 	if hasCAS && (done != nil || job.SkipExistingCAS) {
 		skipTarget := targetPath
@@ -564,6 +668,10 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		if matchedCAS != "" {
 			skipName = matchedCAS
 			skipTarget = "/" + strings.TrimPrefix(path.Join(job.TargetPath, f.relDir, matchedCAS), "/")
+		}
+		skipDetail := "目标已有同剧集 CAS"
+		if sameNameCAS {
+			skipDetail = "目标已有同名 CAS"
 		}
 		if done == nil {
 			_ = e.st.MarkDone(job.ID, f.src, skipTarget, f.entry.Size, f.entry.Modified.UnixMilli(), skipName)
@@ -574,10 +682,10 @@ func (e *Engine) processFile(ctx context.Context, st *runState, f sourceFile) st
 		if itemID == 0 && e.st != nil {
 			itemID, _ = e.st.AddRunItem(ar.RunID, f.entry.Name, f.src, skipTarget, f.entry.Size)
 			if itemID > 0 {
-				_ = e.st.UpdateRunItem(itemID, "skipped", 100, "目标已有同名 CAS", true)
+				_ = e.st.UpdateRunItem(itemID, "skipped", 100, skipDetail, true)
 			}
 		}
-		e.logs.Info(ar.RunID, "跳过（目标已有同名 CAS %s）：%s", skipName, f.src)
+		e.logs.Info(ar.RunID, "跳过（%s %s）：%s", skipDetail, skipName, f.src)
 		if job.DeleteSource && !job.ExternalGate {
 			if derr := st.q.Delete(ctx, f.entry.FID); derr != nil {
 				e.logs.Warn(ar.RunID, "跳过处理，但删除夸克源文件失败 %s: %v", f.entry.Name, derr)

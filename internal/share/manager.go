@@ -712,6 +712,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		}
 	}
 	sortShareFiles(files)
+	// Account for videos already present in the target directory (saved
+	// before this task existed, by an older link, or before records were kept)
+	// so follow progress counts previous episodes too.
+	m.reconcileTargetSaved(ctx, t, q)
 	res.NewFiles = len(files)
 	if len(files) == 0 {
 		return res, nil

@@ -490,6 +490,10 @@ func (s *Server) resetShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.st.SetShareTaskProgressResetAt(id, time.Now().Unix()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true, "cleared": n})
 }
 

@@ -61,6 +61,7 @@ type ShareTask struct {
 	ReopenPending     bool           `json:"reopenPending"`
 	MaxUpdateDays     int            `json:"maxUpdateDays"`
 	LastNewAt         int64          `json:"lastNewAt"`
+	ProgressResetAt   int64          `json:"progressResetAt,omitempty"`
 	LinkInvalid       bool           `json:"linkInvalid"`
 	LinkInvalidReason string         `json:"linkInvalidReason,omitempty"`
 	LinkInvalidAt     int64          `json:"linkInvalidAt,omitempty"`
@@ -91,7 +92,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		trigger_mode, cron, ignore_extension, ignore_year, enabled, rename_pattern, rename_template, selected_items,
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
-		max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
+		max_update_days, last_new_at, progress_reset_at, link_invalid, link_invalid_reason, link_invalid_at,
 		last_check_at, last_status, last_message, created_at, updated_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
@@ -108,7 +109,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 			&t.TriggerMode, &t.Cron, &ignoreExt, &ignoreYear, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
 			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.QuarkAccountID, &t.TransferJobID, &t.TransferNodeID, &manual, &reopen,
-			&t.MaxUpdateDays, &t.LastNewAt, &invalid, &t.LinkInvalidReason, &t.LinkInvalidAt,
+			&t.MaxUpdateDays, &t.LastNewAt, &t.ProgressResetAt, &invalid, &t.LinkInvalidReason, &t.LinkInvalidAt,
 			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -366,6 +367,16 @@ func (s *Store) SetShareTaskLastNewAt(id int64, at int64) error {
 		at = time.Now().Unix()
 	}
 	_, err := s.db.Exec(`UPDATE share_tasks SET last_new_at=?, updated_at=? WHERE id=?`, at, time.Now().Unix(), id)
+	return err
+}
+
+// SetShareTaskProgressResetAt records the manual reset baseline. Target files
+// older than this timestamp are not auto-reconciled back into progress.
+func (s *Store) SetShareTaskProgressResetAt(id, at int64) error {
+	if at == 0 {
+		at = time.Now().Unix()
+	}
+	_, err := s.db.Exec(`UPDATE share_tasks SET progress_reset_at=?, updated_at=? WHERE id=?`, at, time.Now().Unix(), id)
 	return err
 }
 

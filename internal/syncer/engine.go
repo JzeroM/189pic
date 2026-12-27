@@ -835,6 +835,23 @@ func (e *Engine) checkWatchWork(job *store.Job) (bool, error) {
 	if ignored, ierr := e.st.IgnoredFiles(job.ID); ierr == nil && len(ignored) > 0 {
 		files, _ = filterIgnoredFiles(files, ignored)
 	}
+	// Externally gated follow tasks also treat an existing same-series episode
+	// CAS as done during the read-only monitor scan, so a new quality variant
+	// does not spawn a run that would be skipped immediately.
+	var casState *runState
+	if job.ExternalGate && job.SkipExistingCAS {
+		if c, cerr := e.TianyiForJob(job); cerr == nil && c != nil && c.LoggedIn() {
+			if rootID, rerr := c.ResolveDir(ctx, job.TargetPath); rerr == nil {
+				casState = &runState{
+					engine: e, job: job, c: c,
+					targetRootID: rootID,
+					dirIDs:       map[string]string{"": rootID},
+					casNames:     map[string]map[string]bool{},
+					casEpisodes:  map[string]map[string]string{},
+				}
+			}
+		}
+	}
 	for _, f := range files {
 		if e.inCooldown(job.ID, f.entry.FID) {
 			continue
@@ -847,6 +864,15 @@ func (e *Engine) checkWatchWork(job *store.Job) (bool, error) {
 		}
 		if done != nil {
 			continue
+		}
+		if casState != nil {
+			if dirID, derr := casState.resolveExistingDir(ctx, f.relDir); derr == nil {
+				if lerr := casState.loadCASNames(ctx, dirID, f.relDir); lerr == nil {
+					if _, _, ok := casState.findCASForFile(f.relDir, f.entry.Name, true); ok {
+						continue
+					}
+				}
+			}
 		}
 		return true, nil
 	}
