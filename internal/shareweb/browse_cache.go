@@ -54,11 +54,20 @@ func (s *Server) cachedBrowseJSON(ctx context.Context, key string, ttl time.Dura
 	s.browseInflight[key] = call
 	s.browseMu.Unlock()
 
-	data, err := fn(ctx)
+	// One caller closing/reopening a modal or timing out must not cancel the
+	// shared upstream fetch for other waiters. Give the loader its own budget.
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	data, err := fn(fetchCtx)
 
 	s.browseMu.Lock()
 	if err == nil {
 		s.browseCache[key] = browseCacheEntry{data: data, expires: time.Now().Add(ttl)}
+	} else if e, ok := s.browseCache[key]; ok && len(e.data) > 0 {
+		// Stale-while-error: transient upstream failures keep showing the last
+		// good directory instead of blanking the picker.
+		data, err = e.data, nil
+		s.browseCache[key] = browseCacheEntry{data: data, expires: time.Now().Add(5 * time.Second)}
 	}
 	call.data, call.err = data, err
 	delete(s.browseInflight, key)

@@ -132,6 +132,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateGateCache()
+	s.invalidateBrowseCache("remote|" + strconv.FormatInt(id, 10) + "|")
 	got, _ := s.st.TransferNode(id)
 	writeJSON(w, map[string]any{"ok": true, "node": s.nodeViewOf(*got)})
 }
@@ -151,6 +152,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateGateCache()
+	s.invalidateBrowseCache("remote|" + strconv.FormatInt(id, 10) + "|")
 	if old.IsDefault {
 		if rest, _ := s.st.TransferNodes(); len(rest) > 0 {
 			rest[0].IsDefault = true

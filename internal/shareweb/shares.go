@@ -41,6 +41,28 @@ func (s *Server) shareToken(ctx context.Context, accountID int64, pwdID, passcod
 	return st, nil
 }
 
+func (s *Server) dropShareToken(key string) {
+	s.tokMu.Lock()
+	delete(s.tokens, key)
+	s.tokMu.Unlock()
+}
+
+func shouldRetryShareBrowse(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, tok := range []string{
+		"分享不存在", "链接不存在", "分享已取消", "已被取消", "链接已过期", "分享已过期",
+		"链接已失效", "链接失效", "share expired", "share not found",
+	} {
+		if strings.Contains(low, tok) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ShareURL       string `json:"shareUrl"`
@@ -59,17 +81,28 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	key := fmt.Sprintf("share|%d|%s|%s|%s", req.QuarkAccountID, link.PwdID, link.Passcode, req.PdirFID)
+	tokKey := fmt.Sprintf("%d|%s|%s", req.QuarkAccountID, link.PwdID, link.Passcode)
 	force := r.URL.Query().Get("refresh") == "1"
 	data, err := s.cachedBrowseJSON(ctx, key, 30*time.Second, force, func(ctx context.Context) ([]byte, error) {
-		stoken, err := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode)
-		if err != nil {
-			return nil, errors.New("读取分享失败: " + err.Error())
-		}
 		q := s.QuarkFor(req.QuarkAccountID)
 		if q == nil {
 			return nil, errors.New("所选工作台夸克账号不存在")
 		}
+		stoken, err := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode)
+		if err != nil {
+			return nil, errors.New("读取分享失败: " + err.Error())
+		}
 		entries, err := q.ListShare(ctx, link.PwdID, stoken, req.PdirFID)
+		if err != nil && shouldRetryShareBrowse(err) {
+			s.dropShareToken(tokKey)
+			if st2, terr := s.shareToken(ctx, req.QuarkAccountID, link.PwdID, link.Passcode); terr == nil {
+				if entries2, lerr := q.ListShare(ctx, link.PwdID, st2, req.PdirFID); lerr == nil {
+					entries, err = entries2, nil
+				} else {
+					err = lerr
+				}
+			}
+		}
 		if err != nil {
 			return nil, errors.New("读取分享目录失败: " + err.Error())
 		}

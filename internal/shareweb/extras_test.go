@@ -379,7 +379,8 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 		"share-list-table", "share-list-actions", "share-list-sub", "share-list-task",
 		"backToTopBtn", "syncBackToTop", "window.scrollTo({ top: 0, behavior: 'smooth' })",
 		"持续监控", "share-ellipsis", "ignoreYear", "shareIgnoreYear", "忽略年份",
-		"请求超时，请重试", "timeoutMs: 25000", "timeoutMs: 20000", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
+		"请求超时，请重试", "timeoutMs: 25000", "BROWSE_TIMEOUT_MS = 30000", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
+		"DEFAULT_CRON = '0 1,4,7,10,13,16,19,20,21,22,23 * * *'", "apiWithRetry", "browseRetryable", "data-picker-retry", "data-remote-retry", "data-remote-id", "fidByPath",
 		"直接保存到目标目录，不保留父路径和所选目录名", "pickerRootRetry", "dirRetryBtn", "连接异常", "unreachable",
 	} {
 		if !strings.Contains(string(js), want) {

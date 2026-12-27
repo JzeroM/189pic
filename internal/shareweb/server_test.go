@@ -429,6 +429,7 @@ func TestShareModuleUI(t *testing.T) {
 		"qScrolls[q.dataset.qkey]", "window.scrollTo(0, pageY)", "historyFiles", "ensureLastItems", "/api/transfer/jobs/${job.id}/runs?nodeId=${job.nodeId}", "function fmtSpeed(bps)", "function phaseLabel(phase)", "function etaText(eta)",
 		"CAS 生成 已生成 CAS", "progressBarHtml", "gateMatched", "t.casTotal", "t.casComplete", "relativeUpdateLabel", "今天更新", "天前更新",
 		"linkInvalidBanner", "分享链接已失效", "编辑更换链接", "该追更任务已自动匹配门控任务", "确认完成并清理", "取消该追更任务所有尚未执行的清理任务", "普通传输任务的删源逻辑不受影响", "cleanupSummary",
+		"DEFAULT_CRON", "let initCron = t ? (t.cron || '') : DEFAULT_CRON", "$('#jobCron').value = job ? (job.cron || '') : DEFAULT_CRON",
 		"编辑追更任务", "backupExportBtn", "/api/backup/export", "/api/backup/import", "/api/backup/webdav", "backupFormPayload", "loadBackupState", "davDirModal", "loadDavDir", "/api/backup/webdav/list", "/api/backup/webdav/mkdir", "/api/backup/webdav/test", "/api/backup/webdav/sync", "导入并还原备份", "管理密码重新登录",
 		"j.resumable", "data-job-act=\"resume\"", "data-job-act=\"fresh\"", "从头开始", "续传", "mode: 'resume'", "mode: 'fresh'", "已续传（已传分片不重传）", "cleared", "已从头开始",
 		"modalStack", "syncModalStack", "topModal", "hideModal(e.target.id)", "const top = topModal()",
@@ -648,6 +649,39 @@ func TestFollowSnapshotArchiveAPI(t *testing.T) {
 	handler.ServeHTTP(r, req)
 	if r.Code != http.StatusOK {
 		t.Fatalf("delete snapshot = %d", r.Code)
+	}
+}
+
+func TestCronDefaultAndPresetUpdated(t *testing.T) {
+	html, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cron := "0 1,4,7,10,13,16,19,20,21,22,23 * * *"
+	for _, want := range []string{
+		`id="shareCron"`, `id="jobCron"`, "placeholder=\"" + cron + "\"",
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"0 */6 * * *", "0 0 3 * * *"} {
+		if strings.Contains(string(html), unwanted) {
+			t.Fatalf("index must not keep old cron example %q", unwanted)
+		}
+	}
+	serverJS, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"DEFAULT_CRON = '" + cron + "'",
+		"let initCron = t ? (t.cron || '') : DEFAULT_CRON",
+		"$('#jobCron').value = job ? (job.cron || '') : DEFAULT_CRON",
+	} {
+		if !strings.Contains(string(serverJS), want) {
+			t.Fatalf("app.js missing %q", want)
+		}
 	}
 }
 

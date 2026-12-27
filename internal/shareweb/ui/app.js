@@ -20,6 +20,8 @@
   };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const DEFAULT_CRON = '0 1,4,7,10,13,16,19,20,21,22,23 * * *';
+  const BROWSE_TIMEOUT_MS = 30000;
   function on(sel, ev, fn) { const el = $(sel); if (el) el.addEventListener(ev, fn); return el; }
   // ---------- theme ----------
   function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
@@ -80,6 +82,23 @@
     if (res.status === 401) { showLogin(); throw new Error('未登录'); }
     if (!res.ok) throw new Error((data && data.error) || `请求失败 (${res.status})`);
     return data;
+  }
+  function browseRetryable(err) {
+    const m = String((err && err.message) || err || '');
+    if (/失效|过期|目录不存在|不存在|未配置|未登录|账号|权限|非法|无效|已取消/.test(m)) return false;
+    return true;
+  }
+  async function apiWithRetry(path, opts = {}, retries = 2) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try { return await api(path, opts); }
+      catch (err) {
+        lastErr = err;
+        if (attempt >= retries || !browseRetryable(err)) throw err;
+        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 400 : 900));
+      }
+    }
+    throw lastErr;
   }
   function showLogin() { $('#loginPage').classList.remove('hidden'); $('#app').classList.add('hidden'); }
   function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadNodes(); loadJobs(); loadAccounts(); loadShares(); loadSettings(); startJobTimer(); }
@@ -472,7 +491,7 @@
   function isChecked(it) { return state.picker.selected.has(selKey(it)); }
   function currentShareAccountId() { return Number(($('#shareQuarkAccount') && $('#shareQuarkAccount').value) || 0); }
   function initPicker(url, passcode, selected, accountId) {
-    state.picker = { url: url || '', passcode: passcode || '', quarkAccountId: Number(accountId || 0), root: [], children: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
+    state.picker = { url: url || '', passcode: passcode || '', quarkAccountId: Number(accountId || 0), root: [], children: {}, errors: {}, expanded: {}, loading: {}, selected: new Map(), onlyDirs: false, backup: null };
     (selected || []).forEach(it => state.picker.selected.set(selKey(it), {
       fid: it.fid, path: it.path, name: it.name, isDir: !!it.isDir,
       number: (it.number === undefined || it.number === null) ? null : Number(it.number),
@@ -523,10 +542,10 @@
     const seq = p.rootSeq;
     const list = $('#pickerList'); if (list) list.innerHTML = '<span class="muted small">读取中…（目录较大时可能需要几秒）</span>';
     try {
-      const entries = await api('/api/shares/browse' + (force ? '?refresh=1' : ''), { method: 'POST', timeoutMs: 25000, body: { shareUrl: p.url, passcode: p.passcode, quarkAccountId: p.quarkAccountId || 0 } });
+      const entries = await apiWithRetry('/api/shares/browse' + (force ? '?refresh=1' : ''), { method: 'POST', timeoutMs: BROWSE_TIMEOUT_MS, body: { shareUrl: p.url, passcode: p.passcode, quarkAccountId: p.quarkAccountId || 0 } });
       if (state.picker !== p || seq !== p.rootSeq) return;
       p.root = (entries || []).map(e => ({ fid: e.fid, name: e.name, isDir: e.isDir, size: e.size, path: '/' + e.name }));
-      p.children = {}; p.expanded = {}; p.loading = {}; p.childSeq = {};
+      p.children = {}; p.errors = {}; p.expanded = {}; p.loading = {}; p.childSeq = {};
       renderTree();
       if (p.root.length && !(state.tmdb && state.tmdb.selected) && (!$('#shareName').value || $('#shareName').value === state.nameSuggested)) {
         try {
@@ -551,14 +570,16 @@
     p.childSeq = p.childSeq || {};
     const seq = (p.childSeq[fid] = (p.childSeq[fid] || 0) + 1);
     renderTree();
+    p.errors = p.errors || {};
+    delete p.errors[fid];
     try {
-      const entries = await api('/api/shares/browse', { method: 'POST', timeoutMs: 25000, body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid, quarkAccountId: p.quarkAccountId || 0 } });
+      const entries = await apiWithRetry('/api/shares/browse', { method: 'POST', timeoutMs: BROWSE_TIMEOUT_MS, body: { shareUrl: p.url, passcode: p.passcode, pdirFid: fid, quarkAccountId: p.quarkAccountId || 0 } });
       if (state.picker !== p || seq !== p.childSeq[fid]) return;
       const all = [...p.root]; for (const items of Object.values(p.children)) all.push(...items);
       const parent = all.find(x => x.fid === fid);
       const base = parent ? parent.path : '';
       p.children[fid] = (entries || []).map(x => ({ fid: x.fid, name: x.name, isDir: x.isDir, size: x.size, path: base + '/' + x.name }));
-    } catch (err) { if (state.picker === p && seq === p.childSeq[fid]) { toast(err.message, true); delete p.expanded[fid]; } }
+    } catch (err) { if (state.picker === p && seq === p.childSeq[fid]) { p.errors[fid] = err.message; } }
     if (state.picker === p && seq === p.childSeq[fid]) { delete p.loading[fid]; renderTree(); }
   }
   function treeRows(items, depth) {
@@ -570,7 +591,8 @@
       const exp = p.expanded[it.fid];
       const selectedDirect = p.selected.has(key);
       const selItem = p.selected.get(key);
-      const kids = it.isDir && exp ? (p.loading[it.fid] ? `<div class="picker-row loading" style="--depth:${depth + 1}"><span class="muted small">加载目录中…</span></div>` : (p.children[it.fid] ? treeRows(p.children[it.fid], depth + 1) : '')) : '';
+      const errMsg = p.errors && p.errors[it.fid];
+      const kids = it.isDir && exp ? (p.loading[it.fid] ? `<div class="picker-row loading" style="--depth:${depth + 1}"><span class="muted small">加载目录中…</span></div>` : (errMsg ? `<div class="picker-row loading" style="--depth:${depth + 1}"><span class="error-text">${esc(errMsg)}</span> <button type="button" class="btn small ghost" data-picker-retry="${esc(it.fid)}">重试</button></div>` : (p.children[it.fid] ? treeRows(p.children[it.fid], depth + 1) : ''))) : '';
       const numInput = it.isDir && selectedDirect
         ? `<input type="number" min="0" step="1" class="tree-num" data-tree-num="${esc(key)}" value="${selItem && selItem.number !== null && selItem.number !== undefined ? selItem.number : ''}" placeholder="编号" title="编号 N → 保存目录/Season N">`
         : '<span class="pr-num-empty"></span>';
@@ -608,6 +630,8 @@
     }
   }
   on('#pickerList', 'click', e => {
+    const retry = e.target.closest('[data-picker-retry]');
+    if (retry && state.picker) { const fid = retry.dataset.pickerRetry; if (state.picker.errors) delete state.picker.errors[fid]; state.picker.expanded[fid] = true; loadPickerChildren(fid); return; }
     const cb = e.target.closest('[data-tree-check]');
     if (cb) { const it = findItemByKey(cb.dataset.treeCheck); togglePickerItem(it, cb.checked); renderTree(); return; }
     const tog = e.target.closest('[data-tree-toggle]');
@@ -700,7 +724,7 @@
   });
   on('#shareQuarkAccount', 'change', () => {
     const p = state.picker;
-    if (p) { p.quarkAccountId = currentShareAccountId(); p.root = []; p.children = {}; p.expanded = {}; p.selected.clear(); p.loading = {}; renderTree(); renderPickSummary(); }
+    if (p) { p.quarkAccountId = currentShareAccountId(); p.root = []; p.children = {}; p.errors = {}; p.expanded = {}; p.selected.clear(); p.loading = {}; renderTree(); renderPickSummary(); }
   });
   on('#loadShareBtn', 'click', () => {
     const url = $('#shareUrl').value.trim(), pass = $('#sharePasscode').value.trim();
@@ -728,7 +752,7 @@
     $('#dirError').textContent = '';
     if (listEl) listEl.innerHTML = '<div class="muted small" style="padding:16px">加载中…（目录较大时可能需要几秒）</div>';
     try {
-      const entries = await api('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''), { timeoutMs: 20000 });
+      const entries = await apiWithRetry('/api/browse?cloud=quark' + (fid ? '&fid=' + encodeURIComponent(fid) : '') + (d.quarkAccountId ? '&accountId=' + encodeURIComponent(d.quarkAccountId) : ''), { timeoutMs: BROWSE_TIMEOUT_MS });
       if (state.dir !== d || seq !== state.dirSeq) return;
       let list = (entries || []).filter(x => x.isDir);
       if (d.pin) {
@@ -1501,7 +1525,7 @@
     $('#sharePasscode').value = t ? (t.passcode || '') : (pre.passcode || '');
     $('#shareInterval').value = t ? t.intervalMinutes : 30;
     let initMode = t && t.triggerMode ? t.triggerMode : 'interval';
-    let initCron = t ? (t.cron || '') : '0 */6 * * *';
+    let initCron = t ? (t.cron || '') : DEFAULT_CRON;
     if (initMode === 'global') {
       if (initCron) initMode = 'cron';
       else if (state.globalCron) { initMode = 'cron'; initCron = state.globalCron; }
@@ -2479,7 +2503,7 @@
     $('#jobFileParallel').value = job && job.fileParallel ? job.fileParallel : 4;
     $('#jobMode').value = job && job.triggerMode ? job.triggerMode : 'interval';
     $('#jobInterval').value = job ? (job.intervalMinutes || 0) : 60;
-    $('#jobCron').value = job ? (job.cron || '') : '0 */6 * * *';
+    $('#jobCron').value = job ? (job.cron || '') : DEFAULT_CRON;
     $('#jobEnabled').checked = job ? job.enabled : true;
     $('#jobDeleteSource').checked = job ? job.deleteSource : true;
     $('#jobCleanupDirs').checked = job ? job.cleanupDirs : true;
@@ -2819,18 +2843,19 @@
     if (!nodeId) { toast('请先选择执行 VPS 节点', true); return; }
     const accountId = Number((cloud === 'tianyi' ? $('#jobTianyiAccount') : $('#jobQuarkAccount')).value) || 0;
     const start = ($('#' + fieldId).value || '').trim();
-    state.remoteDir = { fieldId, cloud, nodeId, accountId, path: start };
+    state.remoteDir = { fieldId, cloud, nodeId, accountId, path: start, fid: '', fidByPath: {}, seq: 0 };
     $('#remoteDirTitle').textContent = (cloud === 'tianyi' ? '选择天翼目录' : '选择夸克目录');
     showModal('remoteDirModal');
     loadRemoteDir();
   }
-  async function loadRemoteDir() {
+  async function loadRemoteDir(force = false) {
     const d = state.remoteDir; if (!d) return;
+    const seq = d.seq = (d.seq || 0) + 1;
     const box = $('#remoteDirList'), crumb = $('#remoteDirCrumb');
     box.innerHTML = '<div class="empty-state muted small">读取中…</div>';
     $('#remoteDirError').textContent = '';
     const parts = [''];
-    d.path.split('/').filter(Boolean).forEach(seg => parts.push(seg));
+    (d.path || '').split('/').filter(Boolean).forEach(seg => parts.push(seg));
     crumb.innerHTML = parts.map((seg, i) => {
       const p = '/' + parts.slice(1, i + 1).join('/');
       return `<button type="button" data-remote-crumb="${esc(p || '/')}">${esc(seg || '根目录')}</button>`;
@@ -2838,20 +2863,39 @@
     try {
       let url = `/api/transfer/browse?nodeId=${d.nodeId}&cloud=${encodeURIComponent(d.cloud)}`;
       if (d.accountId) url += `&accountId=${d.accountId}`;
-      if (d.path) url += `&path=${encodeURIComponent(d.path)}`;
-      const entries = await api(url);
+      if (d.fid) url += `&fid=${encodeURIComponent(d.fid)}`;
+      else if (d.path) url += `&path=${encodeURIComponent(d.path)}`;
+      if (force) url += '&refresh=1';
+      const entries = await apiWithRetry(url, { timeoutMs: BROWSE_TIMEOUT_MS });
+      if (state.remoteDir !== d || seq !== d.seq) return;
       const dirs = (entries || []).filter(x => x.isDir);
-      box.innerHTML = dirs.length ? dirs.map(x => `<div class="dir-row"><span>📁</span><span class="dname" data-remote-enter="${esc(x.name)}">${esc(x.name)}</span></div>`).join('') : '<div class="empty-state muted small" style="padding:16px">此目录为空</div>';
-    } catch (err) { box.innerHTML = ''; $('#remoteDirError').textContent = err.message; }
+      const base = (d.path === '' || d.path === '/') ? '' : d.path.replace(/\/$/, '');
+      d.fidByPath = d.fidByPath || {};
+      dirs.forEach(x => { if (x.id) d.fidByPath[base + '/' + x.name] = x.id; });
+      box.innerHTML = dirs.length ? dirs.map(x => `<div class="dir-row"><span>📁</span><span class="dname" data-remote-enter="${esc(x.name)}" data-remote-id="${esc(x.id || '')}">${esc(x.name)}</span></div>`).join('') : '<div class="empty-state muted small" style="padding:16px">此目录为空</div>';
+    } catch (err) {
+      if (state.remoteDir !== d || seq !== d.seq) return;
+      $('#remoteDirError').textContent = err.message;
+      box.innerHTML = `<div class="empty-state muted small" style="padding:16px">${esc(err.message)} <button type="button" class="btn small ghost" data-remote-retry="1">重试</button></div>`;
+    }
   }
   on('#remoteDirCrumb', 'click', e => {
     const b = e.target.closest('[data-remote-crumb]'); if (!b || !state.remoteDir) return;
-    const p = b.dataset.remoteCrumb; state.remoteDir.path = p === '/' ? '' : p; loadRemoteDir();
+    const d = state.remoteDir;
+    const p = b.dataset.remoteCrumb;
+    d.path = p === '/' ? '' : p;
+    const key = d.path || '/';
+    d.fid = (d.fidByPath && d.fidByPath[key]) || '';
+    loadRemoteDir();
   });
   on('#remoteDirList', 'click', e => {
-    const el = e.target.closest('[data-remote-enter]'); if (!el || !state.remoteDir) return;
+    if (!state.remoteDir) return;
+    if (e.target.closest('[data-remote-retry]')) { loadRemoteDir(); return; }
+    const el = e.target.closest('[data-remote-enter]'); if (!el) return;
+    const d = state.remoteDir;
     const name = el.dataset.remoteEnter;
-    state.remoteDir.path = (state.remoteDir.path === '' || state.remoteDir.path === '/' ? '' : state.remoteDir.path) + '/' + name;
+    d.path = (d.path === '' || d.path === '/' ? '' : d.path) + '/' + name;
+    d.fid = el.dataset.remoteId || '';
     loadRemoteDir();
   });
   on('#remoteDirPickBtn', 'click', () => {

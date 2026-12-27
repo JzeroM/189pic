@@ -3,6 +3,7 @@ package shareweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -191,9 +192,39 @@ func (s *Server) transferJobRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) transferBrowse(w http.ResponseWriter, r *http.Request) {
+	n, err := s.nodeForRequest(r, 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	q := r.URL.Query()
 	q.Del("nodeId")
-	s.proxyToNode(w, r, 0, http.MethodGet, "/api/integration/v1/browse?"+q.Encode(), nil)
+	force := r.URL.Query().Get("refresh") == "1"
+	q.Del("refresh")
+	key := fmt.Sprintf("remote|%d|%s|%s", n.ID, n.URL, q.Encode())
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	data, err := s.cachedBrowseJSON(ctx, key, 20*time.Second, force, func(fctx context.Context) ([]byte, error) {
+		nctx, ncancel := context.WithTimeout(fctx, 25*time.Second)
+		defer ncancel()
+		status, raw, nerr := callNodeRaw(nctx, n, http.MethodGet, "/api/integration/v1/browse?"+q.Encode(), nil)
+		if nerr != nil {
+			return nil, fmt.Errorf("连接传输节点「%s」失败: %v", n.Name, nerr)
+		}
+		if status != http.StatusOK {
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && m["error"] != nil {
+				return nil, errors.New(fmt.Sprint(m["error"]))
+			}
+			return nil, fmt.Errorf("传输节点「%s」返回 HTTP %d", n.Name, status)
+		}
+		return raw, nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeRawPass(w, http.StatusOK, data)
 }
 
 func (s *Server) transferForgetJob(w http.ResponseWriter, r *http.Request) {

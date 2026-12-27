@@ -251,7 +251,7 @@
           <div class="form-grid" style="margin-top:8px">
             <label class="field"><span>运行方式</span><select id="backupDavMode"><option value="interval">间隔同步</option><option value="cron">定时（cron）</option></select></label>
             <label class="field" id="backupDavIntervalField"><span>间隔（分钟）</span><input id="backupDavInterval" type="number" min="1" value="1440"></label>
-            <label class="field hidden" id="backupDavCronField"><span>cron 表达式（支持 5/6 段）</span><input id="backupDavCron" placeholder="0 0 3 * * *"></label>
+            <label class="field hidden" id="backupDavCronField"><span>cron 表达式（支持 5/6 段）</span><input id="backupDavCron" placeholder="0 1,4,7,10,13,16,19,20,21,22,23 * * *"></label>
             <label class="field"><span>保留最近份数（0=不清理）</span><input id="backupDavRetention" type="number" min="0" value="10"></label>
           </div>
           <div class="row">
@@ -290,7 +290,7 @@
         <div class="card">
           <div class="card-head">全局定时（cron）</div>
           <p class="muted small">作为低优先级兜底：任务自身 cron / 间隔模式优先；仅旧版 global 任务或未配置自身 cron 时使用，留空则回退间隔模式。支持 5 段（分 时 日 月 周）/ 6 段（秒 分 时 日 月 周），<code>?</code> 视为 <code>*</code>，支持 @daily 等描述符。</p>
-          <label class="field"><span>全局 cron 表达式</span><input id="globalCron" placeholder="例如：0 */6 * * *"></label>
+          <label class="field"><span>全局 cron 表达式</span><input id="globalCron" placeholder="例如：0 1,4,7,10,13,16,19,20,21,22,23 * * *"></label>
           <div class="row"><button id="saveGlobalCronBtn" class="btn primary" type="button">保存全局定时</button></div>
         </div>
 
@@ -344,7 +344,7 @@
         <label class="field" id="shareIntervalField"><span>检查间隔（分钟）</span><input id="shareInterval" type="number" min="1" value="30"></label>
         <div class="field span2 hidden" id="shareCronField">
           <span>定时表达式（选择「定时（cron 表达式）」后可填写；预设仅用于快速填充）</span>
-          <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 0 3 * * *">
+          <input id="shareCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 1,4,7,10,13,16,19,20,21,22,23 * * *">
           <span class="muted small">支持 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周）；<code>?</code> 等同 <code>*</code>；支持 @hourly/@daily。</span>
           <p id="shareCronErr" class="error-text"></p>
         </div>
@@ -537,7 +537,7 @@
           <select id="jobMode" class="hidden"><option value="interval">间隔调用</option><option value="cron">定时（cron 表达式）</option></select>
         </div>
         <label class="field" id="jobIntervalField"><span>间隔时间（分钟，0=持续监控，有新资源才运行）</span><input id="jobInterval" type="number" min="0" value="60"></label>
-        <div class="field span2 hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 */6 * * *"><span class="muted small">支持 5/6 段，例如 0 */6 * * *；任务自身 cron 优先于全局 cron。</span></div>
+        <div class="field span2 hidden" id="jobCronField"><span>定时表达式（cron）</span><input id="jobCron" type="text" autocomplete="off" spellcheck="false" placeholder="0 1,4,7,10,13,16,19,20,21,22,23 * * *"><span class="muted small">支持 5/6 段，例如 0 1,4,7,10,13,16,19,20,21,22,23 * * *；任务自身 cron 优先于全局 cron。</span></div>
         <label class="check span2"><input id="jobEnabled" type="checkbox" checked><span>启用自动同步</span></label>
         <label class="check span2"><input id="jobDeleteSource" type="checkbox" checked><span>完成后删除夸克源文件（天翼仅保留 .cas）</span></label>
         <label class="check span2"><input id="jobCleanupDirs" type="checkbox" checked><span>逐层删除已完成的源文件夹（源根目录不删）</span></label>
@@ -728,6 +728,6 @@
 
 <button id="backToTopBtn" class="back-to-top" type="button" title="回到顶部" aria-label="回到顶部">↑ 顶部</button>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261263"></script>
+<script src="/app.js?v=20261264"></script>
 </body>
 </html>

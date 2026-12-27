@@ -366,17 +366,21 @@ func TestGateStatusTransferringOnlyForMatchedGateJobs(t *testing.T) {
 	srv, st, handler, ck := newTestShareServer(t)
 	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
 		{"id": 41, "name": "门控运行中", "kind": "quark", "sourcePath": "/gate", "externalGate": true, "deleteSource": true,
-			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "success"}, {"status": "running"}}}},
+			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "success", "path": "show/E00.mkv"}, {"status": "running", "path": "show/E01.mkv"}}}},
 		{"id": 42, "name": "普通运行中", "kind": "quark", "sourcePath": "/ordinary", "externalGate": false, "deleteSource": true,
-			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "running"}}}},
+			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "running", "path": "show/E01.mkv"}}}},
 	})
 	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	gateID := seedGateShare(t, st, "/gate/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	otherGateID := seedGateShare(t, st, "/gate/other", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
 	ordinaryID := seedGateShare(t, st, "/ordinary/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
 	if got := fetchGateStatus(t, handler, ck, gateID); got["transferring"] != true || got["gateMatched"] != true {
 		t.Fatalf("gate task transferring = %v", got)
+	}
+	if got := fetchGateStatus(t, handler, ck, otherGateID); got["transferring"] != false || got["gateMatched"] != true {
+		t.Fatalf("other show under same gate job must not show transferring: %v", got)
 	}
 	if got := fetchGateStatus(t, handler, ck, ordinaryID); got["transferring"] != false || got["gateMatched"] != false {
 		t.Fatalf("ordinary task must not show transferring: %v", got)
@@ -384,7 +388,7 @@ func TestGateStatusTransferringOnlyForMatchedGateJobs(t *testing.T) {
 
 	// A matched gate job with only queued/success files is not transferring.
 	ctrl.mu.Lock()
-	ctrl.jobs[0]["live"] = map[string]any{"files": []map[string]any{{"status": "queued"}, {"status": "success"}}}
+	ctrl.jobs[0]["live"] = map[string]any{"files": []map[string]any{{"status": "queued", "path": "show/E01.mkv"}, {"status": "success", "path": "show/E00.mkv"}}}
 	ctrl.mu.Unlock()
 	// Invalidate the short job/progress cache to pick up the changed live state.
 	srv.invalidateGateCache()

@@ -17,6 +17,7 @@ import (
 
 type gateLiveFile struct {
 	Status string `json:"status"`
+	Path   string `json:"path"`
 }
 
 type gateLiveSnapshot struct {
@@ -241,14 +242,31 @@ func urlQueryEscape(s string) string {
 	return r.Replace(s)
 }
 
-// gateJobTransferring reports whether a matched gate job has files in the
-// in-progress queue (running/paused), not merely saved/queued/failed files.
-func gateJobTransferring(j gateJob) bool {
-	if !j.Running || j.Live == nil {
+// gateJobTransferring reports whether this share task has a file in the
+// matched gate job's in-progress queue (running/paused). The file path must
+// fall under the share task's SavePath so a broad gate job covering multiple
+// shows only marks the corresponding card.
+func gateJobTransferring(t *store.ShareTask, j gateJob) bool {
+	if t == nil || !j.Running || j.Live == nil {
 		return false
 	}
+	root := cleanGatePath(j.SourcePath)
+	save := cleanGatePath(t.SavePath)
 	for _, f := range j.Live.Files {
-		if f.Status == "running" || f.Status == "paused" {
+		if f.Status != "running" && f.Status != "paused" {
+			continue
+		}
+		fp := strings.TrimSpace(f.Path)
+		if fp == "" {
+			continue
+		}
+		var full string
+		if strings.HasPrefix(fp, "/") {
+			full = cleanGatePath(fp)
+		} else {
+			full = cleanGatePath(path.Join(root, fp))
+		}
+		if gatePathWithin(full, save) {
 			return true
 		}
 	}
@@ -266,7 +284,7 @@ func (s *Server) buildShareGateStatus(ctx context.Context, t *store.ShareTask, s
 	}
 	for _, j := range matched {
 		st.MatchedJobs = append(st.MatchedJobs, j.Node.Name+" / "+j.Name)
-		if gateJobTransferring(j) {
+		if gateJobTransferring(t, j) {
 			st.Transferring = true
 		}
 	}
