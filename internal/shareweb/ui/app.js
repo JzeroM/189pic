@@ -4,6 +4,7 @@
   const state = {
     view: 'jobs', shares: [], templates: [], snapshots: [], archive: false,
     shareView: localStorage.getItem('q2s-share-view') || 'card',
+    sharesLoaded: false, shareLoading: false, shareReqSeq: 0, shareStatusSeq: 0,
     defaultExts: 'mp4,mkv,avi,ts,m2ts,rmvb,rm,wmv,mov,flv,webm,mpg,mpeg,vob,3gp,m4v,f4v,asf,iso',
     picker: null, tmdb: null, dir: null,
     snapshot: null, templatePreviewTimer: null, nameSuggested: '', globalCron: '',
@@ -81,7 +82,7 @@
     return data;
   }
   function showLogin() { $('#loginPage').classList.remove('hidden'); $('#app').classList.add('hidden'); }
-  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadNodes().then(() => { loadJobs(); loadAccounts(); }); loadShares(); loadSettings(); startJobTimer(); }
+  function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadNodes(); loadJobs(); loadAccounts(); loadShares(); loadSettings(); startJobTimer(); }
   on('#loginForm', 'submit', async e => {
     e.preventDefault(); $('#loginError').textContent = '';
     try { await api('/api/login', { method: 'POST', body: { password: $('#loginPassword').value } }); showApp(); } catch (err) { $('#loginError').textContent = err.message; }
@@ -97,15 +98,15 @@
     state.view = v;
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
     $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
-    if (v === 'shares') { loadShares(); startShareTimer(); } else stopShareTimer();
+    if (v === 'shares') { if (!state.archive) renderShares(); loadShares(); startShareTimer(); } else stopShareTimer();
     if (v === 'resources') loadResourceSources();
     if (v === 'priority') loadPriority();
     if (v === 'templates') loadTemplates();
     if (v === 'nodes') { loadSettings(); loadNodes(); }
-    if (v === 'snapshots') { loadNodes().then(loadSnapshots); }
+    if (v === 'snapshots') { loadNodes(); loadSnapshots(); }
     if (v === 'settings') { loadSettings(); }
     if (v === 'backup') { loadBackupState(); }
-    if (v === 'jobs') { loadNodes().then(loadJobs); startJobTimer(); } else { stopJobTimer(); }
+    if (v === 'jobs') { loadNodes(); loadJobs(); startJobTimer(); } else { stopJobTimer(); }
     if (v === 'accounts') { loadNodes(); loadAccounts(); }
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
@@ -180,18 +181,45 @@
   });
 
   // ---------- shares ----------
-  function startShareTimer() { if (state.shareTimer) return; state.shareTimer = setInterval(() => { if (state.view === 'shares' && !state.archive) loadShares(); }, 4000); }
+  function startShareTimer() { if (state.shareTimer) return; state.shareTimer = setInterval(() => { if (state.view === 'shares' && !state.archive && !state.shareLoading && !document.hidden) loadShares(); }, 4000); }
   function stopShareTimer() { if (state.shareTimer) clearInterval(state.shareTimer); state.shareTimer = null; }
-  async function loadShares() {
+  function shareRemoteFields(t) {
+    const out = {};
+    if (!t) return out;
+    ['gateMatched','matchedJobs','casHave','casTotal','casPercent','casComplete','transferring'].forEach(k => { if (k in t) out[k] = t[k]; });
+    return out;
+  }
+  async function loadShares(opts = {}) {
+    if (state.shareLoading && !opts.force) return;
+    state.shareLoading = true;
+    const seq = ++state.shareReqSeq;
     try {
       if (state.archive) {
-        state.snapshots = (await api('/api/snapshots')) || [];
-        renderArchive();
-      } else {
-        state.shares = (await api('/api/shares')) || [];
-        renderShares();
+        state.snapshots = (await api('/api/snapshots', { timeoutMs: 15000 })) || [];
+        if (seq === state.shareReqSeq) renderArchive();
+        return;
       }
-    } catch (err) { toast(err.message, true); }
+      const local = (await api('/api/shares', { timeoutMs: 10000 })) || [];
+      if (seq !== state.shareReqSeq) return;
+      const prev = new Map((state.shares || []).map(t => [Number(t.id), t]));
+      state.shares = local.map(t => ({ ...t, ...shareRemoteFields(prev.get(Number(t.id))) }));
+      state.sharesLoaded = true;
+      renderShares();
+      // Remote gate status is fetched separately so slow/offline nodes never
+      // block the follow list from rendering.
+      const statusSeq = ++state.shareStatusSeq;
+      api('/api/shares/gate-status', { timeoutMs: 15000 }).then(statuses => {
+        if (seq !== state.shareReqSeq || statusSeq !== state.shareStatusSeq) return;
+        const byId = new Map((statuses || []).map(s => [Number(s.id), s]));
+        state.shares = state.shares.map(t => ({ ...t, ...(byId.get(Number(t.id)) || {}) }));
+        renderShares();
+      }).catch(() => {});
+    } catch (err) {
+      if (seq === state.shareReqSeq) {
+        if (!state.shares.length) { const box = $('#sharesList'); if (box) box.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`; }
+        toast(err.message, true);
+      }
+    } finally { if (seq === state.shareReqSeq) state.shareLoading = false; }
   }
   function setShareView(v) {
     state.shareView = v; localStorage.setItem('q2s-share-view', v);
@@ -305,6 +333,9 @@
     }
     return `${t.tmdbTitle || ''}${t.tmdbYear ? ' (' + t.tmdbYear + ')' : ''} · ${t.tmdbMediaType === 'tv' ? '剧集' : '电影'}${extra}`;
   }
+  function transferringHtml(t) {
+    return t && t.transferring ? '<span class="share-transferring">正在传输</span>' : '';
+  }
   function shareCardMeta(t) {
     const acc = t.quarkAccountName ? '☁ ' + esc(t.quarkAccountName) : '';
     const node = t.transferNodeName ? '🖥 ' + esc(t.transferNodeName) : '';
@@ -314,6 +345,7 @@
   function renderShares() {
     const box = $('#sharesList');
     if (!box) return;
+    if (!state.sharesLoaded) { box.innerHTML = '<div class="card empty-state">正在加载追更任务…</div>'; return; }
     if (!state.shares.length) { box.innerHTML = '<div class="card empty-state">还没有追更任务。点击「新建追更任务」，粘贴分享链接并选择要转存的目录。</div>'; return; }
     if (state.shareView === 'list') {
       box.innerHTML = `<div class="table-wrap card share-list-wrap"><table class="share-list-table"><thead><tr><th>任务 / TMDB</th><th>追更进度</th><th>状态</th><th>上次检查</th><th>操作</th></tr></thead><tbody>${state.shares.map(t => {
@@ -323,7 +355,7 @@
         <tr>
           <td class="share-list-task"><div class="share-list-title"><b>${esc(t.name)}</b></div><div class="share-list-sub" title="${esc(sub)}">${esc(sub)}</div>${linkInvalidBanner(t)}${cleanupSummary(t)}</td>
           <td class="share-list-progress">${progressHtml(t, false)}</td>
-          <td>${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</td>
+          <td>${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}${transferringHtml(t)}</td>
           <td><span class="muted small share-list-last" title="${esc(m.last)}">${esc(m.last)}</span></td>
           <td><div class="share-list-actions">${shareActions(t)}</div></td>
         </tr>`;
@@ -338,7 +370,7 @@
       <div class="card share-card${t.linkInvalid ? ' link-invalid' : ''}">
         ${posterCard(t.tmdbPosterPath, t.tmdbMediaType)}
         <div class="share-card-body">
-          <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}</div>
+          <div class="job-title">${esc(t.name)} ${badge(t.running ? 'running' : (t.linkInvalid ? 'link_invalid' : (t.lastStatus || '')))}${t.reopenPending ? ' <span class="badge following">等待新集</span>' : ''}${transferringHtml(t)}</div>
           <div class="muted small share-ellipsis" title="${esc(tmdbSummary(t))}">${esc(tmdbSummary(t))}</div>
           ${linkInvalidBanner(t)}
           ${progressHtml(t, true)}
@@ -2178,8 +2210,8 @@
       state.jobs = jobs || [];
       renderJobs();
     } catch (err) {
-      state.jobs = [];
-      const box = $('#jobsList'); if (box) box.innerHTML = `<div class="empty-card">${esc(err.message)}</div>`;
+      if (!state.jobs.length) { const box = $('#jobsList'); if (box) box.innerHTML = `<div class="empty-card">${esc(err.message)}</div>`; }
+      else toast(err.message, true);
     }
   }
   function jobScheduleLabel(j) {

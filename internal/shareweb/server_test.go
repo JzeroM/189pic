@@ -414,6 +414,8 @@ func TestShareModuleUI(t *testing.T) {
 		"/api/nodes", "/api/accounts", "/api/accounts?scope=local", "/api/accounts?scope=node",
 		"loadNodes", "loadAccounts", "loadJobs", "renderJobs", "renderAccounts", "accountCardHtml", "openRemoteDir", "openJobModal", "uiConfirm",
 		"renderShares", "renderTree", "openDirPicker", "progressHtml", "share-poster", "openSharePickerModal", "loadPickerChildren", "handleSelNumberChange",
+		"/api/shares/gate-status", "shareRemoteFields", "正在传输", "share-transferring", "正在加载追更任务…", "state.shareReqSeq", "state.shareStatusSeq", "!state.shareLoading", "document.hidden",
+		"loadNodes(); loadJobs(); loadAccounts(); loadShares(); loadSettings();",
 		"/api/templates", "/api/rename/template/preview", "/api/media/recognize", "/api/snapshots",
 		"data-tree-num", "COMMON_TAGS", "insertAtCursor", "updateTemplatePreview", "renderArchive",
 		"scheduleLabel", "progressHtml(t, true)", "等待新集", "重置转存记录", "ignoreExtension", "shareIgnoreExtension",
@@ -655,7 +657,8 @@ func TestShareMobileCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{".modal-card.extra-wide", "@media (max-width: 600px)", "100dvh", "font-size: 16px", ".progress.season.following", ".progress.season.complete", "min-height: 44px", ".picker-row", ".picker-side", "grid-template-columns:64px 30px 32px", ".progress.season.big",
-		".job-queue", ".queue-tabs", ".queue-tab", ".queue-pager", ".queue-page-input", "max-height: 420px; overflow-y: auto;", ".job-queue { max-height: 60vh; }", ".file-row-meta { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }", ".link-invalid-warning", ".badge.link_invalid"} {
+		".job-queue", ".queue-tabs", ".queue-tab", ".queue-pager", ".queue-page-input", "max-height: 420px; overflow-y: auto;", ".job-queue { max-height: 60vh; }", ".file-row-meta { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }", ".link-invalid-warning", ".badge.link_invalid",
+		".share-transferring", "align-self: start; justify-self: start", "grid-column: 1 / -1", "flex-wrap: nowrap; overflow-x: auto", ".share-transferring { color: #e67e22"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("share style.css missing %q", want)
 		}

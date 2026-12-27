@@ -93,6 +93,28 @@ func seedGateShare(t *testing.T, st *store.Store, savePath string, maxDays int, 
 	return id
 }
 
+func fetchGateStatus(t *testing.T, h http.Handler, ck *http.Cookie, id int64) map[string]any {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/shares/gate-status", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("gate-status = %d %s", rec.Code, rec.Body.String())
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode gate-status: %v %s", err, rec.Body.String())
+	}
+	for _, item := range list {
+		if int64(item["id"].(float64)) == id {
+			return item
+		}
+	}
+	t.Fatalf("gate-status missing task %d: %s", id, rec.Body.String())
+	return nil
+}
+
 func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 	srv, st, handler, ck := newTestShareServer(t)
 	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
@@ -111,7 +133,7 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 			{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/怪奇物语/season 1/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1},
 			{SrcFID: "F2", SrcPath: "/E02.mkv", DstPath: "/cas/怪奇物语/season 1/E02.mkv", FileName: "E02.mkv", SavedName: "E02.mkv", Size: 10, Season: 1, Episode: 2},
 		})
-	// Fetch shares and check aggregate CAS progress.
+	// Fetch shares (local data) and gate status separately.
 	req := httptest.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)
 	rec := httptest.NewRecorder()
@@ -122,14 +144,15 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 		t.Fatalf("shares = %s", rec.Body.String())
 	}
 	task := list[0]
-	if task["gateMatched"] != true || task["casHave"].(float64) != 1 || task["casTotal"].(float64) != 2 || task["casComplete"] != false {
-		t.Fatalf("gate view = %v", task)
-	}
-	if !strings.Contains(fmt.Sprint(task["matchedJobs"]), "门控任务") || strings.Contains(fmt.Sprint(task["matchedJobs"]), "普通任务") {
-		t.Fatalf("matched jobs = %v", task["matchedJobs"])
-	}
 	if task["lastUpdateAt"].(float64) <= 0 {
 		t.Fatalf("lastUpdateAt missing: %v", task["lastUpdateAt"])
+	}
+	status := fetchGateStatus(t, handler, ck, shareID)
+	if status["gateMatched"] != true || status["casHave"].(float64) != 1 || status["casTotal"].(float64) != 2 || status["casComplete"] != false {
+		t.Fatalf("gate status = %v", status)
+	}
+	if !strings.Contains(fmt.Sprint(status["matchedJobs"]), "门控任务") || strings.Contains(fmt.Sprint(status["matchedJobs"]), "普通任务") {
+		t.Fatalf("matched jobs = %v", status["matchedJobs"])
 	}
 	// Complete season and reconcile -> cleanup task created and executed.
 	ctrl.casByPath["/cas/怪奇物语/season 1"] = 2
@@ -154,8 +177,12 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
-	if list[0]["casComplete"] != true || list[0]["casHave"].(float64) != 2 || list[0]["cleanupStatus"] != "success" {
-		t.Fatalf("after cleanup view = %v", list[0])
+	if list[0]["cleanupStatus"] != "success" {
+		t.Fatalf("after cleanup local view = %v", list[0])
+	}
+	status = fetchGateStatus(t, handler, ck, shareID)
+	if status["casComplete"] != true || status["casHave"].(float64) != 2 {
+		t.Fatalf("after cleanup gate status = %v", status)
 	}
 	// New saved files after a successful cleanup reschedule the season task.
 	if err := st.AddShareSaved(store.ShareSaved{
@@ -316,5 +343,158 @@ func TestShareUpdateLinkResetsInvalidAndPersistsMaxDays(t *testing.T) {
 	}
 	if task.MaxUpdateDays != 5 || task.LastNewAt <= old || task.ShareURL != "https://pan.quark.cn/s/new" {
 		t.Fatalf("updated task = %+v", task)
+	}
+}
+
+func TestGateStatusFallsBackToSavePathWithoutSavedRecords(t *testing.T) {
+	_, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 30, "name": "门控", "kind": "quark", "sourcePath": "/cas", "externalGate": true, "deleteSource": true},
+	})
+	ctrl.casByPath["/cas/show"] = 2
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	id := seedGateShare(t, st, "/cas/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	status := fetchGateStatus(t, handler, ck, id)
+	if status["gateMatched"] != true || status["casHave"].(float64) != 2 || status["casTotal"].(float64) != 2 || status["casComplete"] != true {
+		t.Fatalf("fallback gate status = %v", status)
+	}
+}
+
+func TestGateStatusTransferringOnlyForMatchedGateJobs(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 41, "name": "门控运行中", "kind": "quark", "sourcePath": "/gate", "externalGate": true, "deleteSource": true,
+			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "success"}, {"status": "running"}}}},
+		{"id": 42, "name": "普通运行中", "kind": "quark", "sourcePath": "/ordinary", "externalGate": false, "deleteSource": true,
+			"running": true, "live": map[string]any{"files": []map[string]any{{"status": "running"}}}},
+	})
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	gateID := seedGateShare(t, st, "/gate/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	ordinaryID := seedGateShare(t, st, "/ordinary/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	if got := fetchGateStatus(t, handler, ck, gateID); got["transferring"] != true || got["gateMatched"] != true {
+		t.Fatalf("gate task transferring = %v", got)
+	}
+	if got := fetchGateStatus(t, handler, ck, ordinaryID); got["transferring"] != false || got["gateMatched"] != false {
+		t.Fatalf("ordinary task must not show transferring: %v", got)
+	}
+
+	// A matched gate job with only queued/success files is not transferring.
+	ctrl.mu.Lock()
+	ctrl.jobs[0]["live"] = map[string]any{"files": []map[string]any{{"status": "queued"}, {"status": "success"}}}
+	ctrl.mu.Unlock()
+	// Invalidate the short job/progress cache to pick up the changed live state.
+	srv.invalidateGateCache()
+	if got := fetchGateStatus(t, handler, ck, gateID); got["transferring"] != false {
+		t.Fatalf("queued gate task transferring = %v", got)
+	}
+}
+
+func TestSharesLocalFastAndGateStatusCached(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	var jobsCalls, progressCalls int
+	var mu sync.Mutex
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if strings.HasSuffix(r.URL.Path, "/gate-progress") {
+			progressCalls++
+		} else if r.URL.Path == "/api/integration/v1/jobs" {
+			jobsCalls++
+		}
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/integration/v1/jobs":
+			fmt.Fprint(w, `[{"id":50,"name":"门控","kind":"quark","sourcePath":"/cas","externalGate":true,"deleteSource":true,"running":true,"live":{"files":[{"status":"running"}]}}]`)
+		case strings.HasSuffix(r.URL.Path, "/gate-progress"):
+			fmt.Fprint(w, `{"exists":true,"videos":2,"casDone":1,"casMissing":1,"ready":false}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(nodeSrv.Close)
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: nodeSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	id := seedGateShare(t, st, "/cas/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, []store.ShareSaved{
+		{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/show/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1},
+	})
+	start := time.Now()
+	rec, _ := doJSONTest(t, handler, "GET", "/api/shares", ``, ck)
+	if rec.Code != http.StatusOK || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("local shares should be fast, took %v code=%d", time.Since(start), rec.Code)
+	}
+	mu.Lock()
+	if jobsCalls != 0 || progressCalls != 0 {
+		mu.Unlock()
+		t.Fatalf("local shares must not call nodes: jobs=%d progress=%d", jobsCalls, progressCalls)
+	}
+	mu.Unlock()
+	// First status request populates cache; second serves from cache.
+	_ = fetchGateStatus(t, handler, ck, id)
+	_ = fetchGateStatus(t, handler, ck, id)
+	mu.Lock()
+	jc, pc := jobsCalls, progressCalls
+	mu.Unlock()
+	if jc != 1 || pc != 1 {
+		t.Fatalf("expected cached remote calls jobs=1 progress=1, got jobs=%d progress=%d", jc, pc)
+	}
+	// Reset action invalidates cached progress and status refreshes.
+	rec, _ = doJSONTest(t, handler, "POST", fmt.Sprintf("/api/shares/%d/reset", id), ``, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d", rec.Code)
+	}
+	_ = fetchGateStatus(t, handler, ck, id)
+	mu.Lock()
+	pc2 := progressCalls
+	mu.Unlock()
+	if pc2 != pc+1 {
+		t.Fatalf("reset should invalidate gate progress cache: progress calls %d -> %d", pc, pc2)
+	}
+	_ = srv
+}
+
+func TestSharesLocalDoesNotBlockOnSlowNode(t *testing.T) {
+	_, st, handler, ck := newTestShareServer(t)
+	gate := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(gate); slow.Close() })
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "慢节点", URL: slow.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	seedGateShare(t, st, "/cas/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	start := time.Now()
+	rec, _ := doJSONTest(t, handler, "GET", "/api/shares", ``, ck)
+	if rec.Code != http.StatusOK || time.Since(start) > 400*time.Millisecond {
+		t.Fatalf("local shares blocked on slow node: code=%d took=%v", rec.Code, time.Since(start))
+	}
+}
+
+func TestGateStatusBoundedWhenNodeHangs(t *testing.T) {
+	_, st, handler, ck := newTestShareServer(t)
+	gate := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(gate); slow.Close() })
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "挂起节点", URL: slow.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	seedGateShare(t, st, "/cas/show", 7, []store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}}, nil)
+	start := time.Now()
+	rec, _ := doJSONTest(t, handler, "GET", "/api/shares/gate-status", ``, ck)
+	elapsed := time.Since(start)
+	if rec.Code != http.StatusOK || elapsed > 3*time.Second {
+		t.Fatalf("gate-status should be bounded by short timeout: code=%d elapsed=%v body=%s", rec.Code, elapsed, rec.Body.String())
 	}
 }

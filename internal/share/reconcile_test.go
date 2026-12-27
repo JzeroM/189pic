@@ -3,7 +3,6 @@ package share
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/JzeroM/189pic/internal/store"
 )
@@ -81,7 +80,7 @@ func TestProgressExistingTargetFileSkippedButCounted(t *testing.T) {
 	}
 }
 
-func TestProgressResetDoesNotReconcileOldTargetFiles(t *testing.T) {
+func TestProgressResetReconcilesOldTargetFilesAfterCheck(t *testing.T) {
 	m, st, fq, _ := newShareTestEnv(t)
 	const name = "怪奇物语.S01E01.HDR10.mkv"
 	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
@@ -102,18 +101,15 @@ func TestProgressResetDoesNotReconcileOldTargetFiles(t *testing.T) {
 	if err := st.ResetShareTaskState(id); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetShareTaskProgressResetAt(id, time.Now().Unix()); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := m.CheckNow(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	saved, _ := st.ShareSavedList(id)
-	if len(saved) != 0 {
-		t.Fatalf("old target files must not be reconciled after reset: %+v", saved)
+	if len(saved) != 1 {
+		t.Fatalf("existing target files must be reconciled again after reset: %+v", saved)
 	}
 	task, _ := st.ShareTask(id)
-	if prog := ComputeProgress(task, saved); prog.Have != 0 {
-		t.Fatalf("progress after reset = %+v", prog)
+	if prog := ComputeProgress(task, saved); prog.Have != 1 || prog.Total != 4 {
+		t.Fatalf("progress after reset+check = %+v", prog)
 	}
 }

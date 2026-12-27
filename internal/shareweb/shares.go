@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JzeroM/189pic/internal/quark"
@@ -105,11 +106,54 @@ type shareTaskView struct {
 	CASTotal         int                       `json:"casTotal"`
 	CASPercent       float64                   `json:"casPercent"`
 	CASComplete      bool                      `json:"casComplete"`
+	Transferring     bool                      `json:"transferring"`
 	Cleanups         []store.SourceCleanupTask `json:"cleanups,omitempty"`
 	CleanupStatus    string                    `json:"cleanupStatus,omitempty"`
 	CleanupError     string                    `json:"cleanupError,omitempty"`
 }
 
+func (s *Server) localShareView(t *store.ShareTask, saved []store.ShareSaved, prog share.Progress) shareTaskView {
+	v := shareTaskView{ShareTask: *t, SavedCount: len(saved), Progress: prog}
+	v.LastUpdateAt = t.LastNewAt
+	if v.LastUpdateAt == 0 {
+		for _, r := range saved {
+			if r.SavedAt > v.LastUpdateAt {
+				v.LastUpdateAt = r.SavedAt
+			}
+		}
+	}
+	if v.LastUpdateAt == 0 && !t.CreatedAt.IsZero() {
+		v.LastUpdateAt = t.CreatedAt.Unix()
+	}
+	if tasks, err := s.st.SourceCleanupTasksForShare(t.ID); err == nil {
+		v.Cleanups = tasks
+		for i := len(tasks) - 1; i >= 0; i-- {
+			if tasks[i].Status != "cancelled" {
+				v.CleanupStatus = tasks[i].Status
+				if tasks[i].Error != "" && v.CleanupError == "" {
+					v.CleanupError = tasks[i].Error
+				}
+				break
+			}
+		}
+	}
+	v.Running = s.manager.IsRunning(t.ID)
+	if t.QuarkAccountID > 0 {
+		if a, err := s.st.CloudAccount(t.QuarkAccountID); err == nil {
+			v.QuarkAccountName = a.Name
+		}
+	}
+	if t.TransferNodeID > 0 {
+		if n, err := s.st.TransferNode(t.TransferNodeID); err == nil && n != nil {
+			v.TransferNodeName = n.Name
+		}
+	}
+	return v
+}
+
+// listShares returns local share data immediately. Remote gate status is
+// fetched separately by /api/shares/gate-status so slow/offline nodes never
+// block opening the follow page.
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 	tasks, err := s.st.ShareTasks()
 	if err != nil {
@@ -117,27 +161,45 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]shareTaskView, 0, len(tasks))
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	gateJobs := s.loadGateJobs(ctx)
 	for i := range tasks {
 		t := tasks[i]
 		saved, _ := s.st.ShareSavedList(t.ID)
 		prog := share.ComputeProgress(&t, saved)
-		v := s.buildShareGateView(ctx, &t, saved, prog, gateJobs)
-		v.Running = s.manager.IsRunning(t.ID)
-		if t.QuarkAccountID > 0 {
-			if a, err := s.st.CloudAccount(t.QuarkAccountID); err == nil {
-				v.QuarkAccountName = a.Name
-			}
-		}
-		if t.TransferNodeID > 0 {
-			if n, err := s.st.TransferNode(t.TransferNodeID); err == nil && n != nil {
-				v.TransferNodeName = n.Name
-			}
-		}
-		out = append(out, v)
+		out = append(out, s.localShareView(&t, saved, prog))
 	}
+	writeJSON(w, out)
+}
+
+// listShareGateStatus enriches share tasks with remote gate match, CAS
+// progress and transferring state. Results are cached per node/job/season and
+// queried in parallel with short timeouts.
+func (s *Server) listShareGateStatus(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.st.ShareTasks()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(tasks) == 0 {
+		writeJSON(w, []shareGateStatus{})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	jobs := s.loadGateJobs(ctx)
+	out := make([]shareGateStatus, len(tasks))
+	var wg sync.WaitGroup
+	for i := range tasks {
+		i := i
+		t := tasks[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			saved, _ := s.st.ShareSavedList(t.ID)
+			prog := share.ComputeProgress(&t, saved)
+			out[i] = s.buildShareGateStatus(ctx, &t, saved, prog, jobs)
+		}()
+	}
+	wg.Wait()
 	writeJSON(w, out)
 }
 
@@ -364,6 +426,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateGateProgressCache()
 	s.manager.ReloadScheduler()
 	if err := s.manager.StartAsync(id); err != nil {
 		s.logs.Warn(0, "追更任务「%s」首次检查未启动: %v", t.Name, err)
@@ -418,6 +481,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateGateProgressCache()
 	s.manager.ReloadScheduler()
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -440,6 +504,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateGateProgressCache()
 	s.manager.ReloadScheduler()
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -453,6 +518,7 @@ func (s *Server) checkShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.invalidateGateProgressCache()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -490,10 +556,7 @@ func (s *Server) resetShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.st.SetShareTaskProgressResetAt(id, time.Now().Unix()); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	s.invalidateGateProgressCache()
 	writeJSON(w, map[string]any{"ok": true, "cleared": n})
 }
 

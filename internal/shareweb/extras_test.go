@@ -396,7 +396,8 @@ func TestSharePageCompactListAndBackToTopUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"#sharesList .share-card", ".share-list-table", ".back-to-top", "max-width: 1600px",
-		"grid-template-columns: repeat(4, minmax(0, 1fr))", "object-fit: contain", "aspect-ratio: 2 / 3", "@media (max-width: 1280px)", "@media (max-width: 900px)"} {
+		"grid-template-columns: repeat(4, minmax(0, 1fr))", "object-fit: contain", "aspect-ratio: 2 / 3", "@media (max-width: 1280px)", "@media (max-width: 900px)",
+		".share-transferring", "align-self: start", "grid-column: 1 / -1", "flex-wrap: nowrap"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("style.css missing %q", want)
 		}

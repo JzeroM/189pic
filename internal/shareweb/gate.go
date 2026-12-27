@@ -15,15 +15,25 @@ import (
 	"github.com/JzeroM/189pic/internal/store"
 )
 
+type gateLiveFile struct {
+	Status string `json:"status"`
+}
+
+type gateLiveSnapshot struct {
+	Files []gateLiveFile `json:"files"`
+}
+
 type gateJob struct {
 	Node         store.TransferNode
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Kind         string `json:"kind"`
-	SourcePath   string `json:"sourcePath"`
-	TargetPath   string `json:"targetPath"`
-	ExternalGate bool   `json:"externalGate"`
-	DeleteSource bool   `json:"deleteSource"`
+	ID           int64             `json:"id"`
+	Name         string            `json:"name"`
+	Kind         string            `json:"kind"`
+	SourcePath   string            `json:"sourcePath"`
+	TargetPath   string            `json:"targetPath"`
+	ExternalGate bool              `json:"externalGate"`
+	DeleteSource bool              `json:"deleteSource"`
+	Running      bool              `json:"running"`
+	Live         *gateLiveSnapshot `json:"live,omitempty"`
 }
 
 type gateProgressResp struct {
@@ -35,6 +45,17 @@ type gateProgressResp struct {
 	CASMissing int    `json:"casMissing"`
 	Ready      bool   `json:"ready"`
 	Reason     string `json:"reason,omitempty"`
+}
+
+type shareGateStatus struct {
+	ID           int64    `json:"id"`
+	GateMatched  bool     `json:"gateMatched"`
+	MatchedJobs  []string `json:"matchedJobs"`
+	CASHave      int      `json:"casHave"`
+	CASTotal     int      `json:"casTotal"`
+	CASPercent   float64  `json:"casPercent"`
+	CASComplete  bool     `json:"casComplete"`
+	Transferring bool     `json:"transferring"`
 }
 
 type cleanupNodeResp struct {
@@ -93,45 +114,6 @@ func callNodeRawTimeout(ctx context.Context, n *store.TransferNode, method, apiP
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return resp.StatusCode, raw, nil
-}
-
-// loadGateJobs fetches jobs from all enabled nodes (best effort per node).
-func (s *Server) loadGateJobs(ctx context.Context) []gateJob {
-	nodes, err := s.st.TransferNodes()
-	if err != nil {
-		return nil
-	}
-	var mu sync.Mutex
-	var out []gateJob
-	var wg sync.WaitGroup
-	for i := range nodes {
-		n := nodes[i]
-		if !n.Enabled {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			nctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			defer cancel()
-			status, raw, err := callNodeRaw(nctx, &n, http.MethodGet, "/api/integration/v1/jobs", nil)
-			if err != nil || status != http.StatusOK {
-				return
-			}
-			var list []gateJob
-			if json.Unmarshal(raw, &list) != nil {
-				return
-			}
-			for i := range list {
-				list[i].Node = n
-			}
-			mu.Lock()
-			out = append(out, list...)
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	return out
 }
 
 func matchGateJobs(t *store.ShareTask, jobs []gateJob) []gateJob {
@@ -206,6 +188,10 @@ func seasonTargetPath(t *store.ShareTask, saved []store.ShareSaved, season int) 
 			return "/" + strings.Join(common, "/"), true
 		}
 	}
+	save := cleanGatePath(t.SavePath)
+	if save != "" && save != "/" {
+		return save, true
+	}
 	return "", false
 }
 
@@ -249,102 +235,108 @@ func seasonEpisodeName(name string) (int, int) {
 	return 0, 0
 }
 
-func queryGateProgress(ctx context.Context, j gateJob, target string, expected int) (gateProgressResp, bool) {
-	var out gateProgressResp
-	q := fmt.Sprintf("sourcePath=%s&expectedEpisodes=%d", urlQueryEscape(target), expected)
-	nctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	status, raw, err := callNodeRaw(nctx, &j.Node, http.MethodGet, fmt.Sprintf("/api/integration/v1/jobs/%d/gate-progress?%s", j.ID, q), nil)
-	if err != nil || status != http.StatusOK {
-		return out, false
-	}
-	if json.Unmarshal(raw, &out) != nil {
-		return out, false
-	}
-	return out, true
-}
-
 func urlQueryEscape(s string) string {
 	// Minimal query escaping for paths.
 	r := strings.NewReplacer("%", "%25", "&", "%26", "+", "%2B", " ", "%20", "#", "%23", "?", "%3F")
 	return r.Replace(s)
 }
 
-// buildShareGateView computes gate match summary, total CAS progress and
-// cleanup state for one share task. CAS progress is aggregated over all
-// tracked seasons and all matched gate targets.
-func (s *Server) buildShareGateView(ctx context.Context, t *store.ShareTask, saved []store.ShareSaved, prog share.Progress, gateJobs []gateJob) shareTaskView {
-	v := shareTaskView{ShareTask: *t}
-	v.SavedCount = len(saved)
-	v.Progress = prog
-	v.LastUpdateAt = t.LastNewAt
-	if v.LastUpdateAt == 0 {
-		for _, r := range saved {
-			if r.SavedAt > v.LastUpdateAt {
-				v.LastUpdateAt = r.SavedAt
-			}
+// gateJobTransferring reports whether a matched gate job has files in the
+// in-progress queue (running/paused), not merely saved/queued/failed files.
+func gateJobTransferring(j gateJob) bool {
+	if !j.Running || j.Live == nil {
+		return false
+	}
+	for _, f := range j.Live.Files {
+		if f.Status == "running" || f.Status == "paused" {
+			return true
 		}
 	}
-	if v.LastUpdateAt == 0 && !t.CreatedAt.IsZero() {
-		v.LastUpdateAt = t.CreatedAt.Unix()
-	}
-	if tasks, err := s.st.SourceCleanupTasksForShare(t.ID); err == nil {
-		v.Cleanups = tasks
-		for i := len(tasks) - 1; i >= 0; i-- {
-			if tasks[i].Status != "cancelled" {
-				v.CleanupStatus = tasks[i].Status
-				if tasks[i].Error != "" && v.CleanupError == "" {
-					v.CleanupError = tasks[i].Error
-				}
-				break
-			}
-		}
-	}
+	return false
+}
+
+// buildShareGateStatus computes remote gate status for one share task: gate
+// job match, CAS progress, and whether a matched gate job is transferring.
+func (s *Server) buildShareGateStatus(ctx context.Context, t *store.ShareTask, saved []store.ShareSaved, prog share.Progress, gateJobs []gateJob) shareGateStatus {
+	st := shareGateStatus{ID: t.ID}
 	matched := matchGateJobs(t, gateJobs)
-	v.GateMatched = len(matched) > 0
-	if !v.GateMatched {
-		return v
+	st.GateMatched = len(matched) > 0
+	if !st.GateMatched {
+		return st
 	}
 	for _, j := range matched {
-		label := j.Node.Name + " / " + j.Name
-		v.MatchedJobs = append(v.MatchedJobs, label)
+		st.MatchedJobs = append(st.MatchedJobs, j.Node.Name+" / "+j.Name)
+		if gateJobTransferring(j) {
+			st.Transferring = true
+		}
 	}
+	type gpReq struct {
+		job      gateJob
+		target   string
+		expected int
+		files    bool
+	}
+	var reqs []gpReq
 	if prog.Mode == "tv" && len(prog.Seasons) > 0 {
 		for _, j := range matched {
 			for _, sp := range prog.Seasons {
 				if sp.Total <= 0 {
 					continue
 				}
-				v.CASTotal += sp.Total
+				st.CASTotal += sp.Total
 				target, ok := seasonTargetPath(t, saved, sp.Season)
-				if !ok {
+				if !ok || !gatePathWithin(target, cleanGatePath(j.SourcePath)) {
 					continue
 				}
-				if !gatePathWithin(target, cleanGatePath(j.SourcePath)) {
-					continue
-				}
-				if gp, ok := queryGateProgress(ctx, j, target, sp.Total); ok {
-					v.CASHave += gp.CASDone
-				}
+				reqs = append(reqs, gpReq{job: j, target: target, expected: sp.Total})
 			}
 		}
 	} else if prog.Mode == "files" {
+		target := cleanGatePath(t.SavePath)
 		for _, j := range matched {
-			target := cleanGatePath(t.SavePath)
-			if gp, ok := queryGateProgress(ctx, j, target, 0); ok {
-				v.CASHave += gp.CASDone
-				v.CASTotal += gp.Videos
+			if !gatePathWithin(target, cleanGatePath(j.SourcePath)) {
+				continue
+			}
+			reqs = append(reqs, gpReq{job: j, target: target, files: true})
+		}
+	}
+	type gpResult struct {
+		req gpReq
+		gp  gateProgressResp
+		ok  bool
+	}
+	if len(reqs) > 0 {
+		ch := make(chan gpResult, len(reqs))
+		var wg sync.WaitGroup
+		for _, req := range reqs {
+			req := req
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				gp, ok := s.queryGateProgressCached(ctx, req.job, req.target, req.expected)
+				ch <- gpResult{req: req, gp: gp, ok: ok}
+			}()
+		}
+		wg.Wait()
+		close(ch)
+		for r := range ch {
+			if !r.ok {
+				continue
+			}
+			st.CASHave += r.gp.CASDone
+			if r.req.files {
+				st.CASTotal += r.gp.Videos
 			}
 		}
 	}
-	if v.CASTotal > 0 {
-		if v.CASHave > v.CASTotal {
-			v.CASHave = v.CASTotal
+	if st.CASTotal > 0 {
+		if st.CASHave > st.CASTotal {
+			st.CASHave = st.CASTotal
 		}
-		v.CASPercent = float64(v.CASHave) / float64(v.CASTotal) * 100
-		v.CASComplete = v.CASHave >= v.CASTotal
+		st.CASPercent = float64(st.CASHave) / float64(st.CASTotal) * 100
+		st.CASComplete = st.CASHave >= st.CASTotal
 	}
-	return v
+	return st
 }
 
 // reconcileShareCleanups matches share follow progress to gate jobs and
@@ -431,6 +423,7 @@ func (s *Server) processCleanupTasks(ctx context.Context, shareID int64) {
 			continue
 		}
 		s.executeCleanupTask(ctx, &task)
+		s.invalidateGateProgressCache()
 	}
 }
 

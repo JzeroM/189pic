@@ -58,6 +58,14 @@ type Server struct {
 	browseMu       sync.Mutex
 	browseCache    map[string]browseCacheEntry
 	browseInflight map[string]*browseInflight
+
+	gateMu            sync.Mutex
+	gateJobsCache     []gateJob
+	gateJobsCacheSet  bool
+	gateJobsExpires   time.Time
+	gateJobsCall      chan struct{}
+	gateProgressCache map[string]gateProgressCacheEntry
+	gateProgressCalls map[string]*gateProgressCall
 }
 
 type shareToken struct {
@@ -81,7 +89,10 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	s.resource = resource.New(st)
 	s.manager = share.New(st, logs, s.Quark)
 	s.manager.SetAccountResolver(s.QuarkFor)
-	s.manager.SetOnCheck(func(id int64) { go s.reconcileShareCleanups(id, false) })
+	s.manager.SetOnCheck(func(id int64) {
+		s.invalidateGateProgressCache()
+		go s.reconcileShareCleanups(id, false)
+	})
 	go s.cleanupLoop()
 	s.resource.SetProxyResolver(s.resourceProxyFor)
 	s.routes()
@@ -291,6 +302,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/shares/browse", s.auth(s.browseShare))
 
 	s.mux.HandleFunc("GET /api/shares", s.auth(s.listShares))
+	s.mux.HandleFunc("GET /api/shares/gate-status", s.auth(s.listShareGateStatus))
 	s.mux.HandleFunc("POST /api/shares", s.auth(s.createShare))
 	s.mux.HandleFunc("PUT /api/shares/{id}", s.auth(s.updateShare))
 	s.mux.HandleFunc("DELETE /api/shares/{id}", s.auth(s.deleteShare))

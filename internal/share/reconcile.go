@@ -85,13 +85,6 @@ func (m *Manager) reconcileTargetSaved(ctx context.Context, t *store.ShareTask, 
 				}
 				continue
 			}
-			// After an explicit reset, do not immediately pull old target
-			// files back into progress; only newer files count again.
-			if t.ProgressResetAt > 0 {
-				if en.Modified.IsZero() || en.Modified.Unix() <= t.ProgressResetAt {
-					continue
-				}
-			}
 			savedAt := now
 			if !en.Modified.IsZero() && en.Modified.Unix() > 0 {
 				savedAt = en.Modified.Unix()

@@ -83,6 +83,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateGateCache()
 	got, _ := s.st.TransferNode(id)
 	// Push the workbench wash settings to the new node (best effort).
 	_ = s.pushWashBytesToNodes(normalizeWashBytes(s.st.Config().WashBytes))
@@ -130,6 +131,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateGateCache()
 	got, _ := s.st.TransferNode(id)
 	writeJSON(w, map[string]any{"ok": true, "node": s.nodeViewOf(*got)})
 }
@@ -148,6 +150,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.invalidateGateCache()
 	if old.IsDefault {
 		if rest, _ := s.st.TransferNodes(); len(rest) > 0 {
 			rest[0].IsDefault = true
