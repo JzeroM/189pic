@@ -109,6 +109,26 @@ func (s *Store) IsDone(jobID int64, srcPath string, size, srcUpdated int64) (boo
 	return true, nil
 }
 
+// DoneUnder returns all completion records of a job under a directory prefix.
+func (s *Store) DoneUnder(jobID int64, dirPath string) ([]Done, error) {
+	prefix := "/" + strings.Trim(strings.TrimSpace(dirPath), "/")
+	rows, err := s.db.Query(`SELECT src_path, target_path, size, src_updated, cas_name FROM done
+		WHERE job_id=? AND src_path LIKE ? ORDER BY src_path`, jobID, prefix+"/%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Done, 0, 8)
+	for rows.Next() {
+		var d Done
+		if err := rows.Scan(&d.SrcPath, &d.TargetPath, &d.Size, &d.SrcUpdated, &d.CASName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // CountDoneUnder counts distinct CAS-completed source paths of a job under a
 // directory prefix (used for gate progress after source files were cleaned).
 func (s *Store) CountDoneUnder(jobID int64, dirPath string) (int, error) {

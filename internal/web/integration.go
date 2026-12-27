@@ -688,7 +688,7 @@ func (s *Server) integrationGateProgress(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if expected > 0 {
-		prog.Ready = prog.Videos == expected && prog.CASDone == prog.Videos && prog.CASDone > 0
+		prog.Ready = prog.Videos == expected && prog.CASMissing == 0 && prog.CASDone > 0
 		if !prog.Ready {
 			if prog.Videos != expected {
 				prog.Reason = fmt.Sprintf("源视频数量与总集数不一致（源视频 %d 个 / 期望 %d 集）", prog.Videos, expected)

@@ -75,13 +75,14 @@ func (e *Engine) quarkForGateJob(job *store.Job) (*quark.Client, error) {
 	return q, nil
 }
 
-// scanGateVideos recursively counts matching videos and how many have a done
-// (CAS) record for this job.
-func (e *Engine) scanGateVideos(ctx context.Context, job *store.Job, q *quark.Client, rootFID, relBase string) (videos int, casDone int, err error) {
+// scanGateVideos recursively counts matching source videos and how many are
+// covered by this job's done record or an existing target .cas file.
+func (e *Engine) scanGateVideos(ctx context.Context, job *store.Job, q *quark.Client, rootFID, seasonRoot string, inv *gateCASInventory) (videos int, casDone int, missing int, err error) {
 	exts := job.Exts
 	if strings.TrimSpace(exts) == "" {
 		exts = defaultVideoExts
 	}
+	casSet := inv.unitMap()
 	var walk func(fid, rel string) error
 	walk = func(fid, rel string) error {
 		if err := ctx.Err(); err != nil {
@@ -102,21 +103,28 @@ func (e *Engine) scanGateVideos(ctx context.Context, job *store.Job, q *quark.Cl
 				continue
 			}
 			videos++
-			srcPath := cleanAbsPath(path.Join(job.SourcePath, rel, en.Name))
+			srcPath := cleanAbsPath(path.Join(seasonRoot, rel, en.Name))
 			done, derr := e.st.IsDone(job.ID, srcPath, en.Size, en.Modified.UnixMilli())
 			if derr != nil {
 				return derr
 			}
-			if done {
-				casDone++
+			unit := gateSourceUnitKey(rel, en.Name)
+			matched := false
+			if !done {
+				_, matched = inv.match(rel, en.Name)
+			}
+			if done || matched {
+				casSet[unit] = en.Name
+			} else {
+				missing++
 			}
 		}
 		return nil
 	}
-	if err := walk(rootFID, relBase); err != nil {
-		return 0, 0, err
+	if err := walk(rootFID, ""); err != nil {
+		return 0, 0, 0, err
 	}
-	return videos, casDone, nil
+	return videos, len(casSet), missing, nil
 }
 
 // GateProgress inspects one target directory for a gate job.
@@ -135,28 +143,39 @@ func (e *Engine) GateProgress(ctx context.Context, jobID int64, sourcePath strin
 	if err != nil {
 		return out, err
 	}
+	relBase := strings.TrimPrefix(strings.TrimPrefix(clean, root), "/")
+	inv := e.scanGateTargetCAS(ctx, job, relBase)
 	fid, err := q.ResolvePath(ctx, clean)
 	if err != nil {
 		out.Exists = false
 		out.Reason = "目录不存在或已清理"
-		if n, cerr := e.st.CountDoneUnder(job.ID, clean); cerr == nil {
-			out.CASDone = n
-			out.Videos = n
+		casSet := inv.unitMap()
+		if dones, derr := e.st.DoneUnder(job.ID, clean); derr == nil {
+			for _, d := range dones {
+				rel := strings.TrimPrefix(strings.TrimPrefix(cleanAbsPath(d.SrcPath), clean), "/")
+				dir := path.Dir(rel)
+				if dir == "." {
+					dir = ""
+				}
+				name := path.Base(rel)
+				if name != "" && name != "." {
+					casSet[gateSourceUnitKey(dir, name)] = d.CASName
+				}
+			}
 		}
+		n := len(casSet)
+		out.CASDone = n
+		out.Videos = n
 		return out, nil
 	}
 	out.Exists = true
-	relBase := strings.TrimPrefix(strings.TrimPrefix(clean, root), "/")
-	videos, casDone, err := e.scanGateVideos(ctx, job, q, fid, relBase)
+	videos, casDone, missing, err := e.scanGateVideos(ctx, job, q, fid, clean, inv)
 	if err != nil {
 		return out, err
 	}
 	out.Videos, out.CASDone = videos, casDone
-	out.CASMissing = videos - casDone
-	if out.CASMissing < 0 {
-		out.CASMissing = 0
-	}
-	out.Ready = videos > 0 && casDone == videos
+	out.CASMissing = missing
+	out.Ready = videos > 0 && missing == 0
 	return out, nil
 }
 
@@ -197,6 +216,7 @@ func (e *Engine) CleanupSeasonSource(ctx context.Context, jobID int64, sourcePat
 		exts = defaultVideoExts
 	}
 	relBase := strings.TrimPrefix(strings.TrimPrefix(clean, root), "/")
+	inv := e.scanGateTargetCAS(ctx, job, relBase)
 
 	type fileTarget struct {
 		fid  string
@@ -224,18 +244,28 @@ func (e *Engine) CleanupSeasonSource(ctx context.Context, jobID int64, sourcePat
 				continue
 			}
 			files = append(files, fileTarget{fid: en.FID, name: en.Name})
-			srcPath := cleanAbsPath(path.Join(job.SourcePath, rel, en.Name))
+			srcPath := cleanAbsPath(path.Join(clean, rel, en.Name))
 			done, derr := e.st.IsDone(job.ID, srcPath, en.Size, en.Modified.UnixMilli())
 			if derr != nil {
 				return derr
 			}
-			if done {
+			matchedName := ""
+			if !done {
+				if actual, ok := inv.match(rel, en.Name); ok {
+					matchedName = actual
+				}
+			}
+			if done || matchedName != "" {
 				doneFiles[en.FID] = true
+				if !done && matchedName != "" {
+					targetPath := "/" + strings.TrimPrefix(path.Join(job.TargetPath, relBase, rel, matchedName), "/")
+					_ = e.st.MarkDone(job.ID, srcPath, targetPath, en.Size, en.Modified.UnixMilli(), matchedName)
+				}
 			}
 		}
 		return nil
 	}
-	if err := scan(targetFID, relBase); err != nil {
+	if err := scan(targetFID, ""); err != nil {
 		out.Error = "扫描源目录失败: " + shortErr(err)
 		return out, err
 	}
