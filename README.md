@@ -53,7 +53,7 @@
 
 ### emby 模块 `189pic_emby`
 
-- **CAS 扫描与 STRM**：独立天翼账号扫码登录；按监控目录增量扫描 `.cas`，生成 `<本地子目录>/<视频名>.strm`，兼容新旧 CAS（旧 CAS 回退 `cas.SliceSize(size)`，新 CAS 严格使用载荷 `slice_size`）；扫描只新增/更新/标记缺失，绝不自动删除天翼文件、目录或本地 STRM。
+- **CAS 扫描与 STRM**：独立天翼账号扫码登录；监控目录和天翼临时还原目录均可在页面直接浏览天翼云盘目录选择（支持新建文件夹），无需手填路径；按监控目录增量扫描 `.cas`，生成 `<本地子目录>/<视频名>.strm`，兼容新旧 CAS（旧 CAS 回退 `cas.SliceSize(size)`，新 CAS 严格使用载荷 `slice_size`）；扫描只新增/更新/标记缺失，绝不自动删除天翼文件、目录或本地 STRM。
 - **播放 302 与临时还原**：`9999` 提供管理页面与 STRM 内容地址 `/play/{token}`；播放时在可配置固定天翼临时目录中以唯一临时名秒传还原视频，取最终天翼直链后仅按临时 fileId 删除还原实体，保留 `.cas`；同一 CAS 并发播放单飞合并、直链短缓存 90 秒。
 - **Emby 客户端反代**：`6666` 作为 Emby 客户端入口，普通请求反代至 Emby 服务器 `8096`（不占用 8096）；拦截 `/Videos/{id}/stream` 等播放请求，经客户端 Token 或 API Key 查询 Emby Item Path 并映射 STRM/CAS 后直接 302 到天翼 CDN，未匹配则回退正常反代。
 - **和谐资源留档**：仅确定性原因（如 `fileDataExists != 1`）自动进入「和谐资源」，临时错误不归档；支持手动重新检测、手动删除 CAS、手动删除 STRM。
@@ -208,10 +208,10 @@ docker compose -f docker-compose.emby.yml up -d
 - 管理页面：`http://设备IP:9999`，默认密码 `admin`。
 - Emby 客户端入口：`http://设备IP:6666`；Emby 服务器仍监听自己的 `8096` 端口，emby 模块不占用 `8096`。
 - 配置、账号、扫描快照与留档在 `./data-emby`（容器内 `/data-emby`）；生成的 STRM 在 `./emby-strm`（容器内 `/emby-strm`）。
-- **Emby 服务器需要能读取同一份 STRM 目录**：把宿主机 `./emby-strm` 也挂载给 Emby；如果 Emby 容器内看到的路径不是 `/emby-strm`，在 emby 模块「设置 → Emby 媒体库路径映射」填写对应关系，例如 `/mnt/emby-strm=/emby-strm`。
+- **Emby 服务器需要能读取同一份 STRM 目录**：把宿主机 `./emby-strm` 也挂载给 Emby；Emby 媒体库根目录请指向整个 STRM 目录对应位置（例如 Emby 容器内 `/media`）。只要媒体库指向整个 STRM 根目录，即使模块内是 `/emby-strm`、Emby 内是 `/media`，模块也会按相对路径自动匹配，路径映射留空即可；仅当特殊挂载无法自动匹配时才填写「设置 → Emby 媒体库路径映射」，格式为 `Emby看到的目录=本模块STRM目录`，例如 `/media=/emby-strm`。
 - **`EMBY_PLAY_BASE_URL` 必须是 Emby/客户端可访问的完整模块地址**（`http://` 或 `https://` 开头），不能写容器内 `127.0.0.1:9999`；也可以在启动后到页面「设置」修改，保存后会自动重建已有 STRM。
 - **`EMBY_BACKEND_URL` 是 Emby 后端反代目标**：Emby 在宿主机时用 `http://host.docker.internal:8096`（需 `--add-host=host.docker.internal:host-gateway`）；Emby 与 emby 模块在同一 Docker 网络时用 `http://<emby服务名>:8096`；容器内不能用 `127.0.0.1:8096` 访问另一个容器或宿主机 Emby。
-- 天翼账号扫码、监控目录、天翼临时目录、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
+- 天翼账号扫码、监控目录、天翼临时目录（页面可直接选目录或新建文件夹）、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置；状态页以易读列表展示运行诊断和当前配置摘要。
 
 ### 4. 同一台设备同时部署三个模块（可选）
 
@@ -300,8 +300,8 @@ EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 EMBY_BACKEND_URL=http://127.0.0.1:80
 | `TZ` | 容器 `Asia/Shanghai` | 调度与显示时区 |
 
 - Emby 客户端填写 `http://<Emby地址>:6666`；STRM 内播放地址使用「模块访问地址 + `/play/<token>`」。
-- 天翼账号、监控目录、临时还原目录、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
-- Emby 容器内 STRM 挂载路径与 `/emby-strm` 不一致时，通过页面「设置 → Emby 媒体库路径映射」配置，例如 `/mnt/emby-strm=/emby-strm`。
+- 天翼账号、监控目录、临时还原目录（页面可直接选目录或新建文件夹）、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
+- Emby 媒体库根目录指向整个 STRM 目录时通常无需配置路径映射；路径挂载前缀不同（如 Emby 内 `/media`、模块内 `/emby-strm`）也会按相对路径自动匹配。仅特殊挂载无法匹配时才在「设置 → Emby 媒体库路径映射」填写，例如 `/media=/emby-strm`。
 
 ---
 

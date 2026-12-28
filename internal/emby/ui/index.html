@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=1">
+<link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -34,7 +34,14 @@
     <section id="tab-status" class="tab-panel active">
       <div class="section-head"><div><h2>运行状态</h2><p class="muted">扫描调度、限流预算与资源统计</p></div><div class="row"><button id="scanNowBtn" class="btn primary" type="button">立即扫描</button><button id="scanPauseBtn" class="btn ghost" type="button">暂停扫描</button><button id="scanResumeBtn" class="btn ghost" type="button">继续扫描</button></div></div>
       <div id="statusCards" class="cards"></div>
-      <div id="statusJson" class="card muted small mono"></div>
+      <div class="card">
+        <div class="card-head">运行诊断</div>
+        <div id="statusDiagnosticsGrid" class="kv-grid"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">当前配置摘要</div>
+        <div id="statusConfigGrid" class="kv-grid"></div>
+      </div>
     </section>
 
     <section id="tab-accounts" class="tab-panel">
@@ -54,7 +61,7 @@
         <input id="rootId" type="hidden">
         <label class="field"><span>天翼账号</span><select id="rootAccount"></select></label>
         <label class="field"><span>名称</span><input id="rootName" placeholder="默认取目录名"></label>
-        <label class="field"><span>天翼远程路径</span><input id="rootRemotePath" required placeholder="/媒体/剧集"></label>
+        <label class="field"><span>天翼远程路径</span><div class="input-row"><input id="rootRemotePath" required placeholder="/媒体/剧集"><button id="rootRemotePickBtn" class="btn ghost small" type="button">选择目录</button></div></label>
         <label class="field"><span>本地 STRM 子目录（可选）</span><input id="rootLocalSubdir" placeholder="默认等于远程目录名"></label>
         <label class="field span2"><span>排除子路径（换行或逗号分隔）</span><input id="rootExclude" placeholder="/媒体/剧集/临时"></label>
         <label class="check span2"><input id="rootEnabled" type="checkbox" checked><span>启用监控</span></label>
@@ -69,15 +76,15 @@
         <label class="field span2"><span>模块访问地址（STRM 内容基址，必须完整 http:// 或 https://）</span><input id="setPlayBase" required placeholder="http://192.168.1.10:9999"><span class="muted small" id="ipHints"></span></label>
         <label class="field"><span>Emby 后端地址（6666 反代目标）</span><input id="setBackend" placeholder="http://127.0.0.1:8096"></label>
         <label class="field"><span>Emby API Key（可选，自动刷新/媒体项查询兜底）</span><input id="setEmbyKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearEmbyKey" type="checkbox"><span>清除已有 API Key</span></label></label>
-        <label class="field"><span>天翼临时还原目录</span><input id="setTempDir" required placeholder="/189pic_emby_temp"></label>
-        <label class="field"><span>本地 STRM 输出目录</span><input id="setStrmDir" readonly></label>
+        <label class="field"><span>天翼临时还原目录</span><div class="input-row"><input id="setTempDir" required placeholder="/189pic_emby_temp"><button id="tempDirPickBtn" class="btn ghost small" type="button">选择目录</button></div></label>
+        <label class="field"><span>本地 STRM 输出目录</span><input id="setStrmDir" readonly><span class="muted small" id="strmDirHint">Emby 媒体库根目录请指向整个 STRM 目录对应位置。</span></label>
         <label class="field"><span>扫描间隔（分钟）</span><input id="setScanInterval" type="number" min="1"></label>
         <label class="field"><span>请求最小间隔（毫秒）</span><input id="setReqInterval" type="number" min="0"></label>
         <label class="field"><span>每轮最大目录数</span><input id="setMaxDirs" type="number" min="1"></label>
         <label class="field"><span>每轮最大请求数</span><input id="setMaxReqs" type="number" min="1"></label>
         <label class="field"><span>每轮最大耗时（秒）</span><input id="setMaxSeconds" type="number" min="10"></label>
         <label class="field"><span>天翼额外直链域名（可选，逗号分隔）</span><input id="setTianyiHosts"></label>
-        <label class="field span2"><span>Emby 媒体库路径映射（每行：Emby 路径=本地 STRM 路径）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media/电影=./emby-strm/root/电影"></textarea></label>
+        <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/emby-strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：Emby 媒体库根目录指向整个 STRM 根目录时，模块会自动按相对路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块STRM目录，例如 /media=/emby-strm。</span></label>
         <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描有变化后自动刷新 Emby 媒体库</span></label>
         <label class="check"><input id="setStrictHost" type="checkbox"><span>严格限制天翼直链域名</span></label>
         <div class="row span2"><button class="btn primary" type="submit">保存设置</button></div>
@@ -107,7 +114,25 @@
     <div class="modal-foot"><button type="button" id="qrRefreshBtn" class="btn ghost">刷新二维码</button><button type="button" id="qrDoneBtn" class="btn primary">关闭</button></div>
   </div>
 </div>
+<div id="dirPickerModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="dirPickerTitle">选择天翼目录</h3><button type="button" class="icon-btn" id="dirPickerCloseBtn">×</button></div>
+    <div class="modal-body">
+      <label class="field" id="dirPickerAccountWrap"><span>浏览账号</span><select id="dirPickerAccount"></select></label>
+      <div class="row dir-picker-toolbar">
+        <div class="breadcrumb" id="dirPickerCrumb"></div>
+        <button type="button" id="dirPickerNewBtn" class="btn ghost small">新建文件夹</button>
+      </div>
+      <div id="dirPickerList" class="browse-list"></div>
+      <p id="dirPickerError" class="error-text"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="dirPickerCancelBtn">取消</button>
+      <button type="button" class="btn primary" id="dirPickerPickBtn">选择当前目录</button>
+    </div>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=1"></script>
+<script src="/app.js?v=2"></script>
 </body>
 </html>

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/JzeroM/189pic/internal/cas"
+	"github.com/JzeroM/189pic/internal/cloud189"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -165,6 +166,8 @@ func (s *Service) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /api/blocked/{token}/recheck", s.auth(s.handleBlockedRecheck))
 	mux.HandleFunc("POST /api/blocked/{token}/delete-cas", s.auth(s.handleResourceDeleteCAS))
 	mux.HandleFunc("POST /api/blocked/{token}/delete-strm", s.auth(s.handleResourceDeleteSTRM))
+	mux.HandleFunc("GET /api/tianyi/browse", s.auth(s.handleTianyiBrowse))
+	mux.HandleFunc("POST /api/tianyi/mkdir", s.auth(s.handleTianyiMkdir))
 
 	// Playback content endpoint is exposed on the management/STRM port.
 	mux.HandleFunc("/play/", s.playback.ServePlayback)
@@ -700,6 +703,125 @@ func (s *Service) handleBlockedRecheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "检测通过，资源可正常播放"})
+}
+
+type tianyiDirEntry struct {
+	Name  string `json:"name"`
+	ID    string `json:"id"`
+	IsDir bool   `json:"isDir"`
+}
+
+func (s *Service) tianyiBrowseAccount(accountID int64) (int64, Cloud, error) {
+	if accountID <= 0 {
+		a, err := s.st.DefaultAccount()
+		if err != nil || a == nil {
+			return 0, nil, errors.New("请先添加天翼账号")
+		}
+		accountID = a.ID
+	}
+	if _, err := s.st.Account(accountID); err != nil {
+		return 0, nil, errors.New("天翼账号不存在")
+	}
+	if err := s.accounts.CheckLoggedIn(accountID); err != nil {
+		return 0, nil, err
+	}
+	cl, err := s.cloudFor(accountID)
+	if err != nil {
+		return 0, nil, err
+	}
+	return accountID, cl, nil
+}
+
+func parseOptionalID(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return 0, errors.New("账号 ID 无效")
+	}
+	return id, nil
+}
+
+func (s *Service) handleTianyiBrowse(w http.ResponseWriter, r *http.Request) {
+	accountID, err := parseOptionalID(r.URL.Query().Get("accountId"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, cl, err := s.tianyiBrowseAccount(accountID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	fid := strings.TrimSpace(r.URL.Query().Get("fid"))
+	if rawPath := strings.TrimSpace(r.URL.Query().Get("path")); rawPath != "" {
+		if !strings.HasPrefix(rawPath, "/") {
+			rawPath = "/" + rawPath
+		}
+		resolved, rerr := cl.ResolveDir(ctx, rawPath)
+		if rerr != nil {
+			writeErr(w, http.StatusBadRequest, "目录不存在: "+rawPath)
+			return
+		}
+		fid = resolved
+	}
+	if fid == "" {
+		fid = cloud189.RootID
+	}
+	entries, lerr := cl.List(ctx, fid)
+	if lerr != nil {
+		writeErr(w, http.StatusBadGateway, "读取天翼目录失败: "+lerr.Error())
+		return
+	}
+	out := make([]tianyiDirEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir {
+			continue
+		}
+		out = append(out, tianyiDirEntry{Name: e.Name, ID: e.ID, IsDir: true})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Service) handleTianyiMkdir(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		AccountID int64  `json:"accountId"`
+		Path      string `json:"path"`
+		Name      string `json:"name"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		writeErr(w, http.StatusBadRequest, "文件夹名称无效")
+		return
+	}
+	_, cl, err := s.tianyiBrowseAccount(in.AccountID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	parent := "/" + strings.Trim(strings.TrimSpace(in.Path), "/")
+	if parent == "/" {
+		parent = ""
+	}
+	full := path.Join(parent, name)
+	if !strings.HasPrefix(full, "/") {
+		full = "/" + full
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	id, err := cl.EnsureDir(ctx, full)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "创建天翼目录失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "path": full})
 }
 
 // small helper used in tests/UI naming without leaking cas package elsewhere

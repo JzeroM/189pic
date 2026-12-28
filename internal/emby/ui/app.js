@@ -2,7 +2,7 @@
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-  const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null };
+  const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0 };
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString() : '—';
   const fmtBytes = n => {
@@ -48,19 +48,45 @@
   $('#logoutBtn').addEventListener('click', async () => { try { await api('/api/logout', { method: 'POST' }); } catch (_) {} showLogin(); });
 
   // status
+  const kvRow = (label, valueHtml, cls = '') => `<div class="kv-item"><div class="kv-label">${esc(label)}</div><div class="kv-value ${cls}">${valueHtml}</div></div>`;
   async function loadStatus() {
     try {
       const st = await api('/api/status');
       state.status = st;
       const sc = st.scan || {};
       const c = st.counts || {};
+      const s = st.settings || {};
+      const scanText = sc.running ? '扫描中' : (sc.paused ? '已暂停' : '空闲');
+      const budgetText = sc.rateLimited ? '已触发 429 退避' : (sc.limitHit ? '已达到本轮预算上限，将自动续扫' : '正常');
+      const budgetCls = sc.rateLimited || sc.limitHit ? 'warn' : '';
       $('#statusCards').innerHTML = `
-        <div class="card"><div class="muted small">扫描状态</div><div class="big">${sc.running ? '扫描中' : (sc.paused ? '已暂停' : '空闲')}</div><div class="muted small">${esc(sc.phase || '')}</div></div>
+        <div class="card"><div class="muted small">扫描状态</div><div class="big">${scanText}</div><div class="muted small">${esc(sc.phase || '')}</div></div>
         <div class="card"><div class="muted small">最近扫描</div><div class="big">${fmtTime(sc.lastScanAt)}</div><div class="muted small">下次：${fmtTime(sc.nextScanAt)}</div></div>
         <div class="card"><div class="muted small">资源 / 失效 / 和谐</div><div class="big">${c.resources || 0} / ${c.missing || 0} / ${c.blocked || 0}</div><div class="muted small">目录记录 ${c.dirs || 0}</div></div>
-        <div class="card"><div class="muted small">本轮目录 / 请求</div><div class="big">${sc.dirsScanned || 0} / ${sc.requests || 0}</div><div class="muted small">${sc.limitHit ? '已触发扫描预算/限流暂停' : '预算内'}</div></div>
+        <div class="card"><div class="muted small">本轮目录 / 请求</div><div class="big">${sc.dirsScanned || 0} / ${sc.requests || 0}</div><div class="muted small">${sc.rateLimited ? '已触发 429 退避' : (sc.limitHit ? '已触发扫描预算，将自动续扫' : '预算内')}</div></div>
         <div class="card"><div class="muted small">新增 / 更新 / 缺失</div><div class="big">${sc.newResources || 0} / ${sc.updated || 0} / ${sc.missing || 0}</div><div class="muted small">错误 ${sc.errors || 0} · 无效 ${sc.invalid || 0}</div></div>`;
-      $('#statusJson').textContent = JSON.stringify({ scan: sc, settings: { playBaseUrl: st.settings.playBaseUrl, backendUrl: st.settings.backendUrl, tempDir: st.settings.tempDir, strmDir: st.settings.strmDir, scanIntervalMinutes: st.settings.scanIntervalMinutes, requestIntervalMs: st.settings.requestIntervalMs }, counts: c }, null, 2);
+      $('#statusDiagnosticsGrid').innerHTML = [
+        kvRow('当前状态', esc(scanText)),
+        kvRow('扫描阶段', esc(sc.phase || '—')),
+        kvRow('限流 / 预算', esc(budgetText), budgetCls),
+        kvRow('最近扫描', esc(fmtTime(sc.lastScanAt))),
+        kvRow('下次扫描', esc(fmtTime(sc.nextScanAt))),
+        kvRow('本轮统计', esc(`目录 ${sc.dirsScanned || 0} · 请求 ${sc.requests || 0} · 新增 ${sc.newResources || 0} · 更新 ${sc.updated || 0} · 缺失 ${sc.missing || 0} · 无效 ${sc.invalid || 0} · 错误 ${sc.errors || 0}`)),
+        kvRow('最近错误', sc.lastError ? `<span class="error-text">${esc(sc.lastError)}</span>` : '无'),
+      ].join('');
+      const strmDir = s.strmDir || '';
+      $('#statusConfigGrid').innerHTML = [
+        kvRow('模块访问地址', esc(s.playBaseUrl || '—'), 'mono'),
+        kvRow('Emby 后端地址', esc(s.backendUrl || '—'), 'mono'),
+        kvRow('本地 STRM 输出目录', esc(strmDir || '—'), 'mono'),
+        kvRow('天翼临时还原目录', esc(s.tempDir || '—'), 'mono'),
+        kvRow('天翼账号数量', esc(String(st.accounts ?? 0))),
+        kvRow('扫描间隔', esc(`每 ${s.scanIntervalMinutes || 1} 分钟`)),
+        kvRow('请求最小间隔', esc(`${s.requestIntervalMs ?? 0} 毫秒`)),
+        kvRow('本轮扫描预算', esc(`目录 ${s.maxDirsPerScan || 0} / 请求 ${s.maxRequestsPerScan || 0} / 耗时 ${s.maxScanSeconds || 0} 秒`)),
+        kvRow('Emby API Key', s.hasEmbyApiKey ? '已配置' : '未配置'),
+        kvRow('自动刷新 Emby 媒体库', s.embyAutoRefresh ? '已开启' : '已关闭'),
+      ].join('');
       $('#scanNowBtn').disabled = !!sc.running;
     } catch (err) { toast(err.message, true); }
   }
@@ -159,6 +185,124 @@
   $('#qrCloseBtn').addEventListener('click', closeQR);
   $('#qrDoneBtn').addEventListener('click', closeQR);
 
+  // tianyi directory picker
+  function pickerAccountOptions(selectedId) {
+    return state.accounts.map(a => `<option value="${a.id}" ${a.id === selectedId ? 'selected' : ''}>${esc(a.name)}${a.isDefault ? '（默认）' : ''}${a.loggedIn ? '' : '（未登录）'}</option>`).join('');
+  }
+  function renderPickerCrumb() {
+    const p = state.dirPicker; if (!p) return;
+    const parts = ['<button type="button" data-dir-crumb="-1">根目录</button>'];
+    p.stack.forEach((s, i) => { parts.push('<span>/</span>'); parts.push(`<button type="button" data-dir-crumb="${i}">${esc(s.name)}</button>`); });
+    $('#dirPickerCrumb').innerHTML = parts.join(' ');
+  }
+  function updatePickerButtons() {
+    const p = state.dirPicker;
+    const atRoot = !p || p.stack.length === 0;
+    const pickBtn = $('#dirPickerPickBtn');
+    pickBtn.disabled = !p || atRoot || !!p.error;
+    pickBtn.textContent = atRoot ? '请先进入具体目录' : '选择当前目录';
+  }
+  async function loadDirPicker(fid) {
+    const p = state.dirPicker; if (!p) return;
+    p.error = '';
+    $('#dirPickerError').textContent = '';
+    $('#dirPickerPickBtn').disabled = true;
+    $('#dirPickerNewBtn').disabled = true;
+    const q = new URLSearchParams({ accountId: String(p.accountId) });
+    if (fid) q.set('fid', fid);
+    try {
+      const entries = await api('/api/tianyi/browse?' + q.toString()) || [];
+      p.currentFid = fid || null;
+      renderPickerCrumb();
+      const list = $('#dirPickerList');
+      const dirs = entries.filter(x => x.isDir);
+      if (!dirs.length) list.innerHTML = '<div class="browse-empty">此目录为空（进入后可直接选择）</div>';
+      else list.innerHTML = dirs.map(d => `<div class="browse-item" data-dir-id="${esc(d.id)}" data-dir-name="${esc(d.name)}"><span class="ic">📁</span><span>${esc(d.name)}</span></div>`).join('');
+      $('#dirPickerNewBtn').disabled = false;
+      updatePickerButtons();
+    } catch (err) {
+      p.error = err.message;
+      renderPickerCrumb();
+      $('#dirPickerList').innerHTML = `<div class="browse-empty error-text">${esc(err.message)}</div>`;
+      updatePickerButtons();
+    }
+  }
+  function openDirPicker(fieldId, title, mode) {
+    if (!state.accounts.length) { toast('请先添加并扫码登录天翼账号', true); return; }
+    let accountId = 0;
+    if (mode === 'root') accountId = Number($('#rootAccount').value) || 0;
+    if (!accountId && state.dirPickerAccountId && state.accounts.some(a => a.id === state.dirPickerAccountId)) accountId = state.dirPickerAccountId;
+    if (!accountId) { const def = state.accounts.find(a => a.isDefault) || state.accounts[0]; accountId = def.id; }
+    state.dirPicker = { field: fieldId, mode, accountId, stack: [], currentFid: null, error: '' };
+    $('#dirPickerTitle').textContent = title;
+    const sel = $('#dirPickerAccount');
+    sel.innerHTML = pickerAccountOptions(accountId);
+    sel.value = String(accountId);
+    $('#dirPickerError').textContent = '';
+    $('#dirPickerModal').classList.remove('hidden');
+    renderPickerCrumb();
+    loadDirPicker(null);
+  }
+  function closeDirPicker() {
+    state.dirPicker = null;
+    $('#dirPickerModal').classList.add('hidden');
+  }
+  $('#rootRemotePickBtn').addEventListener('click', async () => { if (!state.accounts.length) await loadAccounts(); openDirPicker('rootRemotePath', '选择天翼监控目录', 'root'); });
+  $('#tempDirPickBtn').addEventListener('click', async () => { if (!state.accounts.length) await loadAccounts(); openDirPicker('setTempDir', '选择天翼临时还原目录', 'settings'); });
+  $('#dirPickerCloseBtn').addEventListener('click', closeDirPicker);
+  $('#dirPickerCancelBtn').addEventListener('click', closeDirPicker);
+  $('#dirPickerAccount').addEventListener('change', () => {
+    const p = state.dirPicker; if (!p) return;
+    p.accountId = Number($('#dirPickerAccount').value) || 0;
+    state.dirPickerAccountId = p.accountId;
+    if (p.mode === 'root') { const sel = $('#rootAccount'); if (sel) sel.value = String(p.accountId); }
+    p.stack = []; p.currentFid = null; p.error = '';
+    renderPickerCrumb();
+    loadDirPicker(null);
+  });
+  $('#dirPickerList').addEventListener('click', e => {
+    const item = e.target.closest('[data-dir-id]'); const p = state.dirPicker;
+    if (!item || !p) return;
+    p.stack.push({ fid: item.dataset.dirId, name: item.dataset.dirName });
+    p.error = '';
+    loadDirPicker(item.dataset.dirId);
+  });
+  $('#dirPickerCrumb').addEventListener('click', e => {
+    const btn = e.target.closest('[data-dir-crumb]'); const p = state.dirPicker;
+    if (!btn || !p) return;
+    const idx = Number(btn.dataset.dirCrumb);
+    p.error = '';
+    if (idx === -1) { p.stack = []; loadDirPicker(null); return; }
+    p.stack = p.stack.slice(0, idx + 1);
+    loadDirPicker(p.stack[idx].fid);
+  });
+  $('#dirPickerNewBtn').addEventListener('click', async () => {
+    const p = state.dirPicker; if (!p) return;
+    const raw = prompt('请输入新建文件夹名称');
+    if (raw === null) return;
+    const name = raw.trim();
+    if (!name) { toast('文件夹名称不能为空', true); return; }
+    if (/[\\/]/.test(name) || name === '.' || name === '..') { toast('文件夹名称不能包含斜杠', true); return; }
+    try {
+      const currentPath = p.stack.length ? '/' + p.stack.map(x => x.name).join('/') : '/';
+      const r = await api('/api/tianyi/mkdir', { method: 'POST', body: { accountId: p.accountId, path: currentPath, name } });
+      toast('文件夹已创建');
+      if (r && r.id) { p.stack.push({ fid: r.id, name }); await loadDirPicker(r.id); }
+      else { await loadDirPicker(p.currentFid); }
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#dirPickerPickBtn').addEventListener('click', () => {
+    const p = state.dirPicker; if (!p || !p.stack.length) return;
+    const value = '/' + p.stack.map(x => x.name).join('/');
+    const input = $('#' + p.field); if (input) input.value = value;
+    if (p.mode === 'root' && p.stack.length) {
+      const nameInput = $('#rootName');
+      if (nameInput && !nameInput.value.trim()) nameInput.value = p.stack[p.stack.length - 1].name;
+    }
+    closeDirPicker();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.dirPicker) closeDirPicker(); });
+
   // roots
   async function loadRoots() {
     try { state.roots = await api('/api/roots') || []; renderRoots(); } catch (err) { toast(err.message, true); }
@@ -201,6 +345,9 @@
       $('#setMaxDirs').value = s.maxDirsPerScan || 500; $('#setMaxReqs').value = s.maxRequestsPerScan || 500; $('#setMaxSeconds').value = s.maxScanSeconds || 300;
       $('#setTianyiHosts').value = s.tianyiExtraHosts || ''; $('#setEmbyPathMap').value = s.embyPathMap || '';
       $('#setAutoRefresh').checked = !!s.embyAutoRefresh; $('#setStrictHost').checked = !!s.strictDirectHost;
+      const strmDirText = s.strmDir || '/emby-strm';
+      $('#strmDirHint').textContent = `Emby 媒体库根目录请指向整个 STRM 目录对应位置（当前模块路径：${strmDirText}）；路径挂载不同也能自动匹配。`;
+      $('#embyPathMapHint').textContent = `一般留空即可：只要 Emby 媒体库根目录指向整个 STRM 根目录，模块会自动按相对路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块STRM目录，例如 /media=${strmDirText}。`;
       $('#portInfo').textContent = ` · 管理/STRM ${s.adminPort || 9999} · Emby 客户端 ${s.clientPort || 6666}`;
       const ips = s.localIPs || [];
       $('#ipHints').innerHTML = ips.length ? '本机建议：' + ips.map(ip => `<a href="#" data-ip="${esc(ip)}">http://${esc(ip)}:${s.adminPort || 9999}</a>`).join('、') : '未检测到局域网 IP，可手动填写完整地址';

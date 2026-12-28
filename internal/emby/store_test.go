@@ -194,14 +194,24 @@ func TestResourcesStoreAndResolveByEmbyPath(t *testing.T) {
 	if res, err := st.ResolveResourceByEmbyPath(filepath.Join(strmDir, "媒体", "剧集", "E01.strm"), strmDir, ""); err != nil || res == nil || res.Token != "tok1" {
 		t.Fatalf("exact resolve = %+v err=%v", res, err)
 	}
-	// Resolve configured prefix mapping.
-	pathMap := "/media/动漫=媒体"
+	// Resolve configured prefix mapping where the Emby path uses a different
+	// prefix (the relative suffix alone would not match).
+	pathMap := "/media/动漫=" + normalizeSlashPath(strmDir) + "/媒体"
 	if res, err := st.ResolveResourceByEmbyPath("/media/动漫/剧集/E01.strm", strmDir, pathMap); err != nil || res == nil || res.Token != "tok1" {
 		t.Fatalf("mapped resolve = %+v err=%v", res, err)
 	}
 	// Unique suffix fallback.
 	if res, err := st.ResolveResourceByEmbyPath("/some/mount/媒体/剧集/E01.strm", strmDir, ""); err != nil || res == nil || res.Token != "tok1" {
 		t.Fatalf("suffix resolve = %+v err=%v", res, err)
+	}
+	// Windows backslash paths are normalized before suffix matching.
+	for _, wp := range []string{
+		`Z:\emby-strm\媒体\剧集\E01.strm`,
+		`\\nas\share\emby-strm\媒体\剧集\E01.strm`,
+	} {
+		if res, err := st.ResolveResourceByEmbyPath(wp, strmDir, ""); err != nil || res == nil || res.Token != "tok1" {
+			t.Fatalf("windows resolve(%q) = %+v err=%v", wp, res, err)
+		}
 	}
 	// Ambiguous basenames must not guess.
 	r2 := r
@@ -218,6 +228,18 @@ func TestResourcesStoreAndResolveByEmbyPath(t *testing.T) {
 	// But a unique relative suffix still resolves.
 	if res, _ := st.ResolveResourceByEmbyPath("/unrelated/媒体/其他/E01.strm", strmDir, ""); res == nil || res.Token != "tok2" {
 		t.Fatalf("unique relative suffix = %+v", res)
+	}
+	// Prefix mapping resolves an otherwise ambiguous basename; Windows path map too.
+	ambigMap := "/media/馆藏=" + normalizeSlashPath(strmDir) + "/媒体/剧集"
+	if res, err := st.ResolveResourceByEmbyPath("/media/馆藏/E01.strm", strmDir, ambigMap); err != nil || res == nil || res.Token != "tok1" {
+		t.Fatalf("ambiguous mapped resolve = %+v err=%v", res, err)
+	}
+	if res, _ := st.ResolveResourceByEmbyPath("/media/馆藏/E01.strm", strmDir, ""); res != nil {
+		t.Fatalf("ambiguous path without map should not resolve: %+v", res)
+	}
+	winMap := `Z:/media/馆藏=` + normalizeSlashPath(strmDir) + "/媒体/剧集"
+	if res, err := st.ResolveResourceByEmbyPath(`z:\media\馆藏\E01.strm`, strmDir, winMap); err != nil || res == nil || res.Token != "tok1" {
+		t.Fatalf("windows mapped resolve = %+v err=%v", res, err)
 	}
 	resources, err := st.Resources()
 	if err != nil || len(resources) != 2 {

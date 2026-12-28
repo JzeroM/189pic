@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -689,12 +690,24 @@ func (s *Store) MarkResourceSTRMManualDeleted(token string, deleted bool) error 
 // ResolveResourceByEmbyPath finds the resource behind an Emby media path. It
 // tries exact STRM path, configured prefix maps, then a unique suffix match on
 // the relative STRM path / basename.
+func normalizeSlashPath(raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if raw == "" {
+		return ""
+	}
+	clean := path.Clean(raw)
+	if len(clean) >= 2 && clean[1] == ':' {
+		clean = strings.ToUpper(clean[:1]) + clean[1:]
+	}
+	return clean
+}
+
 func (s *Store) ResolveResourceByEmbyPath(embyPath, strmDir, pathMap string) (*Resource, error) {
-	p := filepath.ToSlash(filepath.Clean(strings.TrimSpace(embyPath)))
+	p := normalizeSlashPath(embyPath)
 	if p == "" || p == "." {
 		return nil, nil
 	}
-	cleanLocal := filepath.ToSlash(filepath.Clean(strmDir))
+	cleanLocal := normalizeSlashPath(strmDir)
 	all, err := s.Resources()
 	if err != nil {
 		return nil, err
@@ -709,25 +722,26 @@ func (s *Store) ResolveResourceByEmbyPath(embyPath, strmDir, pathMap string) (*R
 		if len(parts) != 2 {
 			continue
 		}
-		ep := strings.TrimRight(filepath.ToSlash(filepath.Clean(strings.TrimSpace(parts[0]))), "/")
+		ep := strings.TrimRight(normalizeSlashPath(parts[0]), "/")
+		localPrefix := normalizeSlashPath(parts[1])
 		if ep != "" && strings.HasPrefix(p, ep+"/") {
-			mapped := filepath.ToSlash(filepath.Join(strings.TrimRight(strings.TrimSpace(parts[1]), "/"), strings.TrimPrefix(p, ep+"/")))
+			mapped := path.Join(localPrefix, strings.TrimPrefix(p, ep+"/"))
 			for i := range all {
-				if filepath.ToSlash(filepath.Join(cleanLocal, all[i].STRMPath)) == mapped {
+				if path.Join(cleanLocal, normalizeSlashPath(all[i].STRMPath)) == mapped {
 					return &all[i], nil
 				}
 			}
 		}
 	}
 	for i := range all {
-		full := filepath.ToSlash(filepath.Join(cleanLocal, all[i].STRMPath))
+		full := path.Join(cleanLocal, normalizeSlashPath(all[i].STRMPath))
 		if full == p {
 			return &all[i], nil
 		}
 	}
 	var relMatches, baseMatches []Resource
 	for i := range all {
-		rel := strings.TrimPrefix(filepath.ToSlash(all[i].STRMPath), "/")
+		rel := strings.TrimPrefix(normalizeSlashPath(all[i].STRMPath), "/")
 		if rel == "" {
 			continue
 		}
@@ -735,7 +749,7 @@ func (s *Store) ResolveResourceByEmbyPath(embyPath, strmDir, pathMap string) (*R
 			relMatches = append(relMatches, all[i])
 			continue
 		}
-		if strings.HasSuffix(p, "/"+filepath.Base(rel)) {
+		if strings.HasSuffix(p, "/"+path.Base(rel)) {
 			baseMatches = append(baseMatches, all[i])
 		}
 	}

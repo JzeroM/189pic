@@ -22,6 +22,7 @@ type Service struct {
 	scanner    *Scanner
 	playback   *PlaybackService
 	proxy      *ClientProxy
+	cloudFor   func(accountID int64) (Cloud, error)
 	adminPort  int
 	clientPort int
 
@@ -69,6 +70,7 @@ func newService(st *Store, adminPort, clientPort int, cloudFor func(int64) (Clou
 	if cloudFor == nil {
 		cloudFor = mgr.Client
 	}
+	svc.cloudFor = cloudFor
 	svc.scanner = NewScanner(st, cloudFor)
 	svc.playback = NewPlaybackService(st, cloudFor)
 	svc.proxy = NewClientProxy(st, svc.playback)

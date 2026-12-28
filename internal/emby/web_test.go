@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -135,8 +136,17 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rw := httptest.NewRecorder()
 	f.handler.ServeHTTP(rw, req)
-	if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), "text/html") || !strings.Contains(rw.Body.String(), "189pic emby 模块") {
+	indexHTML := rw.Body.String()
+	if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), "text/html") || !strings.Contains(indexHTML, "189pic emby 模块") {
 		t.Fatalf("index = %d %q", rw.Code, rw.Header().Get("Content-Type"))
+	}
+	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空"} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("index missing %q", want)
+		}
+	}
+	if strings.Contains(indexHTML, "statusJson") {
+		t.Fatal("index still contains debug statusJson block")
 	}
 	for path, ctype := range map[string]string{"/app.js": "javascript", "/style.css": "text/css"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -144,6 +154,17 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 		f.handler.ServeHTTP(rw, req)
 		if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), ctype) || rw.Body.Len() == 0 {
 			t.Fatalf("%s = %d %q", path, rw.Code, rw.Header().Get("Content-Type"))
+		}
+		if path == "/app.js" {
+			body := rw.Body.String()
+			if strings.Contains(body, "statusJson") || strings.Contains(body, "JSON.stringify({ scan") {
+				t.Fatal("app.js still renders raw status JSON")
+			}
+			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid"} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("app.js missing %q", want)
+				}
+			}
 		}
 	}
 	req = httptest.NewRequest(http.MethodGet, "/missing-file", nil)
@@ -251,6 +272,100 @@ func TestAdminAccountsRootsCRUD(t *testing.T) {
 
 func itoa64(v int64) string {
 	return strconv.FormatInt(v, 10)
+}
+
+func TestAdminTianyiDirectoryPicker(t *testing.T) {
+	f := newAdminFixture(t)
+	f.fake.setEntries(cloud189.RootID,
+		dirEntry("D1", "媒体"),
+		cloud189.Entry{ID: "F1", Name: "a.mkv", IsDir: false, Size: 10},
+	)
+	f.fake.setEntries("D1", dirEntry("D2", "剧集"))
+	f.fake.setEntries("D2")
+	f.fake.dirIDs["/媒体"] = "D1"
+	f.fake.dirIDs["/媒体/剧集"] = "D2"
+
+	// Unauthenticated browse is rejected.
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID), nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("browse without login = %d", rec.Code)
+	}
+	// Root listing returns directories only (files are filtered).
+	rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID), f.cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse root = %d %q", rec.Code, rec.Body.String())
+	}
+	var dirs []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &dirs); err != nil || len(dirs) != 1 || dirs[0]["name"] != "媒体" || dirs[0]["id"] != "D1" || dirs[0]["isDir"] != true {
+		t.Fatalf("root dirs = %v err=%v", dirs, err)
+	}
+	// Default account applies when accountId is omitted.
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse", f.cookie, nil); rec.Code != http.StatusOK {
+		t.Fatalf("browse default account = %d %q", rec.Code, rec.Body.String())
+	}
+	// Browse child by fid.
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID)+"&fid=D1", f.cookie, nil)
+	dirs = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &dirs); err != nil || len(dirs) != 1 || dirs[0]["name"] != "剧集" {
+		t.Fatalf("child dirs = %v err=%v", dirs, err)
+	}
+	// Open by path and list empty directory.
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID)+"&path="+url.QueryEscape("/媒体/剧集"), f.cookie, nil)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("browse by path = %d %q", rec.Code, rec.Body.String())
+	}
+	// Missing path and invalid account ids are rejected.
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID)+"&path="+url.QueryEscape("/不存在"), f.cookie, nil); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "目录不存在") {
+		t.Fatalf("missing path = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId=abc", f.cookie, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid accountId = %d", rec.Code)
+	}
+	unlogged, err := f.st.SaveAccount(&Account{Name: "未登录账号"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(unlogged), f.cookie, nil); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "尚未扫码登录") {
+		t.Fatalf("unlogged browse = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Create directory for temp restore path and immediately browse it.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/tianyi/mkdir", f.cookie, map[string]any{
+		"accountId": f.accID, "path": "/媒体", "name": "新目录",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mkdir = %d %q", rec.Code, rec.Body.String())
+	}
+	out := decodeJSON(t, rec)
+	if out["path"] != "/媒体/新目录" || out["id"] == "" {
+		t.Fatalf("mkdir result = %v", out)
+	}
+	if len(f.fake.ensureCalls) == 0 || f.fake.ensureCalls[len(f.fake.ensureCalls)-1] != "/媒体/新目录" {
+		t.Fatalf("ensure dir calls = %v", f.fake.ensureCalls)
+	}
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tianyi/browse?accountId="+itoa64(f.accID)+"&path="+url.QueryEscape("/媒体/新目录"), f.cookie, nil); rec.Code != http.StatusOK {
+		t.Fatalf("browse created dir = %d %q", rec.Code, rec.Body.String())
+	}
+	// Create at root and validate names.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/tianyi/mkdir", f.cookie, map[string]any{
+		"accountId": f.accID, "path": "/", "name": "189pic_emby_temp",
+	})
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["path"] != "/189pic_emby_temp" {
+		t.Fatalf("mkdir at root = %d %q", rec.Code, rec.Body.String())
+	}
+	for _, bad := range []string{"", " ", ".", "..", "a/b", `a\b`} {
+		rec := adminJSON(t, f.handler, http.MethodPost, "/api/tianyi/mkdir", f.cookie, map[string]any{
+			"accountId": f.accID, "path": "/媒体", "name": bad,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad mkdir name %q = %d %q", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/tianyi/mkdir", nil, map[string]any{"accountId": f.accID, "name": "x"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("mkdir without login = %d", rec.Code)
+	}
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/tianyi/mkdir", f.cookie, map[string]any{"accountId": unlogged, "name": "x"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("mkdir unlogged = %d", rec.Code)
+	}
 }
 
 func TestAdminSettingsValidationAndRebuild(t *testing.T) {
