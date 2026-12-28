@@ -18,6 +18,7 @@ jobs:
       - run: go test ./...
       - run: CGO_ENABLED=0 go build -trimpath -o q2tcas .
       - run: CGO_ENABLED=0 go build -trimpath -o 189pic-bench ./cmd/189pic-workbench
+      - run: CGO_ENABLED=0 go build -trimpath -o 189pic-emby ./cmd/189pic-emby
 
   docker:
     runs-on: ubuntu-latest
@@ -38,6 +39,15 @@ jobs:
             port: 19697
             container_port: 9697
             data_dir: /tmp/data-bench
+          - name: emby
+            dockerfile: Dockerfile.emby
+            tag: 189pic-emby:ci
+            port: 19999
+            container_port: 9999
+            second_port: 16666
+            second_container_port: 6666
+            data_dir: /tmp/data-emby
+            strm_dir: /tmp/emby-strm
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -49,14 +59,25 @@ jobs:
           load: true
           tags: ${{ matrix.tag }}
       - name: Smoke test /healthz
+        env:
+          TAG: ${{ matrix.tag }}
+          HOST_PORT: ${{ matrix.port }}
+          CONTAINER_PORT: ${{ matrix.container_port }}
+          SECOND_HOST_PORT: ${{ matrix.second_port }}
+          SECOND_CONTAINER_PORT: ${{ matrix.second_container_port }}
+          DATA_DIR: ${{ matrix.data_dir }}
+          STRM_DIR: ${{ matrix.strm_dir }}
         run: |
-          docker run -d --name smoke \
-            -p ${{ matrix.port }}:${{ matrix.container_port }} \
-            -e DATA_DIR=${{ matrix.data_dir }} \
-            -e PORT=${{ matrix.container_port }} \
-            "${{ matrix.tag }}"
+          args=(-d --name smoke -p "${HOST_PORT}:${CONTAINER_PORT}" -e "DATA_DIR=${DATA_DIR}" -e "PORT=${CONTAINER_PORT}")
+          if [ -n "${SECOND_HOST_PORT:-}" ]; then
+            args+=(-p "${SECOND_HOST_PORT}:${SECOND_CONTAINER_PORT}" -e "EMBY_CLIENT_PORT=${SECOND_CONTAINER_PORT}")
+          fi
+          if [ -n "${STRM_DIR:-}" ]; then
+            args+=(-e "STRM_DIR=${STRM_DIR}")
+          fi
+          docker run "${args[@]}" "${TAG}"
           for i in $(seq 1 20); do
-            if curl -fsS "http://127.0.0.1:${{ matrix.port }}/healthz"; then
+            if curl -fsS "http://127.0.0.1:${HOST_PORT}/healthz" && { [ -z "${SECOND_HOST_PORT:-}" ] || curl -fsS "http://127.0.0.1:${SECOND_HOST_PORT}/healthz"; }; then
               docker rm -f smoke >/dev/null 2>&1 || true
               exit 0
             fi

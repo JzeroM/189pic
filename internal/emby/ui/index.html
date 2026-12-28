@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>189pic emby 模块</title>
+<link rel="stylesheet" href="/style.css?v=1">
+</head>
+<body>
+<div id="loginPage" class="login-wrap">
+  <form id="loginForm" class="card login-card">
+    <h1>189pic emby 模块</h1>
+    <p class="muted">CAS 转 STRM · Emby 302 · 和谐资源留档</p>
+    <label class="field"><span>管理密码</span><input id="loginPassword" type="password" autocomplete="current-password" required></label>
+    <p id="loginError" class="error-text"></p>
+    <button class="btn primary" type="submit">登录</button>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div><b>189pic emby 模块</b><span id="portInfo" class="muted small"></span></div>
+    <nav id="tabs">
+      <button class="tab active" data-tab="status">状态</button>
+      <button class="tab" data-tab="accounts">天翼账号</button>
+      <button class="tab" data-tab="roots">监控目录</button>
+      <button class="tab" data-tab="settings">设置</button>
+      <button class="tab" data-tab="resources">资源 / STRM</button>
+      <button class="tab" data-tab="blocked">和谐资源</button>
+    </nav>
+    <button id="logoutBtn" class="btn ghost small" type="button">退出</button>
+  </header>
+  <main class="wrap">
+    <section id="tab-status" class="tab-panel active">
+      <div class="section-head"><div><h2>运行状态</h2><p class="muted">扫描调度、限流预算与资源统计</p></div><div class="row"><button id="scanNowBtn" class="btn primary" type="button">立即扫描</button><button id="scanPauseBtn" class="btn ghost" type="button">暂停扫描</button><button id="scanResumeBtn" class="btn ghost" type="button">继续扫描</button></div></div>
+      <div id="statusCards" class="cards"></div>
+      <div id="statusJson" class="card muted small mono"></div>
+    </section>
+
+    <section id="tab-accounts" class="tab-panel">
+      <div class="section-head"><div><h2>天翼账号</h2><p class="muted">仅保存在 emby 模块本地，使用天翼云盘 App 扫码登录</p></div></div>
+      <form id="accountForm" class="card form-grid">
+        <input id="accountId" type="hidden">
+        <label class="field"><span>账号名称</span><input id="accountName" required placeholder="例如：天翼主号"></label>
+        <label class="field"><span>备注</span><input id="accountRemark" placeholder="可选"></label>
+        <div class="row span2"><button id="accountSaveBtn" class="btn primary" type="submit">保存账号</button><button id="accountResetBtn" class="btn ghost" type="button">清空 / 新增</button></div>
+      </form>
+      <div id="accountsList" class="cards"></div>
+    </section>
+
+    <section id="tab-roots" class="tab-panel">
+      <div class="section-head"><div><h2>监控目录</h2><p class="muted">扫描指定天翼目录内的 .cas，并映射到本地 STRM 目录</p></div></div>
+      <form id="rootForm" class="card form-grid">
+        <input id="rootId" type="hidden">
+        <label class="field"><span>天翼账号</span><select id="rootAccount"></select></label>
+        <label class="field"><span>名称</span><input id="rootName" placeholder="默认取目录名"></label>
+        <label class="field"><span>天翼远程路径</span><input id="rootRemotePath" required placeholder="/媒体/剧集"></label>
+        <label class="field"><span>本地 STRM 子目录（可选）</span><input id="rootLocalSubdir" placeholder="默认等于远程目录名"></label>
+        <label class="field span2"><span>排除子路径（换行或逗号分隔）</span><input id="rootExclude" placeholder="/媒体/剧集/临时"></label>
+        <label class="check span2"><input id="rootEnabled" type="checkbox" checked><span>启用监控</span></label>
+        <div class="row span2"><button class="btn primary" type="submit">保存监控目录</button><button id="rootResetBtn" class="btn ghost" type="button">清空 / 新增</button></div>
+      </form>
+      <div id="rootsList" class="cards"></div>
+    </section>
+
+    <section id="tab-settings" class="tab-panel">
+      <div class="section-head"><div><h2>设置</h2><p class="muted">模块地址必须填写完整 http:// 或 https:// 地址，并用于生成 STRM</p></div><button id="embyTestBtn" class="btn ghost" type="button">测试 Emby 连接</button></div>
+      <form id="settingsForm" class="card form-grid">
+        <label class="field span2"><span>模块访问地址（STRM 内容基址，必须完整 http:// 或 https://）</span><input id="setPlayBase" required placeholder="http://192.168.1.10:9999"><span class="muted small" id="ipHints"></span></label>
+        <label class="field"><span>Emby 后端地址（6666 反代目标）</span><input id="setBackend" placeholder="http://127.0.0.1:8096"></label>
+        <label class="field"><span>Emby API Key（可选，自动刷新/媒体项查询兜底）</span><input id="setEmbyKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearEmbyKey" type="checkbox"><span>清除已有 API Key</span></label></label>
+        <label class="field"><span>天翼临时还原目录</span><input id="setTempDir" required placeholder="/189pic_emby_temp"></label>
+        <label class="field"><span>本地 STRM 输出目录</span><input id="setStrmDir" readonly></label>
+        <label class="field"><span>扫描间隔（分钟）</span><input id="setScanInterval" type="number" min="1"></label>
+        <label class="field"><span>请求最小间隔（毫秒）</span><input id="setReqInterval" type="number" min="0"></label>
+        <label class="field"><span>每轮最大目录数</span><input id="setMaxDirs" type="number" min="1"></label>
+        <label class="field"><span>每轮最大请求数</span><input id="setMaxReqs" type="number" min="1"></label>
+        <label class="field"><span>每轮最大耗时（秒）</span><input id="setMaxSeconds" type="number" min="10"></label>
+        <label class="field"><span>天翼额外直链域名（可选，逗号分隔）</span><input id="setTianyiHosts"></label>
+        <label class="field span2"><span>Emby 媒体库路径映射（每行：Emby 路径=本地 STRM 路径）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media/电影=./emby-strm/root/电影"></textarea></label>
+        <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描有变化后自动刷新 Emby 媒体库</span></label>
+        <label class="check"><input id="setStrictHost" type="checkbox"><span>严格限制天翼直链域名</span></label>
+        <div class="row span2"><button class="btn primary" type="submit">保存设置</button></div>
+      </form>
+    </section>
+
+    <section id="tab-resources" class="tab-panel">
+      <div class="section-head"><div><h2>资源 / STRM</h2><p class="muted">删除 CAS / STRM 仅允许手动操作；扫描不会自动删除任何文件或目录</p></div><button id="reloadResourcesBtn" class="btn ghost" type="button">刷新</button></div>
+      <div class="table-wrap card"><table id="resourcesTable"><thead><tr><th>目标文件</th><th>状态</th><th>有效分片</th><th>CAS 路径</th><th>STRM 路径</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <section id="tab-blocked" class="tab-panel">
+      <div class="section-head"><div><h2>和谐资源</h2><p class="muted">播放时云端实体数据不存在才自动留档；可手动重新检测或手动删除 CAS / STRM</p></div></div>
+      <div class="table-wrap card"><table id="blockedTable"><thead><tr><th>目标文件</th><th>失败原因</th><th>尝试</th><th>CAS 路径</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+    </section>
+  </main>
+</div>
+
+<div id="qrModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="qrTitle">天翼账号扫码登录</h3><button type="button" class="icon-btn" id="qrCloseBtn">×</button></div>
+    <div class="modal-body qr-body">
+      <img id="qrImg" alt="登录二维码">
+      <p id="qrStatus" class="muted">正在获取二维码…</p>
+      <p id="qrError" class="error-text"></p>
+    </div>
+    <div class="modal-foot"><button type="button" id="qrRefreshBtn" class="btn ghost">刷新二维码</button><button type="button" id="qrDoneBtn" class="btn primary">关闭</button></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js?v=1"></script>
+</body>
+</html>

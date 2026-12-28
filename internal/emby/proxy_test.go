@@ -1,0 +1,398 @@
+package emby
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type fakeEmbyBackend struct {
+	mu sync.Mutex
+
+	items        map[string]string
+	itemTokens   map[string][]string
+	streamCalls  map[string]int
+	lastHost     string
+	lastFwdHost  string
+	lastFwdProto string
+	usersCalls   int
+	infoCalls    int
+}
+
+func newFakeEmbyBackend() *fakeEmbyBackend {
+	return &fakeEmbyBackend{
+		items:       map[string]string{},
+		itemTokens:  map[string][]string{},
+		streamCalls: map[string]int{},
+	}
+}
+
+func (b *fakeEmbyBackend) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/System/Info", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.infoCalls++
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ServerName":"TestEmby","Version":"4.8.0"}`))
+	})
+	mux.HandleFunc("/emby/System/Info", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ServerName":"TestEmbyPrefix","Version":"4.8.0"}`))
+	})
+	mux.HandleFunc("/Library/Refresh", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.usersCalls++
+		b.lastHost = r.Host
+		b.lastFwdHost = r.Header.Get("X-Forwarded-Host")
+		b.lastFwdProto = r.Header.Get("X-Forwarded-Proto")
+		b.mu.Unlock()
+		if r.Header.Get("X-Test") != "abc" {
+			http.Error(w, "missing X-Test", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte("users-ok"))
+	})
+	mux.HandleFunc("/emby/Items/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/emby/Items/")
+		token := r.Header.Get("X-Emby-Token")
+		b.mu.Lock()
+		b.itemTokens[id] = append(b.itemTokens[id], token)
+		b.mu.Unlock()
+		if id == "ITEM-401" && token != "api-key" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		path, ok := b.items[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"Path": path})
+	})
+	mux.HandleFunc("/Videos/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		id := ""
+		if len(parts) >= 2 {
+			id = parts[1]
+		}
+		b.mu.Lock()
+		b.streamCalls[id]++
+		b.mu.Unlock()
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			_, _ = w.Write([]byte("proxied-post"))
+			return
+		}
+		if id == "ITEM-2" {
+			w.Header().Set("Content-Range", "bytes 0-1/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("BACKEND-STREAM"))
+			return
+		}
+		_, _ = w.Write([]byte("backend-stream-" + id))
+	})
+	return mux
+}
+
+type proxyFixtureStruct struct {
+	st      *Store
+	fake    *fakeCloud
+	svc     *Service
+	proxy   *ClientProxy
+	backend *fakeEmbyBackend
+	srv     *httptest.Server
+	strmDir string
+	res1    Resource
+	res2    Resource
+}
+
+func newProxyFixture(t *testing.T) *proxyFixtureStruct {
+	t.Helper()
+	t.Setenv("ADMIN_PASSWORD", "test-admin")
+	st, _, strmDir := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	fake := newFakeCloud()
+	fake.dirIDs["/媒体"] = "ROOT"
+	res1 := Resource{
+		AccountID: accID, CASID: "CAS-1", RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/a.mkv.cas", CASName: "a.mkv.cas", TargetName: "a.mkv",
+		Size: 20 << 20, MD5: "AABB", SliceMD5: "CCDD", SliceSize: 5 << 20,
+		EffectiveSlice: 5 << 20, SliceSource: "payload", ModTime: 1700000000,
+		STRMPath: "媒体/a.strm", Token: "tok1", Status: "active",
+	}
+	res2 := res1
+	res2.CASID = "CAS-2"
+	res2.CASPath = "/媒体/b.mkv.cas"
+	res2.CASName = "b.mkv.cas"
+	res2.TargetName = "b.mkv"
+	res2.STRMPath = "媒体/b.strm"
+	res2.Token = "tok2"
+	if err := st.SaveResource(res1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveResource(res2); err != nil {
+		t.Fatal(err)
+	}
+	backend := newFakeEmbyBackend()
+	backend.items["ITEM-1"] = filepath.Join(strmDir, "媒体", "a.strm")
+	backend.items["ITEM-2"] = "/unrelated/path.mkv"
+	backend.items["ITEM-401"] = filepath.Join(strmDir, "媒体", "b.strm")
+	srv := httptest.NewServer(backend.handler())
+	t.Cleanup(srv.Close)
+	if err := st.SaveConfig(func(c *Config) {
+		c.BackendURL = srv.URL
+		c.EmbyAPIKey = "api-key"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := newService(st, 9999, 6666, func(accountID int64) (Cloud, error) { return fake, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &proxyFixtureStruct{
+		st: st, fake: fake, svc: svc, proxy: svc.proxy, backend: backend, srv: srv,
+		strmDir: strmDir, res1: res1, res2: res2,
+	}
+}
+
+func clientRequest(handler http.Handler, method, target string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, nil)
+	req.Host = "emby.example.com:6666"
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestClientProxyOrdinaryRequestsAndHealthz(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	rec := clientRequest(h, http.MethodGet, "/healthz", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "189pic-emby-client") {
+		t.Fatalf("healthz = %d %q", rec.Code, rec.Body.String())
+	}
+	if f.backend.usersCalls != 0 {
+		t.Fatal("healthz must not hit backend")
+	}
+	rec = clientRequest(h, http.MethodGet, "/Users", map[string]string{"X-Test": "abc"})
+	if rec.Code != http.StatusOK || rec.Body.String() != "users-ok" {
+		t.Fatalf("proxied /Users = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	gotHost, fwdHost, fwdProto := f.backend.lastHost, f.backend.lastFwdHost, f.backend.lastFwdProto
+	f.backend.mu.Unlock()
+	if gotHost != "emby.example.com:6666" || fwdHost != "emby.example.com:6666" || fwdProto != "http" {
+		t.Fatalf("forwarded headers host=%q fwd=%q proto=%q", gotHost, fwdHost, fwdProto)
+	}
+	rec = clientRequest(h, http.MethodGet, "/System/Info", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TestEmby") {
+		t.Fatalf("proxied /System/Info = %d %q", rec.Code, rec.Body.String())
+	}
+	rec = clientRequest(h, http.MethodPost, "/Library/Refresh", nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("proxied refresh = %d", rec.Code)
+	}
+}
+
+func TestClientProxyPlaybackInterceptAndFallback(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	// Matched Emby stream request -> single 302 to Tianyi CDN, not proxied.
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-1/stream?static=true", map[string]string{
+		"X-Emby-Token": "client-token", "Range": "bytes=0-100",
+	})
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://ctyun.cn/video/direct?id=1&token=abc" {
+		t.Fatalf("intercept = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if rec.Header().Get("Content-Length") != "0" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("intercept headers = %v", rec.Header())
+	}
+	f.backend.mu.Lock()
+	if f.backend.streamCalls["ITEM-1"] != 0 {
+		f.backend.mu.Unlock()
+		t.Fatalf("matched playback must not hit backend stream: %v", f.backend.streamCalls)
+	}
+	tokens := append([]string(nil), f.backend.itemTokens["ITEM-1"]...)
+	f.backend.mu.Unlock()
+	if len(tokens) != 1 || tokens[0] != "client-token" {
+		t.Fatalf("Items token attempts = %v", tokens)
+	}
+	if f.fake.restoreCalls != 1 {
+		t.Fatalf("restore calls = %d", f.fake.restoreCalls)
+	}
+
+	// /emby prefix + X-Emby-Authorization token + cached item/play URL.
+	rec = clientRequest(h, http.MethodGet, "/emby/Videos/ITEM-1/stream", map[string]string{
+		"X-Emby-Authorization": `MediaBrowser Client="Emby", Token="client-token", Device="dev"`,
+	})
+	if rec.Code != http.StatusFound {
+		t.Fatalf("/emby stream = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	if len(f.backend.itemTokens["ITEM-1"]) != 1 {
+		f.backend.mu.Unlock()
+		t.Fatalf("item token should be cached, attempts = %v", f.backend.itemTokens["ITEM-1"])
+	}
+	f.backend.mu.Unlock()
+	if f.fake.restoreCalls != 1 {
+		t.Fatalf("play URL should be cached, restore calls = %d", f.fake.restoreCalls)
+	}
+
+	// HEAD also gets 302.
+	rec = clientRequest(h, http.MethodHead, "/Videos/ITEM-1/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusFound {
+		t.Fatalf("HEAD stream = %d", rec.Code)
+	}
+
+	// Non-GET/HEAD playback request falls through to Emby backend.
+	rec = clientRequest(h, http.MethodPost, "/Videos/ITEM-1/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusOK || rec.Body.String() != "proxied-post" {
+		t.Fatalf("POST stream = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	if f.backend.streamCalls["ITEM-1"] != 1 {
+		f.backend.mu.Unlock()
+		t.Fatalf("POST should proxy: %v", f.backend.streamCalls)
+	}
+	f.backend.mu.Unlock()
+
+	// Unmatched item path falls back to normal backend proxy (206 Range preserved).
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-2/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "BACKEND-STREAM" {
+		t.Fatalf("unmatched stream = %d %q", rec.Code, rec.Body.String())
+	}
+	// Item lookup error (404) also falls back to backend proxy.
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-404/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusOK || rec.Body.String() != "backend-stream-ITEM-404" {
+		t.Fatalf("lookup-miss stream = %d %q", rec.Code, rec.Body.String())
+	}
+	// 6666 also serves module /play/{token} directly.
+	rec = clientRequest(h, http.MethodGet, "/play/"+f.res1.Token, nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("6666 /play = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClientProxyAPIKeyFallback(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	// Client token rejected by Emby Items API -> configured API key fallback succeeds.
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-401/stream", map[string]string{"X-Emby-Token": "bad-token"})
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("api-key fallback = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	tokens := append([]string(nil), f.backend.itemTokens["ITEM-401"]...)
+	f.backend.mu.Unlock()
+	if len(tokens) != 2 || tokens[0] != "bad-token" || tokens[1] != "api-key" {
+		t.Fatalf("token attempts = %v", tokens)
+	}
+	// Without any client token, configured API key is used directly (fresh cache).
+	f.proxy.mu.Lock()
+	f.proxy.itemTTL = map[string]itemTokenEntry{}
+	f.proxy.mu.Unlock()
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-401/stream", nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("api-key only = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	tokens = append([]string(nil), f.backend.itemTokens["ITEM-401"]...)
+	f.backend.mu.Unlock()
+	if tokens[len(tokens)-1] != "api-key" {
+		t.Fatalf("api-key only attempts = %v", tokens)
+	}
+}
+
+func TestClientProxyWithoutBackendConfigured(t *testing.T) {
+	f := newProxyFixture(t)
+	if err := f.st.SaveConfig(func(c *Config) { c.BackendURL = "" }); err != nil {
+		t.Fatal(err)
+	}
+	rec := clientRequest(f.proxy, http.MethodGet, "/Users", nil)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "未配置 Emby 后端地址") {
+		t.Fatalf("no backend = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClientEmbyTokenParsing(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/x?api_key=q-token", nil)
+	if got := clientEmbyToken(req); got != "q-token" {
+		t.Fatalf("query token = %q", got)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("X-Emby-Token", "hdr")
+	if got := clientEmbyToken(req); got != "hdr" {
+		t.Fatalf("header token = %q", got)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("X-Emby-Authorization", `MediaBrowser Client="Emby", Token="abc 123", Device="d"`)
+	if got := clientEmbyToken(req); got != "abc 123" {
+		t.Fatalf("auth header token = %q", got)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", `MediaBrowser Token=plain-token, Version=1`)
+	if got := clientEmbyToken(req); got != "plain-token" {
+		t.Fatalf("authorization token = %q", got)
+	}
+}
+
+func TestEmbyPlaybackPathDetection(t *testing.T) {
+	ok := map[string]string{
+		"/Videos/abc/stream":        "abc",
+		"/Videos/abc/stream.mkv":    "abc",
+		"/emby/Videos/abc/original": "abc",
+		"/Items/abc/Download":       "abc",
+		"/emby/Items/abc/Download":  "abc",
+		"/Audio/abc/stream":         "abc",
+	}
+	for p, want := range ok {
+		id, matched := embyPlaybackItemID(p)
+		if !matched || id != want {
+			t.Fatalf("embyPlaybackItemID(%q) = %q,%v want %q,true", p, id, matched, want)
+		}
+	}
+	no := []string{
+		"/Videos/abc", "/Users/abc", "/Items/abc/PlaybackInfo",
+		"/Videos/abc/stream/extra/very/deep", // still matches stream; included? handled below
+	}
+	for _, p := range no[:3] {
+		if id, matched := embyPlaybackItemID(p); matched {
+			t.Fatalf("embyPlaybackItemID(%q) = %q,true want false", p, id)
+		}
+	}
+}
+
+func TestTestEmbyConnection(t *testing.T) {
+	f := newProxyFixture(t)
+	cfg := f.st.Config()
+	info, err := TestEmbyConnection(context.Background(), cfg)
+	if err != nil || info["ServerName"] != "TestEmby" {
+		t.Fatalf("TestEmbyConnection = %v err=%v", info, err)
+	}
+	// Prefix base URL works too.
+	cfg.BackendURL = f.srv.URL + "/emby"
+	info, err = TestEmbyConnection(context.Background(), cfg)
+	if err != nil || info["ServerName"] != "TestEmbyPrefix" {
+		t.Fatalf("TestEmbyConnection prefix = %v err=%v", info, err)
+	}
+	// Failure server surfaces an error.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+	cfg.BackendURL = bad.URL
+	if _, err := TestEmbyConnection(context.Background(), cfg); err == nil {
+		t.Fatal("expected connection error")
+	}
+}

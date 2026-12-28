@@ -34,3 +34,30 @@ services:
       # 可选：首次启动写入 TMDB 配置
       # - TMDB_API_KEY=
       # - TMDB_PROXY=
+
+  189pic-emby:
+    image: miuior/189pic_emby:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.emby
+    container_name: 189pic-emby
+    restart: unless-stopped
+    ports:
+      - "9999:9999"
+      - "6666:6666"
+    volumes:
+      - ./data-emby:/data-emby
+      - ./emby-strm:/emby-strm
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/data-emby
+      - STRM_DIR=/emby-strm
+      - PORT=9999
+      - EMBY_CLIENT_PORT=6666
+      - ADMIN_PASSWORD=admin
+      # 请改成 Emby 可访问的模块地址，例如 http://192.168.1.10:9999
+      - EMBY_PLAY_BASE_URL=${EMBY_PLAY_BASE_URL:-http://127.0.0.1:9999}
+      # Emby 在宿主机时用 host.docker.internal；如在同一 Compose 网络改为 http://<服务名>:8096
+      - EMBY_BACKEND_URL=${EMBY_BACKEND_URL:-http://host.docker.internal:8096}

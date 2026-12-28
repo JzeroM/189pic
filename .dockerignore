@@ -3,6 +3,8 @@
 data
 data-share
 data-bench
+data-emby
+emby-strm
 data.db
 *.db
 *.db-wal
@@ -10,6 +12,7 @@ data.db
 q2tcas
 189pic-transfer
 189pic-bench
+189pic-emby
 .local-bin
 *.log
 .clawbench

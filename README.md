@@ -1,19 +1,21 @@
-# 189pic · 传输模块与工作台
+# 189pic · 传输模块、工作台与 emby 模块
 
 [![CI](https://github.com/JzeroM/189pic/actions/workflows/ci.yml/badge.svg)](https://github.com/JzeroM/189pic/actions/workflows/ci.yml)
 [![Release](https://github.com/JzeroM/189pic/actions/workflows/release.yml/badge.svg)](https://github.com/JzeroM/189pic/actions/workflows/release.yml)
 [![Docker Pulls Transfer](https://img.shields.io/docker/pulls/miuior/189pic_transfer)](https://hub.docker.com/r/miuior/189pic_transfer)
 [![Docker Pulls Bench](https://img.shields.io/docker/pulls/miuior/189pic_bench)](https://hub.docker.com/r/miuior/189pic_bench)
+[![Docker Pulls Emby](https://img.shields.io/docker/pulls/miuior/189pic_emby)](https://hub.docker.com/r/miuior/189pic_emby)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-189pic 包含两个可独立部署的 Go 服务，均有内置 Web 控制台和 Docker 双架构镜像（`linux/amd64` / `linux/arm64`）：
+189pic 包含三个可独立部署的 Go 服务，均有内置 Web 控制台和 Docker 双架构镜像（`linux/amd64` / `linux/arm64`）：
 
-| 模块 | Docker 镜像 | 默认端口 | 容器数据目录 | 作用 |
+| 模块 | Docker 镜像 | 默认端口 | 数据目录 | 作用 |
 | --- | --- | --- | --- | --- |
 | 传输模块 | `miuior/189pic_transfer` | `9696` | `/data`（挂载 `./data:/data`） | 把夸克网盘视频同步到天翼云盘，生成 `.cas` 元数据并安全清理源文件 |
 | 工作台 | `miuior/189pic_bench` | `9697` | `/data-bench`（挂载 `./data-bench:/data-bench`） | 管理多个传输节点、传输任务、转存追更、TMDB 追更、模板社区、账号与重复优先级 |
+| emby 模块 | `miuior/189pic_emby` | 管理/STRM `9999`，Emby 客户端 `6666` | `/data-emby`、`/emby-strm`（挂载 `./data-emby:/data-emby`、`./emby-strm:/emby-strm`） | 监控天翼 `.cas` 生成 STRM，提供 Emby 客户端反代、播放 302 与和谐资源留档 |
 
-两个镜像完全独立：可以只部署传输模块、只部署工作台，或分别部署在不同设备/VPS 上组合使用。工作台通过传输模块的集成接口连接节点，不共享数据库。
+三个镜像完全独立：可以只部署其中一个，或分别部署在不同设备/VPS 上组合使用。工作台通过传输模块的集成接口连接节点，不共享数据库；emby 模块同样使用独立数据库和独立天翼账号。
 
 > 原镜像 `miuior/189pic` 已更名为 `miuior/189pic_transfer`，旧镜像不再更新。
 
@@ -49,9 +51,17 @@
 - **备份还原**：导出/导入完整工作台数据库备份，支持 WebDAV 定时同步到所选目录。
 - **界面体验**：明暗主题、移动端适配、统一弹窗层级（Esc/遮罩只关最上层）、目录选择器新建文件夹置顶。
 
+### emby 模块 `189pic_emby`
+
+- **CAS 扫描与 STRM**：独立天翼账号扫码登录；按监控目录增量扫描 `.cas`，生成 `<本地子目录>/<视频名>.strm`，兼容新旧 CAS（旧 CAS 回退 `cas.SliceSize(size)`，新 CAS 严格使用载荷 `slice_size`）；扫描只新增/更新/标记缺失，绝不自动删除天翼文件、目录或本地 STRM。
+- **播放 302 与临时还原**：`9999` 提供管理页面与 STRM 内容地址 `/play/{token}`；播放时在可配置固定天翼临时目录中以唯一临时名秒传还原视频，取最终天翼直链后仅按临时 fileId 删除还原实体，保留 `.cas`；同一 CAS 并发播放单飞合并、直链短缓存 90 秒。
+- **Emby 客户端反代**：`6666` 作为 Emby 客户端入口，普通请求反代至 Emby 服务器 `8096`（不占用 8096）；拦截 `/Videos/{id}/stream` 等播放请求，经客户端 Token 或 API Key 查询 Emby Item Path 并映射 STRM/CAS 后直接 302 到天翼 CDN，未匹配则回退正常反代。
+- **和谐资源留档**：仅确定性原因（如 `fileDataExists != 1`）自动进入「和谐资源」，临时错误不归档；支持手动重新检测、手动删除 CAS、手动删除 STRM。
+- **风控规避**：目录/文件快照持久化、目录级 diff、失败不更新、缺失只标记、目录/请求/耗时预算断点续扫、串行限流、429 退避、冷热优先级；支持扫描变化后自动刷新 Emby 媒体库。
+
 ---
 
-## 部署：双镜像独立部署
+## 部署：Docker 镜像独立部署
 
 ### 1. 单独部署传输模块 `miuior/189pic_transfer`
 
@@ -140,22 +150,89 @@ docker compose -f docker-compose.bench.yml up -d
 - 配置、追更任务、模板、本地夸克账号、传输节点、备份均在 `./data-bench`（容器内 `/data-bench`）。
 - 部署后进入「传输节点」添加各 VPS 传输模块地址和集成 Token；转存追更不依赖节点在线。
 
-### 3. 同一台设备同时部署两个模块（可选）
-
-仓库根目录的 `docker-compose.yml` 提供两个独立服务，可整体启动或只启动其中一个：
+### 3. 单独部署 emby 模块 `miuior/189pic_emby`
 
 ```bash
-docker compose up -d                      # 两个都启动
-docker compose up -d 189pic-transfer      # 只启动传输模块
-docker compose up -d 189pic-bench         # 只启动工作台
+docker run -d --restart unless-stopped \
+  --name 189pic-emby \
+  --add-host=host.docker.internal:host-gateway \
+  -p 9999:9999 \
+  -p 6666:6666 \
+  -v "$PWD/data-emby:/data-emby" \
+  -v "$PWD/emby-strm:/emby-strm" \
+  -e TZ=Asia/Shanghai \
+  -e DATA_DIR=/data-emby \
+  -e STRM_DIR=/emby-strm \
+  -e PORT=9999 \
+  -e EMBY_CLIENT_PORT=6666 \
+  -e ADMIN_PASSWORD=admin \
+  -e EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 \
+  -e EMBY_BACKEND_URL=http://host.docker.internal:8096 \
+  miuior/189pic_emby:latest
 ```
 
-两个服务仍使用各自镜像、端口与数据卷：
+只包含 emby 模块的 Compose 文件：
+
+```yaml
+# docker-compose.emby.yml
+services:
+  189pic-emby:
+    image: miuior/189pic_emby:latest
+    container_name: 189pic-emby
+    restart: unless-stopped
+    ports:
+      - "9999:9999"
+      - "6666:6666"
+    volumes:
+      - ./data-emby:/data-emby
+      - ./emby-strm:/emby-strm
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/data-emby
+      - STRM_DIR=/emby-strm
+      - PORT=9999
+      - EMBY_CLIENT_PORT=6666
+      - ADMIN_PASSWORD=admin
+      # 请改成 Emby 可访问的模块地址，例如 http://192.168.1.10:9999
+      - EMBY_PLAY_BASE_URL=http://192.168.1.10:9999
+      # Emby 在宿主机时用 host.docker.internal；如在同一 Compose 网络改为 http://<emby服务名>:8096
+      - EMBY_BACKEND_URL=http://host.docker.internal:8096
+```
+
+```bash
+docker compose -f docker-compose.emby.yml up -d
+```
+
+- 管理页面：`http://设备IP:9999`，默认密码 `admin`。
+- Emby 客户端入口：`http://设备IP:6666`；Emby 服务器仍监听自己的 `8096` 端口，emby 模块不占用 `8096`。
+- 配置、账号、扫描快照与留档在 `./data-emby`（容器内 `/data-emby`）；生成的 STRM 在 `./emby-strm`（容器内 `/emby-strm`）。
+- **Emby 服务器需要能读取同一份 STRM 目录**：把宿主机 `./emby-strm` 也挂载给 Emby；如果 Emby 容器内看到的路径不是 `/emby-strm`，在 emby 模块「设置 → Emby 媒体库路径映射」填写对应关系，例如 `/mnt/emby-strm=/emby-strm`。
+- **`EMBY_PLAY_BASE_URL` 必须是 Emby/客户端可访问的完整模块地址**（`http://` 或 `https://` 开头），不能写容器内 `127.0.0.1:9999`；也可以在启动后到页面「设置」修改，保存后会自动重建已有 STRM。
+- **`EMBY_BACKEND_URL` 是 Emby 后端反代目标**：Emby 在宿主机时用 `http://host.docker.internal:8096`（需 `--add-host=host.docker.internal:host-gateway`）；Emby 与 emby 模块在同一 Docker 网络时用 `http://<emby服务名>:8096`；容器内不能用 `127.0.0.1:8096` 访问另一个容器或宿主机 Emby。
+- 天翼账号扫码、监控目录、天翼临时目录、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
+
+### 4. 同一台设备同时部署三个模块（可选）
+
+仓库根目录的 `docker-compose.yml` 提供三个独立服务，可整体启动或只启动其中一个：
+
+```bash
+docker compose up -d                      # 三个都启动
+docker compose up -d 189pic-transfer      # 只启动传输模块
+docker compose up -d 189pic-bench         # 只启动工作台
+docker compose up -d 189pic-emby          # 只启动 emby 模块
+```
+
+三个服务仍使用各自镜像、端口与数据卷：
 
 - `189pic-transfer`：`miuior/189pic_transfer:latest`，`9696:9696`，`./data:/data`
 - `189pic-bench`：`miuior/189pic_bench:latest`，`9697:9697`，`./data-bench:/data-bench`
+- `189pic-emby`：`miuior/189pic_emby:latest`，`9999:9999` 与 `6666:6666`，`./data-emby:/data-emby` 与 `./emby-strm:/emby-strm`
 
-### 4. 本地构建运行
+启动前可通过 `.env` 或环境变量设置 `EMBY_PLAY_BASE_URL`、`EMBY_BACKEND_URL`；未设置时 Compose 默认分别为 `http://127.0.0.1:9999` 与 `http://host.docker.internal:8096`，请按上面说明改成实际可达地址，或在页面「设置」中修改。
+
+### 5. 本地构建运行
 
 需要 Go 1.26+：
 
@@ -169,6 +246,12 @@ DATA_DIR=./data PORT=9696 ADMIN_PASSWORD=admin ./189pic-transfer
 # 工作台
 CGO_ENABLED=0 go build -o 189pic-bench ./cmd/189pic-workbench
 DATA_DIR=./data-bench PORT=9697 ADMIN_PASSWORD=admin ./189pic-bench
+
+# emby 模块
+CGO_ENABLED=0 go build -o 189pic-emby ./cmd/189pic-emby
+DATA_DIR=./data-emby STRM_DIR=./emby-strm ADMIN_PASSWORD=admin \
+EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 EMBY_BACKEND_URL=http://127.0.0.1:8096 \
+./189pic-emby
 ```
 
 ### 环境变量
@@ -202,6 +285,23 @@ DATA_DIR=./data-bench PORT=9697 ADMIN_PASSWORD=admin ./189pic-bench
 | `TMDB_PROXY` | 空 | 仅在尚未配置时写入初始 TMDB 代理 |
 
 > 传输性能参数推荐在工作台「传输节点 → 传输与性能」按节点配置，修改后立即同步节点。
+
+**emby 模块**
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATA_DIR` | `./data-emby`（容器 `/data-emby`） | 独立 SQLite 数据库目录 |
+| `STRM_DIR` | `./emby-strm`（容器 `/emby-strm`） | 生成 STRM 的本地根目录，需让 Emby 服务器可读取 |
+| `EMBY_ADMIN_PORT` / `PORT` | `9999` | 管理页面、STRM 内容与播放 302 端口 |
+| `EMBY_CLIENT_PORT` | `6666` | Emby 客户端入口与播放反代端口 |
+| `ADMIN_PASSWORD` | `admin` | 仅首次初始化时写入数据库 |
+| `EMBY_PLAY_BASE_URL` | 空（默认 `http://127.0.0.1:9999`） | 写入 STRM 的模块访问基址，必须是完整 `http://` 或 `https://` 地址（支持域名、公网/内网 IP、显式/默认端口与路径前缀），修改后自动重建已有 STRM；Docker 中需填写 Emby/客户端可访问的宿主机地址或域名 |
+| `EMBY_BACKEND_URL` | `http://127.0.0.1:8096` | 6666 反代目标 Emby 服务器地址，不占用 8096 端口；Docker 中按上述网络说明填写宿主机或同一网络内的 Emby 地址 |
+| `TZ` | 容器 `Asia/Shanghai` | 调度与显示时区 |
+
+- Emby 客户端填写 `http://<Emby地址>:6666`；STRM 内播放地址使用「模块访问地址 + `/play/<token>`」。
+- 天翼账号、监控目录、临时还原目录、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
+- Emby 容器内 STRM 挂载路径与 `/emby-strm` 不一致时，通过页面「设置 → Emby 媒体库路径映射」配置，例如 `/mnt/emby-strm=/emby-strm`。
 
 ---
 
@@ -339,6 +439,7 @@ go vet ./...
 go test ./... -count=1
 go build -o 189pic-transfer .
 go build -o 189pic-bench ./cmd/189pic-workbench
+go build -o 189pic-emby ./cmd/189pic-emby
 ```
 
 ```
@@ -351,16 +452,18 @@ internal/backup     全量备份/还原、WebDAV 客户端、定时同步与目�
 internal/share      转存追更引擎、进度、门控清理调度
 internal/shareweb   工作台 HTTP API + 内嵌 Web 控制台
 internal/web        传输模块 HTTP API + 内嵌 Web 控制台
+internal/emby       emby 模块：天翼 CAS 扫描、STRM 生成、播放 302 与 Emby 反代
 internal/syncer     传输引擎：扫描、下载、上传、CAS、删除、调度、断点续传
 docs/               实现细节、CAS 兼容与模板语法文档
 ```
 
-- CI 工作流测试全量 Go 代码并分别构建、烟测两个 Docker 镜像。
+- CI 工作流测试全量 Go 代码并分别构建、烟测三个 Docker 镜像。
 - Release 工作流在推送 `v*` 标签时分别构建并推送双架构镜像：
   - `miuior/189pic_transfer`
   - `miuior/189pic_bench`
+  - `miuior/189pic_emby`
 - 每个镜像标签：`latest`、`vX.Y.Z`、`sha-<短提交>`。
-- 使用仓库 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（需对上述两个 Docker Hub 仓库有写权限）。
+- 使用仓库 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（需对上述三个 Docker Hub 仓库有写权限）。
 
 ---
 

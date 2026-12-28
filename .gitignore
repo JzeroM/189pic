@@ -10,3 +10,5 @@
 .local-bin/
 /data-share/
 /data-bench/
+/data-emby/
+/emby-strm/

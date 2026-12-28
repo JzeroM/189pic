@@ -59,6 +59,11 @@ jobs:
             dockerfile: Dockerfile.bench
             title: 189pic Bench
             description: 189pic 工作台：传输节点管理、转存追更、模板社区与账号管理
+          - label: emby
+            image: miuior/189pic_emby
+            dockerfile: Dockerfile.emby
+            title: 189pic Emby
+            description: 189pic emby 模块：天翼 CAS 扫描、STRM 生成与 Emby 302 播放代理
     steps:
       - uses: actions/checkout@v4
 

@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.27-alpine AS build
+ARG GOPROXY=https://goproxy.cn,direct
+ARG VERSION=dev
+ENV CGO_ENABLED=0 GOPROXY=${GOPROXY}
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/189pic-emby ./cmd/189pic-emby
+
+FROM alpine:3.20
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="189pic Emby" \
+      org.opencontainers.image.description="189pic emby 模块：天翼 CAS 扫描、STRM 生成与 Emby 302 播放代理" \
+      org.opencontainers.image.url="https://github.com/JzeroM/189pic" \
+      org.opencontainers.image.source="https://github.com/JzeroM/189pic" \
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      org.opencontainers.image.version="${VERSION}"
+RUN apk add --no-cache ca-certificates tzdata
+ENV DATA_DIR=/data-emby \
+    STRM_DIR=/emby-strm \
+    PORT=9999 \
+    EMBY_CLIENT_PORT=6666 \
+    TZ=Asia/Shanghai
+COPY --from=build /out/189pic-emby /usr/local/bin/189pic-emby
+RUN mkdir -p /data-emby /emby-strm
+VOLUME ["/data-emby", "/emby-strm"]
+EXPOSE 9999 6666
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:${PORT}/healthz >/dev/null && wget -qO- http://127.0.0.1:${EMBY_CLIENT_PORT}/healthz >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/189pic-emby"]
