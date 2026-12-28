@@ -17,22 +17,32 @@ import (
 )
 
 type Config struct {
-	AdminPasswordHash string `json:"adminPasswordHash"`
-	SessionSecret     string `json:"sessionSecret"`
-	PlayBaseURL       string `json:"playBaseUrl"`
-	BackendURL        string `json:"backendUrl"`
-	EmbyAPIKey        string `json:"embyApiKey"`
-	EmbyAutoRefresh   bool   `json:"embyAutoRefresh"`
-	TempDir           string `json:"tempDir"`
-	STRMDir           string `json:"strmDir"`
-	ScanIntervalMin   int    `json:"scanIntervalMinutes"`
-	RequestIntervalMS int    `json:"requestIntervalMs"`
-	MaxDirsPerScan    int    `json:"maxDirsPerScan"`
-	MaxRequestsScan   int    `json:"maxRequestsPerScan"`
-	MaxScanSeconds    int    `json:"maxScanSeconds"`
-	TianyiExtraHosts  string `json:"tianyiExtraHosts"`
-	StrictDirectHost  bool   `json:"strictDirectHost"`
-	EmbyPathMap       string `json:"embyPathMap"`
+	AdminPasswordHash     string `json:"adminPasswordHash"`
+	SessionSecret         string `json:"sessionSecret"`
+	PlayBaseURL           string `json:"playBaseUrl"`
+	BackendURL            string `json:"backendUrl"`
+	EmbyAPIKey            string `json:"embyApiKey"`
+	EmbyAutoRefresh       bool   `json:"embyAutoRefresh"`
+	TempDir               string `json:"tempDir"`
+	STRMDir               string `json:"strmDir"`
+	ScanIntervalMin       int    `json:"scanIntervalMinutes"`
+	RequestIntervalMS     int    `json:"requestIntervalMs"`
+	MaxDirsPerScan        int    `json:"maxDirsPerScan"`
+	MaxRequestsScan       int    `json:"maxRequestsPerScan"`
+	MaxScanSeconds        int    `json:"maxScanSeconds"`
+	TianyiExtraHosts      string `json:"tianyiExtraHosts"`
+	StrictDirectHost      bool   `json:"strictDirectHost"`
+	EmbyPathMap           string `json:"embyPathMap"`
+	DirectURLCacheSec     int    `json:"directUrlCacheSeconds"`
+	TMDBAPIKey            string `json:"tmdbApiKey"`
+	TMDBProxy             string `json:"tmdbProxy"`
+	TMDBLanguage          string `json:"tmdbLanguage"`
+	OrganizeEnabled       bool   `json:"organizeEnabled"`
+	OrganizedDir          string `json:"organizedDir"`
+	OrganizeMovieTemplate string `json:"organizeMovieTemplate"`
+	OrganizeTVTemplate    string `json:"organizeTvTemplate"`
+	OrganizeRulesJSON     string `json:"organizeRulesJson"`
+	OrganizeRulesVersion  int64  `json:"organizeRulesVersion"`
 }
 
 type Account struct {
@@ -83,6 +93,7 @@ type Resource struct {
 	CASPath           string   `json:"casPath"`
 	CASName           string   `json:"casName"`
 	TargetName        string   `json:"targetName"`
+	RelPath           string   `json:"relPath"`
 	Size              int64    `json:"size"`
 	MD5               string   `json:"md5"`
 	SliceMD5          string   `json:"sliceMd5"`
@@ -124,14 +135,21 @@ func DefaultConfig(strmDir string) Config {
 		strmDir = "./emby-strm"
 	}
 	return Config{
-		BackendURL:        "http://127.0.0.1:8096",
-		TempDir:           "/189pic_emby_temp",
-		STRMDir:           strmDir,
-		ScanIntervalMin:   60,
-		RequestIntervalMS: 500,
-		MaxDirsPerScan:    500,
-		MaxRequestsScan:   500,
-		MaxScanSeconds:    300,
+		BackendURL:            "http://127.0.0.1:8096",
+		TempDir:               "/189pic_emby_temp",
+		STRMDir:               strmDir,
+		ScanIntervalMin:       60,
+		RequestIntervalMS:     500,
+		MaxDirsPerScan:        500,
+		MaxRequestsScan:       500,
+		MaxScanSeconds:        300,
+		DirectURLCacheSec:     60,
+		TMDBLanguage:          "zh-CN",
+		OrganizeEnabled:       true,
+		OrganizedDir:          "./emby-organized",
+		OrganizeMovieTemplate: DefaultMovieTemplate,
+		OrganizeTVTemplate:    DefaultTVTemplate,
+		OrganizeRulesVersion:  1,
 	}
 }
 
@@ -145,7 +163,7 @@ func Open(dataDir, strmDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(8)
 	s := &Store{db: db, path: path}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -175,6 +193,24 @@ func Open(dataDir, strmDir string) (*Store, error) {
 	}
 	if cfg.BackendURL == "" {
 		cfg.BackendURL = "http://127.0.0.1:8096"
+	}
+	if cfg.DirectURLCacheSec < 0 {
+		cfg.DirectURLCacheSec = 60
+	}
+	if cfg.TMDBLanguage == "" {
+		cfg.TMDBLanguage = "zh-CN"
+	}
+	if cfg.OrganizedDir == "" {
+		cfg.OrganizedDir = "./emby-organized"
+	}
+	if cfg.OrganizeMovieTemplate == "" {
+		cfg.OrganizeMovieTemplate = DefaultMovieTemplate
+	}
+	if cfg.OrganizeTVTemplate == "" {
+		cfg.OrganizeTVTemplate = DefaultTVTemplate
+	}
+	if cfg.OrganizeRulesVersion <= 0 {
+		cfg.OrganizeRulesVersion = 1
 	}
 	if err := s.SaveConfig(func(c *Config) { *c = cfg }); err != nil {
 		db.Close()
@@ -235,6 +271,7 @@ CREATE TABLE IF NOT EXISTS resources (
   cas_path TEXT NOT NULL,
   cas_name TEXT NOT NULL,
   target_name TEXT NOT NULL,
+  rel_path TEXT NOT NULL DEFAULT '',
   size INTEGER NOT NULL DEFAULT 0,
   md5 TEXT NOT NULL DEFAULT '',
   slice_md5 TEXT NOT NULL DEFAULT '',
@@ -269,8 +306,12 @@ CREATE TABLE IF NOT EXISTS blocked (
 	if err != nil {
 		return err
 	}
-	// Upgrade databases created before the dirs.missing flag was added.
+	// Upgrade databases created before newer columns were added.
 	_, _ = s.db.Exec(`ALTER TABLE dirs ADD COLUMN missing INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE resources ADD COLUMN rel_path TEXT NOT NULL DEFAULT ''`)
+	if err := s.migrateOrganize(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -557,12 +598,28 @@ func (s *Store) SaveDir(d DirRecord) error {
 // MarkResourcesUnderDirMissing marks resources of an unreachable directory as
 // cas_missing without deleting CAS files, directories or local STRM files.
 func (s *Store) MarkResourcesUnderDirMissing(accountID int64, parentDirID string) (int64, error) {
+	rows, err := s.db.Query(`SELECT token FROM resources WHERE account_id=? AND parent_dir_id=? AND status NOT IN ('cas_deleted','invalid','cas_missing')`, accountID, parentDirID)
+	if err != nil {
+		return 0, err
+	}
+	tokens := []string{}
+	for rows.Next() {
+		var token string
+		if rows.Scan(&token) == nil {
+			tokens = append(tokens, token)
+		}
+	}
+	rows.Close()
 	res, err := s.db.Exec(`UPDATE resources SET status='cas_missing', updated_at=? WHERE account_id=? AND parent_dir_id=? AND status NOT IN ('cas_deleted','invalid','cas_missing')`,
 		time.Now().Unix(), accountID, parentDirID)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, _ := res.RowsAffected()
+	for _, token := range tokens {
+		s.EnqueueOrganize(token, "dir_missing")
+	}
+	return n, nil
 }
 
 // --- resources ---
@@ -571,7 +628,7 @@ func scanResource(row interface{ Scan(...any) error }) (Resource, error) {
 	var r Resource
 	var md5s string
 	var manual int
-	err := row.Scan(&r.AccountID, &r.CASID, &r.RootID, &r.ParentDirID, &r.CASPath, &r.CASName, &r.TargetName,
+	err := row.Scan(&r.AccountID, &r.CASID, &r.RootID, &r.ParentDirID, &r.CASPath, &r.CASName, &r.TargetName, &r.RelPath,
 		&r.Size, &r.MD5, &r.SliceMD5, &md5s, &r.SliceSize, &r.EffectiveSlice, &r.SliceSource, &r.ModTime,
 		&r.STRMPath, &r.Token, &r.Status, &manual, &r.LastSeenAt, &r.UpdatedAt)
 	if err != nil {
@@ -584,7 +641,7 @@ func scanResource(row interface{ Scan(...any) error }) (Resource, error) {
 	return r, nil
 }
 
-const resourceCols = `account_id,cas_id,root_id,parent_dir_id,cas_path,cas_name,target_name,size,md5,slice_md5,slice_md5s,slice_size,effective_slice_size,slice_source,mod_time,strm_path,token,status,strm_manual_deleted,last_seen_at,updated_at`
+const resourceCols = `account_id,cas_id,root_id,parent_dir_id,cas_path,cas_name,target_name,rel_path,size,md5,slice_md5,slice_md5s,slice_size,effective_slice_size,slice_source,mod_time,strm_path,token,status,strm_manual_deleted,last_seen_at,updated_at`
 
 func (s *Store) Resources() ([]Resource, error) {
 	rows, err := s.db.Query(`SELECT ` + resourceCols + ` FROM resources ORDER BY updated_at DESC,cas_path`)
@@ -657,14 +714,14 @@ func (s *Store) SaveResource(r Resource) error {
 	if r.UpdatedAt == 0 {
 		r.UpdatedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(`INSERT INTO resources(`+resourceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO resources(`+resourceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,cas_id) DO UPDATE SET root_id=excluded.root_id,parent_dir_id=excluded.parent_dir_id,
-			cas_path=excluded.cas_path,cas_name=excluded.cas_name,target_name=excluded.target_name,size=excluded.size,
+			cas_path=excluded.cas_path,cas_name=excluded.cas_name,target_name=excluded.target_name,rel_path=excluded.rel_path,size=excluded.size,
 			md5=excluded.md5,slice_md5=excluded.slice_md5,slice_md5s=excluded.slice_md5s,slice_size=excluded.slice_size,
 			effective_slice_size=excluded.effective_slice_size,slice_source=excluded.slice_source,mod_time=excluded.mod_time,
 			strm_path=excluded.strm_path,token=excluded.token,status=excluded.status,strm_manual_deleted=excluded.strm_manual_deleted,
 			last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at`,
-		r.AccountID, r.CASID, r.RootID, r.ParentDirID, r.CASPath, r.CASName, r.TargetName, r.Size, r.MD5, r.SliceMD5, md5s,
+		r.AccountID, r.CASID, r.RootID, r.ParentDirID, r.CASPath, r.CASName, r.TargetName, r.RelPath, r.Size, r.MD5, r.SliceMD5, md5s,
 		r.SliceSize, r.EffectiveSlice, r.SliceSource, r.ModTime, r.STRMPath, r.Token, r.Status, manual, r.LastSeenAt, r.UpdatedAt)
 	return err
 }

@@ -17,14 +17,18 @@ import (
 )
 
 type Service struct {
-	st         *Store
-	accounts   *AccountManager
-	scanner    *Scanner
-	playback   *PlaybackService
-	proxy      *ClientProxy
-	cloudFor   func(accountID int64) (Cloud, error)
-	adminPort  int
-	clientPort int
+	st            *Store
+	accounts      *AccountManager
+	scanner       *Scanner
+	playback      *PlaybackService
+	proxy         *ClientProxy
+	organizer     *Organizer
+	cloudFor      func(accountID int64) (Cloud, error)
+	tmdbBase      string
+	tmdbImageBase string
+	tmdbRuntime   tmdbRuntime
+	adminPort     int
+	clientPort    int
 
 	scanTrigger chan struct{}
 }
@@ -74,6 +78,8 @@ func newService(st *Store, adminPort, clientPort int, cloudFor func(int64) (Clou
 	svc.scanner = NewScanner(st, cloudFor)
 	svc.playback = NewPlaybackService(st, cloudFor)
 	svc.proxy = NewClientProxy(st, svc.playback)
+	svc.organizer = NewOrganizer(st, svc)
+	svc.playback.organizer = svc.organizer
 	return svc, nil
 }
 
@@ -82,12 +88,25 @@ func (s *Service) Accounts() *AccountManager   { return s.accounts }
 func (s *Service) Scanner() *Scanner           { return s.scanner }
 func (s *Service) Playback() *PlaybackService  { return s.playback }
 func (s *Service) ClientHandler() http.Handler { return s.proxy }
+func (s *Service) Organizer() *Organizer       { return s.organizer }
+
+// SetTMDBBases overrides TMDB API/image hosts (tests).
+func (s *Service) SetTMDBBases(apiBase, imageBase string) {
+	s.tmdbBase = apiBase
+	s.tmdbImageBase = imageBase
+}
 
 // RebuildSTRMs rewrites every non-manual-deleted generated STRM with the
 // current configured base URL and STRM directory.
 func (s *Service) RebuildSTRMs() int {
 	n, _ := s.rebuildAllSTRM()
 	return n
+}
+
+func (s *Service) StartOrganizer(ctx context.Context) {
+	if s.organizer != nil {
+		s.organizer.Start(ctx)
+	}
 }
 
 func (s *Service) StartScheduler(ctx context.Context) {

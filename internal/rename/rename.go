@@ -30,6 +30,10 @@ type Context struct {
 	TMDBID       int64
 	TMDBYear     int
 	OriginalName string
+	Category     string
+	TMDBGenres   string
+	TMDBCountry  string
+	TMDBLanguage string
 }
 
 var reToken = regexp.MustCompile(`\{([A-Za-z_]+)(?::([^}]+))?\}`)
@@ -42,6 +46,7 @@ var validVars = map[string]bool{
 	"source": true, "platform": true, "video_codec": true, "bit_depth": true, "hdr": true,
 	"audio_codec": true, "audio_channels": true, "audio_tag": true, "edition": true,
 	"customization": true, "release_group": true, "tmdbid": true,
+	"tmdb_category": true, "tmdb_genres": true, "tmdb_country": true, "tmdb_language": true,
 	"original_name": true, "file_ext": true, "season_episode": true,
 }
 
@@ -116,6 +121,14 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 			return strconv.FormatInt(ctx.TMDBID, 10), nil
 		}
 		return "", nil
+	case "tmdb_category":
+		return ctx.Category, nil
+	case "tmdb_genres":
+		return ctx.TMDBGenres, nil
+	case "tmdb_country":
+		return ctx.TMDBCountry, nil
+	case "tmdb_language":
+		return ctx.TMDBLanguage, nil
 	case "year":
 		if info.Year > 0 {
 			return strconv.Itoa(info.Year), nil

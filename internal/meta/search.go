@@ -75,7 +75,7 @@ func (c *TMDBClient) TVSeasons(ctx context.Context, tvID int) ([]SeasonInfo, err
 	if tvID <= 0 {
 		return nil, errors.New("TMDB ID 无效")
 	}
-	q := url.Values{"language": {"zh-CN"}}
+	q := url.Values{"language": {c.lang()}}
 	if strings.Count(c.key, ".") != 2 {
 		q.Set("api_key", c.key)
 	}

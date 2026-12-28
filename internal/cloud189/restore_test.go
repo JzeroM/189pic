@@ -105,7 +105,7 @@ func TestRestoreCASProtocol(t *testing.T) {
 func TestGetDownloadURLFollowsRedirectsAndReadFile(t *testing.T) {
 	var gotRange string
 	mux := http.NewServeMux()
-	mux.HandleFunc("/file/getFileDownloadUrl.action", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/getFileDownloadUrl.action", func(w http.ResponseWriter, r *http.Request) {
 		// The API returns an http URL that must be upgraded to https before probing.
 		fmt.Fprintf(w, `{"fileDownloadUrl":"http://%s/start?id=1&amp;x=2"}`, r.Host)
 	})
@@ -139,7 +139,7 @@ func TestGetDownloadURLFollowsRedirectsAndReadFile(t *testing.T) {
 	}
 	// ReadFile must return the small CAS body.
 	mux2 := http.NewServeMux()
-	mux2.HandleFunc("/file/getFileDownloadUrl.action", func(w http.ResponseWriter, r *http.Request) {
+	mux2.HandleFunc("/getFileDownloadUrl.action", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"fileDownloadUrl":"http://%s/file"}`, r.Host)
 	})
 	mux2.HandleFunc("/file", func(w http.ResponseWriter, r *http.Request) {

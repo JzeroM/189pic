@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- |
 | 传输模块 | `miuior/189pic_transfer` | `9696` | `/data`（挂载 `./data:/data`） | 把夸克网盘视频同步到天翼云盘，生成 `.cas` 元数据并安全清理源文件 |
 | 工作台 | `miuior/189pic_bench` | `9697` | `/data-bench`（挂载 `./data-bench:/data-bench`） | 管理多个传输节点、传输任务、转存追更、TMDB 追更、模板社区、账号与重复优先级 |
-| emby 模块 | `miuior/189pic_emby` | 管理/STRM `9999`，Emby 客户端 `6666` | `/data-emby`、`/emby-strm`（挂载 `./data-emby:/data-emby`、`./emby-strm:/emby-strm`） | 监控天翼 `.cas` 生成 STRM，提供 Emby 客户端反代、播放 302 与和谐资源留档 |
+| emby 模块 | `miuior/189pic_emby` | 管理/STRM `9999`，Emby 客户端 `6666` | `/data-emby`、`/emby-strm`、`/emby-organized`（挂载 `./data-emby:/data-emby`、`./emby-strm:/emby-strm`、`./emby-organized:/emby-organized`） | 监控天翼 `.cas` 生成 STRM，提供 Emby 客户端反代、播放 302 与和谐资源留档 |
 
 三个镜像完全独立：可以只部署其中一个，或分别部署在不同设备/VPS 上组合使用。工作台通过传输模块的集成接口连接节点，不共享数据库；emby 模块同样使用独立数据库和独立天翼账号。
 
@@ -53,11 +53,12 @@
 
 ### emby 模块 `189pic_emby`
 
-- **CAS 扫描与 STRM**：独立天翼账号扫码登录；监控目录和天翼临时还原目录均可在页面直接浏览天翼云盘目录选择（支持新建文件夹），无需手填路径；按监控目录增量扫描 `.cas`，生成 `<本地子目录>/<视频名>.strm`，兼容新旧 CAS（旧 CAS 回退 `cas.SliceSize(size)`，新 CAS 严格使用载荷 `slice_size`）；扫描只新增/更新/标记缺失，绝不自动删除天翼文件、目录或本地 STRM。
-- **播放 302 与临时还原**：`9999` 提供管理页面与 STRM 内容地址 `/play/{token}`；播放时在可配置固定天翼临时目录中以唯一临时名秒传还原视频，取最终天翼直链后仅按临时 fileId 删除还原实体，保留 `.cas`；同一 CAS 并发播放单飞合并、直链短缓存 90 秒。
+- **CAS 扫描与懒解析 STRM**：独立天翼账号扫码登录；监控目录和天翼临时还原目录均可在页面直接浏览天翼云盘目录选择（支持新建文件夹）；扫描阶段只做目录增量对比与 `.cas` 文件名识别并生成 STRM，不读取 `.cas`、不还原视频；首次播放时才读取小 `.cas` 元数据解析并缓存到 SQLite，兼容新旧 CAS（旧 CAS 回退 `cas.SliceSize(size)`，新 CAS 严格使用载荷 `slice_size`）；扫描只新增/更新/标记缺失，绝不自动删除天翼文件、目录或本地 STRM。
+- **播放 302 与临时还原**：`9999` 提供管理页面与 STRM 内容地址 `/play/{token}`；播放时在可配置固定天翼临时目录中以唯一临时名秒传还原视频，取最终天翼直链后仅按临时 fileId 删除还原实体，保留 `.cas`；同一 CAS 并发播放单飞合并、直链短缓存时间可配置（默认 60 秒，0 可关闭），并带并发上限和背压保护。
 - **Emby 客户端反代**：`6666` 作为 Emby 客户端入口，普通请求反代至 Emby 服务器 `8096`（不占用 8096）；拦截 `/Videos/{id}/stream` 等播放请求，经客户端 Token 或 API Key 查询 Emby Item Path 并映射 STRM/CAS 后直接 302 到天翼 CDN，未匹配则回退正常反代。
-- **和谐资源留档**：仅确定性原因（如 `fileDataExists != 1`）自动进入「和谐资源」，临时错误不归档；支持手动重新检测、手动删除 CAS、手动删除 STRM。
-- **风控规避**：目录/文件快照持久化、目录级 diff、失败不更新、缺失只标记、目录/请求/耗时预算断点续扫、串行限流、429 退避、冷热优先级；支持扫描变化后自动刷新 Emby 媒体库。
+- **内置分类整理**：支持 TMDB 识别与默认分类（华语/欧美/日韩/动画电影、国产剧/港台剧/欧美剧/日韩剧/动漫/儿童/综艺/纪录片/其他剧集/其他电影）、文件夹 + 文件名识别、原路径 TMDB ID 提取、同名无年份进入待人工确认；按识别规范重命名目录和 `.strm` 文件（带年份与末尾 `- tmdb-{id}`），硬链接到独立整理目录，增量同步、校验修复、规则/模板变更分批重建；整理记录支持分页、关键词模糊搜索、路径搜索、排序、全选/多选批量重新整理及手动搜索 TMDB 选择电影/剧集/季/集匹配。
+- **和谐资源完整删除**：仅确定性原因（如 `fileDataExists != 1`）自动进入「和谐资源」，临时错误不归档；支持手动重新检测、一键删除（同时删除天翼 `.cas`、本地原始 `.strm`、整理目录硬链接、SQLite 留档/资源/整理记录并清理空目录）。
+- **稳定与风控规避**：目录/文件快照持久化、目录级 diff、失败不更新、缺失只标记、目录/请求/耗时预算断点续扫、串行限流、429 退避、冷热优先级；后台整理/TMDB 任务与播放隔离，SQLite WAL 多读连接、短事务、分页查询、TMDB 缓存/退避/熔断、优雅关闭；支持扫描变化后自动刷新 Emby 媒体库。
 
 ---
 
@@ -160,14 +161,17 @@ docker run -d --restart unless-stopped \
   -p 6666:6666 \
   -v "$PWD/data-emby:/data-emby" \
   -v "$PWD/emby-strm:/emby-strm" \
+  -v "$PWD/emby-organized:/emby-organized" \
   -e TZ=Asia/Shanghai \
   -e DATA_DIR=/data-emby \
   -e STRM_DIR=/emby-strm \
+  -e ORGANIZED_DIR=/emby-organized \
   -e PORT=9999 \
   -e EMBY_CLIENT_PORT=6666 \
   -e ADMIN_PASSWORD=admin \
   -e EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 \
   -e EMBY_BACKEND_URL=http://host.docker.internal:8096 \
+  -e TMDB_API_KEY=你的TMDBKey \
   miuior/189pic_emby:latest
 ```
 
@@ -186,15 +190,20 @@ services:
     volumes:
       - ./data-emby:/data-emby
       - ./emby-strm:/emby-strm
+      - ./emby-organized:/emby-organized
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - TZ=Asia/Shanghai
       - DATA_DIR=/data-emby
       - STRM_DIR=/emby-strm
+      - ORGANIZED_DIR=/emby-organized
       - PORT=9999
       - EMBY_CLIENT_PORT=6666
       - ADMIN_PASSWORD=admin
+      # 可选：TMDB API Key / 代理，用于内置分类整理
+      # - TMDB_API_KEY=你的TMDBKey
+      # - TMDB_PROXY=http://代理地址:7890
       # 请改成 Emby 可访问的模块地址，例如 http://192.168.1.10:9999
       - EMBY_PLAY_BASE_URL=http://192.168.1.10:9999
       # Emby 在宿主机时用 host.docker.internal；如在同一 Compose 网络改为 http://<emby服务名>:8096
@@ -209,6 +218,7 @@ docker compose -f docker-compose.emby.yml up -d
 - Emby 客户端入口：`http://设备IP:6666`；Emby 服务器仍监听自己的 `8096` 端口，emby 模块不占用 `8096`。
 - 配置、账号、扫描快照与留档在 `./data-emby`（容器内 `/data-emby`）；生成的 STRM 在 `./emby-strm`（容器内 `/emby-strm`）。
 - **Emby 服务器需要能读取同一份 STRM 目录**：把宿主机 `./emby-strm` 也挂载给 Emby；Emby 媒体库根目录请指向整个 STRM 目录对应位置（例如 Emby 容器内 `/media`）。只要媒体库指向整个 STRM 根目录，即使模块内是 `/emby-strm`、Emby 内是 `/media`，模块也会按相对路径自动匹配，路径映射留空即可；仅当特殊挂载无法自动匹配时才填写「设置 → Emby 媒体库路径映射」，格式为 `Emby看到的目录=本模块STRM目录`，例如 `/media=/emby-strm`。
+- **内置整理目录**：宿主机 `./emby-organized` 挂载给 emby 模块为 `/emby-organized`，并建议只读挂载给 Emby 作为媒体库目录；`STRM_DIR` 与 `ORGANIZED_DIR` 必须在同一个宿主机文件系统上，否则无法创建硬链接。
 - **`EMBY_PLAY_BASE_URL` 必须是 Emby/客户端可访问的完整模块地址**（`http://` 或 `https://` 开头），不能写容器内 `127.0.0.1:9999`；也可以在启动后到页面「设置」修改，保存后会自动重建已有 STRM。
 - **`EMBY_BACKEND_URL` 是 Emby 后端反代目标**：Emby 在宿主机时用 `http://host.docker.internal:8096`（需 `--add-host=host.docker.internal:host-gateway`）；Emby 与 emby 模块在同一 Docker 网络时用 `http://<emby服务名>:8096`；容器内不能用 `127.0.0.1:8096` 访问另一个容器或宿主机 Emby。
 - 天翼账号扫码、监控目录、天翼临时目录（页面可直接选目录或新建文件夹）、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置；状态页以易读列表展示运行诊断和当前配置摘要。
@@ -228,7 +238,7 @@ docker compose up -d 189pic-emby          # 只启动 emby 模块
 
 - `189pic-transfer`：`miuior/189pic_transfer:latest`，`9696:9696`，`./data:/data`
 - `189pic-bench`：`miuior/189pic_bench:latest`，`9697:9697`，`./data-bench:/data-bench`
-- `189pic-emby`：`miuior/189pic_emby:latest`，`9999:9999` 与 `6666:6666`，`./data-emby:/data-emby` 与 `./emby-strm:/emby-strm`
+- `189pic-emby`：`miuior/189pic_emby:latest`，`9999:9999` 与 `6666:6666`，`./data-emby:/data-emby`、`./emby-strm:/emby-strm`、`./emby-organized:/emby-organized`
 
 启动前可通过 `.env` 或环境变量设置 `EMBY_PLAY_BASE_URL`、`EMBY_BACKEND_URL`；未设置时 Compose 默认分别为 `http://127.0.0.1:9999` 与 `http://host.docker.internal:8096`，请按上面说明改成实际可达地址，或在页面「设置」中修改。
 
@@ -292,6 +302,10 @@ EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 EMBY_BACKEND_URL=http://127.0.0.1:80
 | --- | --- | --- |
 | `DATA_DIR` | `./data-emby`（容器 `/data-emby`） | 独立 SQLite 数据库目录 |
 | `STRM_DIR` | `./emby-strm`（容器 `/emby-strm`） | 生成 STRM 的本地根目录，需让 Emby 服务器可读取 |
+| `ORGANIZED_DIR` | `./emby-organized`（容器 `/emby-organized`） | 内置整理硬链接输出目录，需与 `STRM_DIR` 同文件系统，挂载给 Emby 作为媒体库 |
+| `TMDB_API_KEY` | 空 | 可选 TMDB API Key，可在页面设置中配置 |
+| `TMDB_PROXY` | 空 | 可选 TMDB 代理地址 |
+| `TMDB_LANGUAGE` | `zh-CN` | TMDB 语言 |
 | `EMBY_ADMIN_PORT` / `PORT` | `9999` | 管理页面、STRM 内容与播放 302 端口 |
 | `EMBY_CLIENT_PORT` | `6666` | Emby 客户端入口与播放反代端口 |
 | `ADMIN_PASSWORD` | `admin` | 仅首次初始化时写入数据库 |
@@ -302,6 +316,8 @@ EMBY_PLAY_BASE_URL=http://192.168.1.10:9999 EMBY_BACKEND_URL=http://127.0.0.1:80
 - Emby 客户端填写 `http://<Emby地址>:6666`；STRM 内播放地址使用「模块访问地址 + `/play/<token>`」。
 - 天翼账号、监控目录、临时还原目录（页面可直接选目录或新建文件夹）、扫描预算/限流与 Emby API Key 均在 emby 模块管理页面配置。
 - Emby 媒体库根目录指向整个 STRM 目录时通常无需配置路径映射；路径挂载前缀不同（如 Emby 内 `/media`、模块内 `/emby-strm`）也会按相对路径自动匹配。仅特殊挂载无法匹配时才在「设置 → Emby 媒体库路径映射」填写，例如 `/media=/emby-strm`。
+- 内置整理默认模板示例：`国产剧/剧名 (年份) - tmdb-ID/Season 01/剧名 (年份) - S01E01 - tmdb-ID.strm`；可在「设置」修改模板/分类规则并恢复默认，在「整理记录」页预览、搜索、排序、手动匹配 TMDB 或批量重新整理。
+- 直链缓存秒数在页面「设置」中配置（0 表示每次播放重新获取直链）；数据目录与整理目录请使用本地持久卷，避免网络文件系统锁和跨文件系统硬链接。
 
 ---
 

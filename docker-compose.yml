@@ -48,12 +48,14 @@ services:
     volumes:
       - ./data-emby:/data-emby
       - ./emby-strm:/emby-strm
+      - ./emby-organized:/emby-organized
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - TZ=Asia/Shanghai
       - DATA_DIR=/data-emby
       - STRM_DIR=/emby-strm
+      - ORGANIZED_DIR=/emby-organized
       - PORT=9999
       - EMBY_CLIENT_PORT=6666
       - ADMIN_PASSWORD=admin
@@ -61,3 +63,6 @@ services:
       - EMBY_PLAY_BASE_URL=${EMBY_PLAY_BASE_URL:-http://127.0.0.1:9999}
       # Emby 在宿主机时用 host.docker.internal；如在同一 Compose 网络改为 http://<服务名>:8096
       - EMBY_BACKEND_URL=${EMBY_BACKEND_URL:-http://host.docker.internal:8096}
+      # 可选：TMDB API Key / 代理，用于内置分类整理
+      # - TMDB_API_KEY=
+      # - TMDB_PROXY=

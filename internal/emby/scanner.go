@@ -471,14 +471,23 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 			old, hasOld := oldByCAS[en.ID]
 			// Unchanged CAS metadata: reuse cached payload and ensure STRM exists.
 			if hasOld && old.Status != "cas_deleted" && old.ModTime == en.ModTime.Unix() && old.CASName == en.Name && old.CASPath == casPath {
+				backfilled := false
+				if old.RelPath == "" {
+					old.RelPath = cleanRel(d.Path, stripCASName(en.Name))
+					backfilled = true
+				}
 				if old.statusNeedsResync(d.DirID) {
-					if old.Status == "cas_missing" {
+					reactivated := old.Status == "cas_missing"
+					if reactivated {
 						old.Status = "active"
 					}
 					old.ParentDirID = d.DirID
 					old.LastSeenAt = scanNow.Unix()
 					old.UpdatedAt = scanNow.Unix()
 					_ = s.st.SaveResource(old)
+					if reactivated {
+						s.st.EnqueueOrganize(old.Token, "scan_reactivated")
+					}
 					dirChanged = true
 				}
 				if old.Status != "invalid" && !old.STRMManualDeleted && old.Token != "" && baseURL != "" {
@@ -487,58 +496,19 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 						_ = writeSTRM(cfg.STRMDir, old.STRMPath, baseURL, old.Token)
 					}
 				}
+				if backfilled {
+					old.UpdatedAt = scanNow.Unix()
+					_ = s.st.SaveResource(old)
+					s.st.EnqueueOrganize(old.Token, "backfill_relpath")
+				}
 				continue
 			}
-			if err := budget.next(ctx, root.AccountID); err != nil {
-				if errors.Is(err, errScanBudget) {
-					budget.limitHit = true
-					aborted = true
-					break
-				}
-				return changedCount, err
+			// Plan A: scanning never reads/parses .cas or restores video. The
+			// filename gives the STRM name; metadata is parsed lazily on first play.
+			targetName := stripCASName(en.Name)
+			if targetName == "" {
+				targetName = en.Name
 			}
-			data, rerr := c.ReadFile(ctx, en.ID, 2<<20)
-			if rerr != nil {
-				s.update(func(st *ScanStatus) { st.Errors++; st.LastError = rerr.Error() })
-				if isRateLimitErr(rerr) {
-					d.LastError = rerr.Error()
-					d.NextScanAt = scanNow.Add(rateLimitBackoff(interval)).Unix()
-					_ = s.st.SaveDir(*d)
-					rateLimited = true
-					break
-				}
-				// Read failure is transient or unreachable: keep the old
-				// snapshot untouched and do not mark anything missing.
-				continue
-			}
-			info, derr := cas.Decode(data)
-			var effective int64
-			var source string
-			if derr == nil {
-				effective, source, derr = NormalizeCASInfo(info)
-			}
-			if derr != nil {
-				token := newToken()
-				strmPath := ""
-				manualDeleted := false
-				if hasOld {
-					if old.Token != "" {
-						token = old.Token
-					}
-					strmPath = old.STRMPath
-					manualDeleted = old.STRMManualDeleted
-				}
-				rec := Resource{AccountID: root.AccountID, CASID: en.ID, RootID: root.ID, ParentDirID: d.DirID,
-					CASPath: casPath, CASName: en.Name, TargetName: en.Name, Size: en.Size, ModTime: en.ModTime.Unix(),
-					STRMPath: strmPath, Token: token, Status: "invalid", STRMManualDeleted: manualDeleted,
-					LastSeenAt: scanNow.Unix(), UpdatedAt: scanNow.Unix()}
-				_ = s.st.SaveResource(rec)
-				delete(oldByCAS, en.ID)
-				s.update(func(st *ScanStatus) { st.Invalid++; st.Errors++; st.LastError = derr.Error() })
-				dirChanged = true
-				continue
-			}
-			targetName := cas.DeriveRestoreName(en.Name, info.Name)
 			token := newToken()
 			if hasOld && old.Token != "" {
 				token = old.Token
@@ -552,10 +522,10 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 			}
 			rec := Resource{
 				AccountID: root.AccountID, CASID: en.ID, RootID: root.ID, ParentDirID: d.DirID,
-				CASPath: casPath, CASName: en.Name, TargetName: targetName, Size: info.Size,
-				MD5: info.MD5, SliceMD5: info.SliceMD5, SliceMD5s: info.SliceMD5s,
-				SliceSize: info.SliceSize, EffectiveSlice: effective, SliceSource: source,
-				ModTime: en.ModTime.Unix(), STRMPath: strmRel, Token: token, Status: "active",
+				CASPath: casPath, CASName: en.Name, TargetName: targetName,
+				RelPath:     cleanRel(d.Path, targetName),
+				SliceSource: "pending",
+				ModTime:     en.ModTime.Unix(), STRMPath: strmRel, Token: token, Status: "active",
 				STRMManualDeleted: manualDeleted, LastSeenAt: scanNow.Unix(), UpdatedAt: scanNow.Unix(),
 			}
 			if !hasOld {
@@ -564,6 +534,7 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 				s.update(func(st *ScanStatus) { st.Updated++ })
 			}
 			_ = s.st.SaveResource(rec)
+			s.st.EnqueueOrganize(token, "scan")
 			delete(oldByCAS, en.ID)
 			dirChanged = true
 		}
@@ -583,6 +554,7 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 				old.Status = "cas_missing"
 				old.UpdatedAt = scanNow.Unix()
 				_ = s.st.SaveResource(old)
+				s.st.EnqueueOrganize(old.Token, "cas_missing")
 				s.update(func(st *ScanStatus) { st.Missing++ })
 				changedCount++
 			}

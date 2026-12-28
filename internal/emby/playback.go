@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 )
 
@@ -46,18 +48,20 @@ type tempDirEntry struct {
 }
 
 type PlaybackService struct {
-	st       *Store
-	cloudFor func(int64) (Cloud, error)
+	st        *Store
+	cloudFor  func(int64) (Cloud, error)
+	organizer *Organizer
 
-	mu      sync.Mutex
-	cache   map[string]urlCacheEntry
-	flights map[string]*playFlight
-	tempDir map[int64]tempDirEntry
-	tempMu  sync.Mutex
+	mu         sync.Mutex
+	cache      map[string]urlCacheEntry
+	flights    map[string]*playFlight
+	tempDir    map[int64]tempDirEntry
+	tempMu     sync.Mutex
+	restoreSem chan struct{}
 }
 
 func NewPlaybackService(st *Store, cloudFor func(int64) (Cloud, error)) *PlaybackService {
-	return &PlaybackService{st: st, cloudFor: cloudFor, cache: map[string]urlCacheEntry{}, flights: map[string]*playFlight{}, tempDir: map[int64]tempDirEntry{}}
+	return &PlaybackService{st: st, cloudFor: cloudFor, cache: map[string]urlCacheEntry{}, flights: map[string]*playFlight{}, tempDir: map[int64]tempDirEntry{}, restoreSem: make(chan struct{}, 16)}
 }
 
 func (p *PlaybackService) clearURL(token string) {
@@ -90,11 +94,15 @@ func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked 
 	if res.Status == "cas_missing" || res.Status == "cas_deleted" {
 		return "", playErr(http.StatusGone, "missing", "CAS 文件不存在或已手动删除")
 	}
-	if res.Status == "invalid" || res.EffectiveSlice <= 0 {
+	if res.Status == "invalid" {
 		return "", playErr(http.StatusGone, "invalid_cas", "CAS 元数据无效，无法还原")
 	}
+	cacheTTL := time.Duration(p.st.Config().DirectURLCacheSec) * time.Second
+	if cacheTTL < 0 {
+		cacheTTL = 0
+	}
 	p.mu.Lock()
-	if !ignoreBlocked {
+	if !ignoreBlocked && cacheTTL > 0 {
 		if e, ok := p.cache[token]; ok && time.Now().Before(e.expires) {
 			u := e.url
 			p.mu.Unlock()
@@ -122,8 +130,20 @@ func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked 
 	cancel()
 
 	p.mu.Lock()
-	if perr == nil {
-		p.cache[token] = urlCacheEntry{url: u, expires: time.Now().Add(90 * time.Second)}
+	if perr == nil && cacheTTL > 0 {
+		// Keep the cache bounded so high-concurrency traffic cannot grow it forever.
+		if len(p.cache) > 2048 {
+			now := time.Now()
+			for k, v := range p.cache {
+				if now.After(v.expires) {
+					delete(p.cache, k)
+				}
+			}
+			if len(p.cache) > 2048 {
+				p.cache = map[string]urlCacheEntry{}
+			}
+		}
+		p.cache[token] = urlCacheEntry{url: u, expires: time.Now().Add(cacheTTL)}
 	}
 	flight.url, flight.err = u, perr
 	delete(p.flights, token)
@@ -199,6 +219,52 @@ func (p *PlaybackService) clearTempDir(accountID int64) {
 	p.mu.Unlock()
 }
 
+// ensureMetadata lazily loads the small .cas file on first playback, parses it
+// with legacy/new CAS rules and persists the metadata. Scanning never reads it.
+func (p *PlaybackService) ensureMetadata(ctx context.Context, c Cloud, res *Resource) error {
+	if strings.TrimSpace(res.MD5) != "" && res.EffectiveSlice > 0 {
+		return nil
+	}
+	if strings.TrimSpace(res.CASID) == "" {
+		return playErr(http.StatusGone, "invalid_cas", "CAS 文件信息缺失，无法还原")
+	}
+	data, err := c.ReadFile(ctx, res.CASID, 2<<20)
+	if err != nil {
+		if isUnavailableErr(err) {
+			return playErr(http.StatusGone, "missing", "读取 CAS 元数据失败: "+err.Error())
+		}
+		if isTransientPlaybackErr(err) {
+			return playErr(http.StatusServiceUnavailable, "upstream", "读取 CAS 元数据暂时失败: "+err.Error())
+		}
+		return playErr(http.StatusBadGateway, "cas_read", "读取 CAS 元数据失败: "+err.Error())
+	}
+	info, derr := cas.Decode(data)
+	var effective int64
+	var source string
+	if derr == nil {
+		effective, source, derr = NormalizeCASInfo(info)
+	}
+	if derr != nil {
+		res.Status = "invalid"
+		res.UpdatedAt = time.Now().Unix()
+		_ = p.st.SaveResource(*res)
+		p.st.EnqueueOrganize(res.Token, "invalid_cas")
+		return playErr(http.StatusGone, "invalid_cas", "CAS 文件内容无效: "+derr.Error())
+	}
+	res.Size = info.Size
+	res.MD5 = info.MD5
+	res.SliceMD5 = info.SliceMD5
+	res.SliceMD5s = info.SliceMD5s
+	res.SliceSize = info.SliceSize
+	res.EffectiveSlice = effective
+	res.SliceSource = source
+	res.UpdatedAt = time.Now().Unix()
+	if err := p.st.SaveResource(*res); err != nil {
+		return playErr(http.StatusInternalServerError, "db", "保存 CAS 元数据失败: "+err.Error())
+	}
+	return nil
+}
+
 func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBlocked bool) (string, error) {
 	if !ignoreBlocked {
 		if b, _ := p.st.BlockedByToken(res.Token); b != nil && b.Status == "active" {
@@ -209,6 +275,17 @@ func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBloc
 	c, err := p.cloudFor(res.AccountID)
 	if err != nil {
 		return "", playErr(http.StatusBadGateway, "account", err.Error())
+	}
+	// Bound concurrent cloud restores so high traffic degrades with 503 instead
+	// of overwhelming Tianyi or memory.
+	select {
+	case p.restoreSem <- struct{}{}:
+		defer func() { <-p.restoreSem }()
+	case <-ctx.Done():
+		return "", playErr(http.StatusServiceUnavailable, "busy", "课件还原队列繁忙，请稍后重试")
+	}
+	if err := p.ensureMetadata(ctx, c, res); err != nil {
+		return "", err
 	}
 	tmpID, err := p.ensureTempDir(ctx, c, res.AccountID, cfg.TempDir)
 	if err != nil {
@@ -227,6 +304,7 @@ func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBloc
 	if err != nil {
 		if isUnavailableErr(err) {
 			_ = p.st.RecordBlocked(res, err.Error())
+			p.st.EnqueueOrganize(res.Token, "blocked")
 			p.clearURL(res.Token)
 			return "", playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
 		}
@@ -278,7 +356,14 @@ func (p *PlaybackService) RecheckBlocked(ctx context.Context, token string) erro
 	if _, err := p.play(ctx, token, true); err != nil {
 		return err
 	}
-	return p.st.DeleteBlocked(token)
+	if err := p.st.DeleteBlocked(token); err != nil {
+		return err
+	}
+	p.st.EnqueueOrganize(token, "recheck_ok")
+	if p.organizer != nil {
+		p.organizer.Trigger()
+	}
+	return nil
 }
 
 // ManualDeleteCAS deletes only the Tianyi .cas file; STRM and directories are
@@ -308,6 +393,10 @@ func (p *PlaybackService) ManualDeleteCAS(ctx context.Context, token string) err
 	}
 	_ = p.st.UpdateResourceStatus(accountID, casID, "cas_deleted")
 	_ = p.st.MarkBlockedByCAS(accountID, casID)
+	p.st.EnqueueOrganize(token, "cas_deleted")
+	if p.organizer != nil {
+		p.organizer.Trigger()
+	}
 	p.clearURL(token)
 	return nil
 }
@@ -339,6 +428,10 @@ func (p *PlaybackService) ManualDeleteSTRM(token string) error {
 	}
 	if res != nil {
 		_ = p.st.MarkResourceSTRMManualDeleted(token, true)
+		p.st.EnqueueOrganize(token, "strm_deleted")
+		if p.organizer != nil {
+			p.organizer.Trigger()
+		}
 	}
 	return nil
 }
@@ -470,4 +563,59 @@ func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, it
 		lastErr = fmt.Errorf("无法获取 Emby 媒体项路径")
 	}
 	return "", lastErr
+}
+
+// DeleteBlockedResource deletes the cloud CAS, original STRM, organized
+// hardlink and all local DB records for a resource on the harmony page.
+func (p *PlaybackService) DeleteBlockedResource(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("资源不存在")
+	}
+	res, _ := p.st.ResourceByToken(token)
+	blocked, _ := p.st.BlockedByToken(token)
+	if res == nil && blocked == nil {
+		return fmt.Errorf("资源不存在")
+	}
+	var accountID int64
+	var casID, casName, casPath, strmPath string
+	if res != nil {
+		accountID, casID, casName, casPath, strmPath = res.AccountID, res.CASID, res.CASName, res.CASPath, res.STRMPath
+	} else {
+		accountID, casID, casPath, strmPath = blocked.AccountID, blocked.CASID, blocked.CASPath, blocked.STRMPath
+	}
+	if casName == "" {
+		casName = path.Base(casPath)
+	}
+	if casID != "" {
+		c, err := p.cloudFor(accountID)
+		if err != nil {
+			return err
+		}
+		if err := c.DeleteFile(ctx, casID, casName); err != nil {
+			low := strings.ToLower(err.Error())
+			if !cloud189.IsCASDataMissing(err) && !strings.Contains(low, "not found") && !strings.Contains(low, "不存在") {
+				return fmt.Errorf("删除天翼 CAS 失败: %w", err)
+			}
+		}
+	}
+	cfg := p.st.Config()
+	if strings.TrimSpace(strmPath) != "" {
+		full, err := safeJoinUnder(cfg.STRMDir, strmPath)
+		if err != nil {
+			return fmt.Errorf("STRM 路径无效: %w", err)
+		}
+		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("删除本地 STRM 失败: %w", err)
+		}
+	}
+	if p.organizer != nil {
+		if err := p.organizer.RemoveAndDeleteResource(token); err != nil {
+			return fmt.Errorf("清理整理记录失败: %w", err)
+		}
+	} else if err := p.st.DeleteResourceAndBlocked(token); err != nil {
+		return err
+	}
+	p.clearURL(token)
+	return nil
 }

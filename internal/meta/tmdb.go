@@ -20,6 +20,7 @@ type TMDBClient struct {
 	hc        *http.Client
 	key       string
 	proxy     *url.URL
+	language  string
 }
 
 // NewTMDBClient builds a client. proxyURL is optional:
@@ -39,7 +40,22 @@ func NewTMDBClient(apiKey, proxyURL string) *TMDBClient {
 		hc:        &http.Client{Timeout: 30 * time.Second, Transport: tr},
 		key:       strings.TrimSpace(apiKey),
 		proxy:     proxy,
+		language:  "zh-CN",
 	}
+}
+
+// SetLanguage sets the TMDB metadata language (default zh-CN).
+func (c *TMDBClient) SetLanguage(lang string) {
+	if lang = strings.TrimSpace(lang); lang != "" {
+		c.language = lang
+	}
+}
+
+func (c *TMDBClient) lang() string {
+	if strings.TrimSpace(c.language) == "" {
+		return "zh-CN"
+	}
+	return c.language
 }
 
 // SetBase overrides the base URL (tests).
@@ -182,7 +198,7 @@ func (c *TMDBClient) getWithBase(ctx context.Context, base, path string, q url.V
 }
 
 func (c *TMDBClient) searchTV(ctx context.Context, title string, year int) ([]tmdbResult, error) {
-	q := url.Values{"query": {title}, "language": {"zh-CN"}}
+	q := url.Values{"query": {title}, "language": {c.lang()}}
 	if year > 0 {
 		q.Set("first_air_date_year", strconv.Itoa(year))
 	}
@@ -197,7 +213,7 @@ func (c *TMDBClient) searchTV(ctx context.Context, title string, year int) ([]tm
 }
 
 func (c *TMDBClient) searchMovie(ctx context.Context, title string, year int) ([]tmdbResult, error) {
-	q := url.Values{"query": {title}, "language": {"zh-CN"}}
+	q := url.Values{"query": {title}, "language": {c.lang()}}
 	if year > 0 {
 		q.Set("year", strconv.Itoa(year))
 	}

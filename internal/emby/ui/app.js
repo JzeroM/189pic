@@ -2,7 +2,9 @@
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-  const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0 };
+  const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0,
+    org: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
+    tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0 } };
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString() : '—';
   const fmtBytes = n => {
@@ -28,7 +30,7 @@
   }
   function showLogin() { $('#loginPage').classList.remove('hidden'); $('#app').classList.add('hidden'); }
   function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadAll(); }
-  async function loadAll() { await Promise.all([loadSettings(), loadAccounts(), loadRoots(), loadStatus(), loadResources(), loadBlocked()]); }
+  async function loadAll() { await Promise.all([loadSettings(), loadAccounts(), loadRoots(), loadStatus(), loadResources(), loadOrganizerRecords(), loadBlocked()]); }
 
   // tabs
   $$('#tabs .tab').forEach(btn => btn.addEventListener('click', () => {
@@ -36,6 +38,7 @@
     $$('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab));
     if (btn.dataset.tab === 'status') loadStatus();
     if (btn.dataset.tab === 'resources') loadResources();
+    if (btn.dataset.tab === 'organize') loadOrganizerRecords();
     if (btn.dataset.tab === 'blocked') loadBlocked();
   }));
 
@@ -75,17 +78,40 @@
         kvRow('最近错误', sc.lastError ? `<span class="error-text">${esc(sc.lastError)}</span>` : '无'),
       ].join('');
       const strmDir = s.strmDir || '';
+      const org = st.organize || {};
+      const orgSum = st.organizeSummary || {};
+      const tmdb = st.tmdb || {};
+      const tmdbState = ({ ok: '正常', not_configured: '未配置', auth_error: 'API Key 错误', backoff: '退避中', retrying: '重试中' })[tmdb.state] || tmdb.state || '未知';
+      const orgCounts = orgSum.counts || {};
+      $('#statusDiagnosticsGrid').innerHTML = [
+        kvRow('当前状态', esc(scanText)),
+        kvRow('扫描阶段', esc(sc.phase || '—')),
+        kvRow('限流 / 预算', esc(budgetText), budgetCls),
+        kvRow('最近扫描', esc(fmtTime(sc.lastScanAt))),
+        kvRow('下次扫描', esc(fmtTime(sc.nextScanAt))),
+        kvRow('本轮统计', esc(`目录 ${sc.dirsScanned || 0} · 请求 ${sc.requests || 0} · 新增 ${sc.newResources || 0} · 更新 ${sc.updated || 0} · 缺失 ${sc.missing || 0} · 无效 ${sc.invalid || 0} · 错误 ${sc.errors || 0}`)),
+        kvRow('最近错误', sc.lastError ? `<span class="error-text">${esc(sc.lastError)}</span>` : '无'),
+        kvRow('TMDB 状态', esc(tmdbState) + (tmdb.lastError ? `<div class="muted small">${esc(tmdb.lastError)}</div>` : ''), tmdb.state === 'auth_error' ? 'bad' : ''),
+        kvRow('整理状态', org.running ? '整理中' : '空闲'),
+        kvRow('整理队列', esc(`${org.pending || 0} 项待处理 · 已整理 ${orgSum.counts?.organized || 0} · 待确认 ${orgSum.counts?.needs_confirm || 0} · TMDB等待 ${orgSum.counts?.pending_tmdb || 0}`)),
+        kvRow('最近整理', org.lastRunAt ? esc(`${fmtTime(org.lastRunAt)} · 处理 ${org.processed || 0} · 新建 ${org.organized || 0} · 重建 ${org.relinked || 0} · 删除 ${org.removed || 0} · 失败 ${org.failed || 0}`) : '尚未运行'),
+        kvRow('整理错误', org.lastError ? `<span class="error-text">${esc(org.lastError)}</span>` : '无'),
+      ].join('');
       $('#statusConfigGrid').innerHTML = [
         kvRow('模块访问地址', esc(s.playBaseUrl || '—'), 'mono'),
         kvRow('Emby 后端地址', esc(s.backendUrl || '—'), 'mono'),
         kvRow('本地 STRM 输出目录', esc(strmDir || '—'), 'mono'),
         kvRow('天翼临时还原目录', esc(s.tempDir || '—'), 'mono'),
+        kvRow('整理输出目录', esc(s.organizedDir || '—'), 'mono'),
         kvRow('天翼账号数量', esc(String(st.accounts ?? 0))),
         kvRow('扫描间隔', esc(`每 ${s.scanIntervalMinutes || 1} 分钟`)),
         kvRow('请求最小间隔', esc(`${s.requestIntervalMs ?? 0} 毫秒`)),
+        kvRow('直链缓存', esc(`${s.directUrlCacheSeconds ?? 60} 秒`)),
         kvRow('本轮扫描预算', esc(`目录 ${s.maxDirsPerScan || 0} / 请求 ${s.maxRequestsPerScan || 0} / 耗时 ${s.maxScanSeconds || 0} 秒`)),
         kvRow('Emby API Key', s.hasEmbyApiKey ? '已配置' : '未配置'),
+        kvRow('TMDB API Key', s.hasTmdbApiKey ? '已配置' : '未配置'),
         kvRow('自动刷新 Emby 媒体库', s.embyAutoRefresh ? '已开启' : '已关闭'),
+        kvRow('内置整理', s.organizeEnabled ? '已启用' : '已关闭'),
       ].join('');
       $('#scanNowBtn').disabled = !!sc.running;
     } catch (err) { toast(err.message, true); }
@@ -345,6 +371,14 @@
       $('#setMaxDirs').value = s.maxDirsPerScan || 500; $('#setMaxReqs').value = s.maxRequestsPerScan || 500; $('#setMaxSeconds').value = s.maxScanSeconds || 300;
       $('#setTianyiHosts').value = s.tianyiExtraHosts || ''; $('#setEmbyPathMap').value = s.embyPathMap || '';
       $('#setAutoRefresh').checked = !!s.embyAutoRefresh; $('#setStrictHost').checked = !!s.strictDirectHost;
+      $('#setDirectCache').value = s.directUrlCacheSeconds ?? 60;
+      $('#setTmdbKey').value = ''; $('#setClearTmdbKey').checked = false;
+      $('#setTmdbProxy').value = s.tmdbProxy || ''; $('#setTmdbLang').value = s.tmdbLanguage || 'zh-CN';
+      $('#setOrganizeEnabled').checked = s.organizeEnabled !== false;
+      $('#setOrganizedDir').value = s.organizedDir || './emby-organized';
+      $('#setMovieTemplate').value = s.organizeMovieTemplate || '';
+      $('#setTvTemplate').value = s.organizeTvTemplate || '';
+      $('#setRulesJson').value = s.organizeRulesJson || '';
       const strmDirText = s.strmDir || '/emby-strm';
       $('#strmDirHint').textContent = `Emby 媒体库根目录请指向整个 STRM 目录对应位置（当前模块路径：${strmDirText}）；路径挂载不同也能自动匹配。`;
       $('#embyPathMapHint').textContent = `一般留空即可：只要 Emby 媒体库根目录指向整个 STRM 根目录，模块会自动按相对路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块STRM目录，例如 /media=${strmDirText}。`;
@@ -369,8 +403,17 @@
       maxRequestsPerScan: Number($('#setMaxReqs').value), maxScanSeconds: Number($('#setMaxSeconds').value),
       tianyiExtraHosts: $('#setTianyiHosts').value.trim(), embyPathMap: $('#setEmbyPathMap').value.trim(),
       strictDirectHost: $('#setStrictHost').checked, clearEmbyApiKey: $('#setClearEmbyKey').checked,
+      directUrlCacheSeconds: Number($('#setDirectCache').value),
+      clearTmdbApiKey: $('#setClearTmdbKey').checked,
+      tmdbProxy: $('#setTmdbProxy').value.trim(), tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN',
+      organizeEnabled: $('#setOrganizeEnabled').checked,
+      organizedDir: $('#setOrganizedDir').value.trim(),
+      organizeMovieTemplate: $('#setMovieTemplate').value.trim(),
+      organizeTvTemplate: $('#setTvTemplate').value.trim(),
+      organizeRulesJson: $('#setRulesJson').value.trim(),
     };
     const key = $('#setEmbyKey').value.trim(); if (key) payload.embyApiKey = key;
+    const tmdbKey = $('#setTmdbKey').value.trim(); if (tmdbKey) payload.tmdbApiKey = tmdbKey;
     try {
       const r = await api('/api/settings', { method: 'PUT', body: payload });
       toast('设置已保存' + (r.rewritten ? `，已重建 ${r.rewritten} 个 STRM` : ''));
@@ -380,6 +423,22 @@
   $('#embyTestBtn').addEventListener('click', async () => {
     try { const r = await api('/api/emby/test', { method: 'POST' }); toast('Emby 连接成功：' + ((r.info && (r.info.ServerName || r.info.Version)) || 'OK')); }
     catch (err) { toast(err.message, true); }
+  });
+  $('#tmdbTestBtn').addEventListener('click', async () => {
+    try {
+      // Save key/proxy first so the test uses what is filled in the form.
+      const payload = { tmdbProxy: $('#setTmdbProxy').value.trim(), tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN' };
+      const tk = $('#setTmdbKey').value.trim(); if (tk) payload.tmdbApiKey = tk;
+      if ($('#setClearTmdbKey').checked) payload.clearTmdbApiKey = true;
+      await api('/api/settings', { method: 'PUT', body: payload });
+      await api('/api/tmdb/test', { method: 'POST' }); toast('TMDB 连接成功'); await loadSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#resetTemplatesBtn').addEventListener('click', () => {
+    $('#setMovieTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`;
+    $('#setTvTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`;
+    $('#setRulesJson').value = '';
+    toast('已填入默认模板，保存设置后生效');
   });
 
   // resources
@@ -392,9 +451,9 @@
       const body = $('#resourcesTable tbody');
       if (!list.length) { body.innerHTML = '<tr><td colspan="6" class="muted">暂无资源</td></tr>'; return; }
       body.innerHTML = list.map(r => `<tr>
-        <td><b>${esc(r.targetName)}</b><div class="muted small">${fmtBytes(r.size)}</div></td>
+        <td><b>${esc(r.targetName)}</b><div class="muted small">${r.metadataLoaded ? fmtBytes(r.size) : '首次播放时读取 CAS 元数据'}</div></td>
         <td><span class="badge ${r.status === 'active' ? 'ok' : 'warn'}">${esc(r.status)}</span>${r.strmManualDeleted ? '<div class="muted small">STRM 已手动删除</div>' : ''}</td>
-        <td>${fmtBytes(r.effectiveSliceSize)}<div class="muted small">${esc(r.sliceSource)}</div></td>
+        <td>${r.metadataLoaded ? `${fmtBytes(r.effectiveSliceSize)}<div class="muted small">${esc(r.sliceSource)}</div>` : '<span class="badge warn">待首次播放解析</span>'}</td>
         <td class="mono small">${esc(r.casPath)}</td>
         <td class="mono small">${esc(r.strmFullPath || r.strmPath)}</td>
         <td><div class="row">${resourceActionButtons(r.token)}</div></td></tr>`).join('');
@@ -426,18 +485,398 @@
         <td>${b.attempts}</td>
         <td class="mono small">${esc(b.strmFullPath || b.strmPath)}</td>
         <td><span class="badge ${b.status === 'active' ? 'bad' : 'warn'}">${esc(b.status)}</span></td>
-        <td><div class="row"><button class="btn small ghost" data-block-recheck="${esc(b.token)}">重新检测</button>${resourceActionButtons(b.token)}</div></td></tr>`).join('');
+        <td><div class="row"><button class="btn small ghost" data-block-recheck="${esc(b.token)}">重新检测</button><button class="btn small danger" data-block-del="${esc(b.token)}" data-block-name="${esc(b.targetName || '')}">删除</button></div></td></tr>`).join('');
     } catch (err) { toast(err.message, true); }
   }
   $('#blockedTable').addEventListener('click', async e => {
+    const del = e.target.closest('[data-block-del]');
+    if (del) {
+      const name = del.dataset.blockName || '该资源';
+      if (!confirm(`确定删除和谐资源「${name}」？将同时删除天翼 .cas、本地 .strm、整理目录硬链接和数据库记录，不可恢复。`)) return;
+      del.disabled = true;
+      try {
+        await api(`/api/blocked/${encodeURIComponent(del.dataset.blockDel)}/delete`, { method: 'POST' });
+        toast('资源已完整删除'); await Promise.all([loadBlocked(), loadResources(), loadOrganizerRecords(), loadStatus()]);
+      } catch (err) { toast(err.message, true); }
+      finally { del.disabled = false; }
+      return;
+    }
     const rb = e.target.closest('[data-block-recheck]'); if (!rb) return;
     const btn = rb; btn.disabled = true;
     try {
       const r = await api(`/api/blocked/${encodeURIComponent(rb.dataset.blockRecheck)}/recheck`, { method: 'POST' });
-      toast(r.message || '重新检测通过'); await Promise.all([loadBlocked(), loadResources(), loadStatus()]);
+      toast(r.message || '重新检测通过'); await Promise.all([loadBlocked(), loadResources(), loadOrganizerRecords(), loadStatus()]);
     } catch (err) { toast(err.message, true); await Promise.all([loadBlocked(), loadResources()]); }
     finally { btn.disabled = false; }
   });
+
+
+  // ---------- organizer records & TMDB manual match ----------
+  const ORG_CATEGORIES = ['华语电影','欧美电影','日韩电影','动画电影','其他电影','国产剧','港台剧','欧美剧','日韩剧','动漫','儿童','综艺','纪录片','其他剧集'];
+  function recordSourceRel(r) {
+    let src = r.sourceRel || '';
+    if (r.sourceName) {
+      const i = src.lastIndexOf('/');
+      const dir = i >= 0 ? src.slice(0, i + 1) : '';
+      src = dir + r.sourceName;
+    }
+    if (!src) src = r.casPath || r.sourceName || '';
+    return src;
+  }
+  function splitDisplayPath(p) {
+    const i = p.lastIndexOf('/');
+    if (i < 0) return ['', p];
+    return [p.slice(0, i + 1), p.slice(i + 1)];
+  }
+  function pathCell(p, emptyText) {
+    if (!p) return `<div class="path-cell muted">${esc(emptyText || '—')}</div>`;
+    const [dir, name] = splitDisplayPath(p);
+    return `<div class="path-cell"><span class="path-dir">${esc(dir)}</span><span class="path-name">${esc(name)}</span></div>`;
+  }
+  function orgStatusBadge(st) {
+    const map = { organized: ['ok','已整理'], waiting: ['warn','待识别'], pending: ['warn','待整理'], pending_tmdb: ['warn','TMDB等待'], needs_confirm: ['bad','待确认'], blocked: ['bad','和谐留档'], unavailable: ['warn','不可用'], failed: ['bad','失败'], conflict: ['bad','冲突'], removed: ['bad','已删除'] };
+    return map[st] || ['warn', st || '未知'];
+  }
+  function orgMatchLabel(src) {
+    return ({ embedded: '原路径 TMDB ID', auto: '自动匹配', manual: '手动匹配' })[src] || '未匹配';
+  }
+  function fillOrgCategories(items) {
+    const sel = $('#orgCategory'); if (!sel) return;
+    const cur = state.org.category;
+    const cats = [...ORG_CATEGORIES];
+    (items || []).forEach(r => { if (r.category && !cats.includes(r.category)) cats.push(r.category); });
+    sel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    sel.value = cur || '';
+  }
+  async function loadOrganizerRecords() {
+    const o = state.org;
+    const q = new URLSearchParams();
+    q.set('page', String(o.page)); q.set('pageSize', String(o.pageSize));
+    if (o.q) q.set('q', o.q);
+    if (o.path) q.set('path', o.path);
+    if (o.scope) q.set('scope', o.scope);
+    if (o.category) q.set('category', o.category);
+    if (o.status) q.set('status', o.status);
+    q.set('sort', o.sort); q.set('order', o.order);
+    try {
+      const r = await api('/api/organize/records?' + q.toString());
+      o.items = r.items || []; o.total = r.total || 0; o.page = r.page || 1; o.pageSize = r.pageSize || 50;
+      const maxPage = Math.max(1, Math.ceil(o.total / o.pageSize));
+      if (o.page > maxPage) { o.page = maxPage; return loadOrganizerRecords(); }
+      fillOrgCategories(o.items);
+      renderOrganizerRecords(r.organize || {}, r.tmdb || {});
+    } catch (err) { toast(err.message, true); }
+  }
+  function updateOrgSelectionInfo() {
+    const o = state.org;
+    const count = o.selectAllFiltered ? o.total : o.selected.size;
+    $('#orgSelectedInfo').textContent = o.selectAllFiltered ? `已全选筛选结果 ${count} 项` : `已选 ${count} 项`;
+    $('#orgBatchReorganizeBtn').disabled = count === 0;
+    $('#orgSelectAllFilteredBtn').disabled = o.total === 0;
+  }
+  function renderOrganizerRecords(org, tmdb) {
+    const o = state.org;
+    const body = $('#organizeTable tbody');
+    const tmdbState = ({ ok: '正常', not_configured: '未配置', auth_error: 'API Key 错误', backoff: '退避中', retrying: '重试中' })[tmdb.state] || tmdb.state || '未知';
+    $('#orgStatusInfo').textContent = `整理${org.running ? '中' : '空闲'} · 队列 ${org.pending || 0} · TMDB ${tmdbState}${tmdb.lastError ? ' · ' + tmdb.lastError : ''}`;
+    const pageAllChecked = o.items.length > 0 && (o.selectAllFiltered || o.items.every(r => o.selected.has(r.token)));
+    $('#orgCheckPage').checked = pageAllChecked;
+    if (!o.items.length) {
+      body.innerHTML = '<tr><td colspan="6" class="muted">暂无整理记录</td></tr>';
+      renderOrgPager();
+      updateOrgSelectionInfo();
+      return;
+    }
+    body.innerHTML = o.items.map(r => {
+      const checked = o.selectAllFiltered || o.selected.has(r.token);
+      const [badgeCls, badgeText] = orgStatusBadge(r.status);
+      const src = recordSourceRel(r);
+      const meta = [];
+      meta.push(`<b>${esc(r.title || r.tmdbTitle || '—')}</b> ${r.year ? `(${esc(r.year)})` : ''} ${r.mediaType ? `<span class="badge info">${r.mediaType === 'movie' ? '电影' : '剧集'}</span>` : ''}`);
+      if (r.mediaType === 'tv' && r.season && r.episode) meta.push(`S${String(r.season).padStart(2,'0')}E${String(r.episode).padStart(2,'0')}`);
+      if (r.tmdbId) meta.push(`TMDB ${esc(r.tmdbId)} · ${esc(orgMatchLabel(r.matchSource))}`);
+      else meta.push('TMDB 未匹配');
+      return `<tr>
+        <td><input type="checkbox" data-org-check="${esc(r.token)}" ${checked ? 'checked' : ''}></td>
+        <td>${pathCell(src, '—')}${r.sourceName ? `<div class="cell-meta muted">原 CAS：${esc(r.sourceName)}</div>` : ''}</td>
+        <td>${pathCell(r.targetRel, '尚未生成')}</td>
+        <td><div class="cell-meta">${meta.join(' · ')}</div><div style="margin-top:4px"><span class="badge info">${esc(r.category || '未分类')}</span></div></td>
+        <td><span class="badge ${badgeCls}">${esc(badgeText)}</span>${r.error ? `<div class="cell-meta error-text">${esc(r.error)}</div>` : ''}<div class="cell-meta muted">${fmtTime(r.updatedAt)}</div></td>
+        <td><button class="btn small primary" data-org-reorganize="${esc(r.token)}">重新整理</button></td>
+      </tr>`;
+    }).join('');
+    renderOrgPager();
+    updateOrgSelectionInfo();
+  }
+  function renderOrgPager() {
+    const o = state.org;
+    const pages = Math.max(1, Math.ceil(o.total / o.pageSize));
+    const parts = [`<span class="muted small">共 ${o.total} 条 · 第 ${o.page}/${pages} 页</span>`];
+    parts.push(`<button type="button" data-org-page="${Math.max(1, o.page - 1)}" ${o.page <= 1 ? 'disabled' : ''}>上一页</button>`);
+    const start = Math.max(1, o.page - 2), end = Math.min(pages, o.page + 2);
+    for (let i = start; i <= end; i++) parts.push(`<button type="button" data-org-page="${i}" class="${i === o.page ? 'active' : ''}">${i}</button>`);
+    parts.push(`<button type="button" data-org-page="${Math.min(pages, o.page + 1)}" ${o.page >= pages ? 'disabled' : ''}>下一页</button>`);
+    $('#orgPager').innerHTML = parts.join(' ');
+  }
+  function applyOrgFilters(resetPage = true) {
+    const o = state.org;
+    o.q = $('#orgSearch').value.trim(); o.path = $('#orgPath').value.trim();
+    o.scope = $('#orgScope').value; o.status = $('#orgStatus').value; o.category = $('#orgCategory').value;
+    o.sort = $('#orgSort').value; o.order = $('#orgOrder').value;
+    o.pageSize = Number($('#orgPageSize').value) || 50;
+    if (resetPage) o.page = 1;
+    loadOrganizerRecords();
+  }
+  $('#orgSearchBtn').addEventListener('click', () => applyOrgFilters(true));
+  $('#orgSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyOrgFilters(true); } });
+  $('#orgPath').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyOrgFilters(true); } });
+  $('#orgResetBtn').addEventListener('click', () => {
+    $('#orgSearch').value = ''; $('#orgPath').value = ''; $('#orgScope').value = 'all'; $('#orgStatus').value = ''; $('#orgCategory').value = '';
+    $('#orgSort').value = 'updated_at'; $('#orgOrder').value = 'desc'; $('#orgPageSize').value = '50';
+    state.org.page = 1; state.org.selected.clear(); state.org.selectAllFiltered = false; loadOrganizerRecords();
+  });
+  ['#orgScope','#orgStatus','#orgCategory','#orgSort','#orgOrder','#orgPageSize'].forEach(sel => {
+    $(sel).addEventListener('change', () => applyOrgFilters(true));
+  });
+  $('#organizeTable thead').addEventListener('click', e => {
+    const th = e.target.closest('th[data-sort]'); if (!th) return;
+    const o = state.org; const field = th.dataset.sort;
+    if (o.sort === field) o.order = o.order === 'asc' ? 'desc' : 'asc'; else { o.sort = field; o.order = 'asc'; }
+    $('#orgSort').value = o.sort; $('#orgOrder').value = o.order; o.page = 1; loadOrganizerRecords();
+  });
+  $('#orgPager').addEventListener('click', e => {
+    const b = e.target.closest('[data-org-page]'); if (!b || b.disabled) return;
+    state.org.page = Number(b.dataset.orgPage) || 1; loadOrganizerRecords();
+  });
+  $('#orgCheckPage').addEventListener('change', () => {
+    const o = state.org; const checked = $('#orgCheckPage').checked;
+    o.selectAllFiltered = false;
+    o.items.forEach(r => { if (checked) o.selected.add(r.token); else o.selected.delete(r.token); });
+    renderOrganizerRecords(state.status?.organize || {}, state.status?.tmdb || {});
+  });
+  $('#organizeTable tbody').addEventListener('change', e => {
+    const cb = e.target.closest('[data-org-check]'); if (!cb) return;
+    const o = state.org;
+    if (o.selectAllFiltered) {
+      // Convert select-all-filtered into explicit current-page selection, then apply toggle.
+      o.selectAllFiltered = false;
+      o.items.forEach(r => o.selected.add(r.token));
+    }
+    if (cb.checked) o.selected.add(cb.dataset.orgCheck); else o.selected.delete(cb.dataset.orgCheck);
+    updateOrgSelectionInfo();
+    const allChecked = o.items.length > 0 && o.items.every(r => o.selected.has(r.token));
+    $('#orgCheckPage').checked = allChecked;
+  });
+  $('#orgSelectAllFilteredBtn').addEventListener('click', () => {
+    state.org.selectAllFiltered = true; state.org.selected.clear(); renderOrganizerRecords({}, {});
+    updateOrgSelectionInfo();
+  });
+  $('#orgClearSelBtn').addEventListener('click', () => {
+    state.org.selected.clear(); state.org.selectAllFiltered = false; loadOrganizerRecords();
+  });
+  $('#orgBatchReorganizeBtn').addEventListener('click', async () => {
+    const o = state.org; if (!o.selectAllFiltered && !o.selected.size) return;
+    const payload = o.selectAllFiltered ? {
+      selectAll: true, q: o.q, path: o.path, scope: o.scope, category: o.category, status: o.status,
+    } : { tokens: Array.from(o.selected) };
+    const btn = $('#orgBatchReorganizeBtn'); btn.disabled = true;
+    try {
+      const r = await api('/api/organize/reorganize', { method: 'POST', body: payload });
+      toast(`已提交批量重新整理 ${r.queued || 0} 项`);
+      o.selected.clear(); o.selectAllFiltered = false;
+      await loadOrganizerRecords(); await loadStatus();
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; }
+  });
+  $('#organizeRunBtn').addEventListener('click', async () => {
+    try { await api('/api/organize/run', { method: 'POST' }); toast('已触发增量整理'); await loadOrganizerRecords(); }
+    catch (err) { toast(err.message, true); }
+  });
+  $('#organizeVerifyBtn').addEventListener('click', async () => {
+    try { const r = await api('/api/organize/verify', { method: 'POST' }); toast(`已提交校验整理 ${r.queued || 0} 项`); await loadOrganizerRecords(); }
+    catch (err) { toast(err.message, true); }
+  });
+
+  function orgModalClose() { $('#organizeModal').classList.add('hidden'); state.tm.token = null; state.tm.record = null; }
+  function tmSelectedInfoHtml() {
+    const sel = state.tm.selected; if (!sel) return '';
+    return `<b>${esc(sel.title || '')}</b>${sel.year ? ` (${esc(sel.year)})` : ''} · ${sel.mediaType === 'tv' ? '剧集' : '电影'} · TMDB ${esc(sel.id)}${sel.originalTitle ? `<br>原始标题：${esc(sel.originalTitle)}` : ''}`;
+  }
+  function renderTmResults() {
+    const box = $('#tmResults'); const list = state.tm.results || [];
+    if (!list.length) { box.innerHTML = '<div class="browse-empty">没有匹配结果</div>'; return; }
+    box.innerHTML = list.map((x, idx) => {
+      const selected = state.tm.selected && state.tm.selected.id === x.id && state.tm.selected.mediaType === x.mediaType;
+      return `<div class="tm-item ${selected ? 'selected' : ''}" data-tm-idx="${idx}">
+        ${x.posterUrl ? `<img src="${esc(x.posterUrl)}" alt="poster" loading="lazy">` : '<div class="tm-item-placeholder"></div>'}
+        <div class="tm-info">
+          <div class="tm-title">${esc(x.title || x.originalTitle || '')}</div>
+          <div class="muted small">${x.mediaType === 'tv' ? '剧集' : '电影'} · ${esc(x.year || '未知年份')}${x.originalTitle ? ' · ' + esc(x.originalTitle) : ''}</div>
+          <div class="muted small">${esc((x.overview || '').slice(0, 140))}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  function showTmMatchPanel(show) {
+    $('#tmMatchPanel').classList.toggle('hidden', !show);
+    if (!show) { $('#tmConfirmBtn').disabled = true; $('#tmPreview').textContent = ''; }
+  }
+  function updateTmTypeUI() {
+    const sel = state.tm.selected; if (!sel) return;
+    const mt = $('#tmMediaType').value;
+    const isTV = mt === 'tv';
+    $('#tmSeasonWrap').classList.toggle('hidden', !isTV);
+    $('#tmEpisodeWrap').classList.toggle('hidden', !isTV);
+  }
+  function populateTmEpisodes(season, preferred) {
+    const s = state.tm.seasons.find(x => Number(x.seasonNumber) === Number(season));
+    const count = s && Number(s.episodeCount) > 0 ? Number(s.episodeCount) : 100;
+    const sel = $('#tmEpisode'); const cur = Number(preferred) || 1;
+    let opts = '';
+    for (let i = 1; i <= Math.min(count, 500); i++) opts += `<option value="${i}">第 ${i} 集</option>`;
+    if (cur > Math.min(count, 500)) opts += `<option value="${cur}">第 ${cur} 集</option>`;
+    sel.innerHTML = opts; sel.value = String(cur);
+  }
+  async function loadTmSeasons(tvId, prefSeason, prefEpisode) {
+    try {
+      const seasons = await api(`/api/tmdb/tv/${encodeURIComponent(tvId)}/seasons`) || [];
+      state.tm.seasons = seasons;
+      const sel = $('#tmSeason');
+      if (!seasons.length) { sel.innerHTML = '<option value="1">Season 1</option>'; }
+      else {
+        sel.innerHTML = seasons.map(s => `<option value="${s.seasonNumber}">${esc(s.name || ('Season ' + s.seasonNumber))}（${s.episodeCount || 0} 集）</option>`).join('');
+        if (prefSeason && seasons.some(s => Number(s.seasonNumber) === Number(prefSeason))) sel.value = String(prefSeason);
+        else sel.value = String(seasons[0].seasonNumber);
+      }
+      populateTmEpisodes(sel.value, prefEpisode || 1);
+    } catch (err) {
+      state.tm.seasons = [];
+      $('#tmSeason').innerHTML = '<option value="1">Season 1</option>';
+      populateTmEpisodes(1, prefEpisode || 1);
+      $('#tmError').textContent = '获取季列表失败：' + err.message;
+    }
+  }
+  async function previewTm() {
+    const sel = state.tm.selected; if (!sel) return;
+    const mt = $('#tmMediaType').value;
+    const season = Number($('#tmSeason').value) || 0;
+    const episode = Number($('#tmEpisode').value) || 0;
+    $('#tmError').textContent = '';
+    if (mt === 'tv' && (!season || !episode)) { $('#tmError').textContent = '请选择季和集'; $('#tmConfirmBtn').disabled = true; return; }
+    try {
+      const r = await api('/api/organize/preview', { method: 'POST', body: {
+        token: state.tm.token, tmdbId: sel.id, mediaType: mt, season, episode,
+      }});
+      const src = recordSourceRel(state.tm.record || {});
+      $('#tmPreview').textContent = `原路径：${src}\n整理后：${r.preview}${r.category ? `\n分类：${r.category}` : ''}`;
+      $('#tmConfirmBtn').disabled = false;
+    } catch (err) {
+      $('#tmPreview').textContent = '';
+      $('#tmError').textContent = err.message;
+      $('#tmConfirmBtn').disabled = true;
+    }
+  }
+  async function selectTmResult(item) {
+    state.tm.selected = item;
+    $('#tmMediaType').value = item.mediaType === 'tv' ? 'tv' : 'movie';
+    $('#tmSelectedInfo').innerHTML = tmSelectedInfoHtml();
+    showTmMatchPanel(true);
+    updateTmTypeUI();
+    renderTmResults();
+    const rec = state.tm.record || {};
+    if (item.mediaType === 'tv') {
+      const prefS = rec.mediaType === 'tv' && rec.season > 0 ? rec.season : 1;
+      const prefE = rec.mediaType === 'tv' && rec.episode > 0 ? rec.episode : 1;
+      await loadTmSeasons(item.id, prefS, prefE);
+    }
+    setTimeout(previewTm, 0);
+  }
+  async function searchTmdb() {
+    const q = $('#tmSearch').value.trim();
+    if (!q) { toast('请输入搜索关键词', true); return; }
+    const type = $('#tmType').value; const year = $('#tmYear').value.trim();
+    const seq = ++state.tm.searchSeq;
+    $('#tmResults').innerHTML = '<div class="browse-empty">搜索中…</div>';
+    try {
+      const params = new URLSearchParams({ q }); if (type) params.set('type', type); if (year) params.set('year', year);
+      const res = await api('/api/tmdb/search?' + params.toString());
+      if (seq !== state.tm.searchSeq) return;
+      state.tm.results = res || [];
+      renderTmResults();
+    } catch (err) {
+      if (seq !== state.tm.searchSeq) return;
+      state.tm.results = []; $('#tmResults').innerHTML = `<div class="browse-empty error-text">${esc(err.message)}</div>`;
+    }
+  }
+  function openOrganizeModal(token) {
+    const rec = state.org.items.find(x => x.token === token);
+    if (!rec) { toast('记录不存在', true); return; }
+    state.tm = { token, record: rec, results: [], selected: null, seasons: [], searchSeq: 0 };
+    $('#organizeModalTitle').textContent = `重新整理 · ${rec.title || rec.sourceName || rec.token.slice(0, 8)}`;
+    const src = recordSourceRel(rec);
+    $('#orgCurrentInfo').innerHTML = `原始路径：${esc(src)}<br>当前整理路径：${esc(rec.targetRel || '尚未生成')}<br>当前分类：${esc(rec.category || '未分类')} · TMDB：${rec.tmdbId ? esc(rec.tmdbId) + '（' + esc(orgMatchLabel(rec.matchSource)) + '）' : '未匹配'}${rec.error ? '<br><span class="error-text">' + esc(rec.error) + '</span>' : ''}`;
+    $('#tmSearch').value = rec.title || rec.tmdbTitle || rec.sourceName || '';
+    $('#tmType').value = ''; $('#tmYear').value = '';
+    state.tm.results = []; $('#tmResults').innerHTML = '<div class="browse-empty">输入关键词搜索 TMDB</div>';
+    $('#tmError').textContent = ''; $('#tmPreview').textContent = '';
+    $('#tmConfirmBtn').disabled = true;
+    $('#tmMediaType').value = rec.mediaType === 'tv' || rec.tmdbType === 'tv' ? 'tv' : 'movie';
+    $('#organizeModal').classList.remove('hidden');
+    showTmMatchPanel(false);
+    if (rec.tmdbId) {
+      selectTmResult({
+        id: rec.tmdbId, mediaType: rec.mediaType || rec.tmdbType || 'movie',
+        title: rec.title || rec.tmdbTitle || '', originalTitle: rec.originalTitle || rec.tmdbOriginalTitle || '',
+        year: rec.year || rec.tmdbYear || 0, posterPath: rec.posterPath || '',
+      });
+    } else {
+      searchTmdb();
+    }
+  }
+  $('#organizeModalClose').addEventListener('click', orgModalClose);
+  $('#organizeModalCancel').addEventListener('click', orgModalClose);
+  $('#tmSearchBtn').addEventListener('click', searchTmdb);
+  $('#tmSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchTmdb(); } });
+  $('#tmResults').addEventListener('click', e => {
+    const item = e.target.closest('[data-tm-idx]'); if (!item) return;
+    const x = state.tm.results[Number(item.dataset.tmIdx)]; if (x) selectTmResult(x);
+  });
+  $('#tmMediaType').addEventListener('change', async () => {
+    updateTmTypeUI();
+    const sel = state.tm.selected; if (!sel) return;
+    if ($('#tmMediaType').value === 'tv') {
+      const rec = state.tm.record || {};
+      await loadTmSeasons(sel.id, rec.season || 1, rec.episode || 1);
+    }
+    previewTm();
+  });
+  $('#tmSeason').addEventListener('change', () => { populateTmEpisodes($('#tmSeason').value, 1); previewTm(); });
+  $('#tmEpisode').addEventListener('change', () => previewTm());
+  $('#tmPreviewBtn').addEventListener('click', previewTm);
+  $('#tmConfirmBtn').addEventListener('click', async () => {
+    const sel = state.tm.selected; if (!sel || !state.tm.token) return;
+    const mt = $('#tmMediaType').value;
+    const payload = { tmdbId: sel.id, mediaType: mt, season: Number($('#tmSeason').value) || 0, episode: Number($('#tmEpisode').value) || 0 };
+    const btn = $('#tmConfirmBtn'); btn.disabled = true;
+    try {
+      await api(`/api/organize/records/${encodeURIComponent(state.tm.token)}/manual-match`, { method: 'POST', body: payload });
+      toast('已保存 TMDB 匹配，正在重新整理'); orgModalClose();
+      await loadOrganizerRecords(); await loadStatus();
+      setTimeout(() => { if ($('#tab-organize').classList.contains('active')) loadOrganizerRecords(); }, 800);
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('#organizeModal').classList.contains('hidden')) orgModalClose();
+  });
+  $('#organizeTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-org-reorganize]'); if (!btn) return;
+    openOrganizeModal(btn.dataset.orgReorganize);
+  });
+  setInterval(() => {
+    const active = $('#tab-organize').classList.contains('active');
+    const modalOpen = !$('#organizeModal').classList.contains('hidden');
+    if (active && !document.hidden && !modalOpen) loadOrganizerRecords();
+  }, 5000);
 
   (async () => {
     try { await api('/api/me'); showApp(); } catch (_) { showLogin(); }

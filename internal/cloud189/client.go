@@ -96,6 +96,10 @@ type Client struct {
 	apiBase    string
 	uploadBase string
 
+	// sessionMu serialises token/session refresh so concurrent requests never
+	// race and overwrite a freshly refreshed token.
+	sessionMu sync.Mutex
+
 	// loginMu serialises all interactive login flows (password + QR).
 	loginMu      sync.Mutex
 	loginAttempt *passwordAttempt
@@ -720,6 +724,8 @@ func (c *Client) refreshTokenDepth(ctx context.Context, depth int) error {
 // Transient failures keep the current token/session untouched and never
 // trigger a fresh interactive login.
 func (c *Client) ensureSession(ctx context.Context) error {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
 	err := c.refreshSession(ctx)
 	if err == nil {
 		return nil

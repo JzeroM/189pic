@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -18,6 +19,12 @@ type itemTokenEntry struct {
 	expires time.Time
 }
 
+type itemFlight struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
 // ClientProxy serves port 6666: local /play handling, Emby playback
 // interception -> 302, and streaming reverse proxy to Emby 8096 for
 // everything else (including WebSocket upgrades via httputil.ReverseProxy).
@@ -25,14 +32,15 @@ type ClientProxy struct {
 	st       *Store
 	playback *PlaybackService
 
-	mu      sync.Mutex
-	backend string
-	proxy   *httputil.ReverseProxy
-	itemTTL map[string]itemTokenEntry
+	mu          sync.Mutex
+	backend     string
+	proxy       *httputil.ReverseProxy
+	itemTTL     map[string]itemTokenEntry
+	itemFlights map[string]*itemFlight
 }
 
 func NewClientProxy(st *Store, playback *PlaybackService) *ClientProxy {
-	return &ClientProxy{st: st, playback: playback, itemTTL: map[string]itemTokenEntry{}}
+	return &ClientProxy{st: st, playback: playback, itemTTL: map[string]itemTokenEntry{}, itemFlights: map[string]*itemFlight{}}
 }
 
 func (cp *ClientProxy) ensureProxy() (*httputil.ReverseProxy, error) {
@@ -54,6 +62,18 @@ func (cp *ClientProxy) ensureProxy() (*httputil.ReverseProxy, error) {
 	}
 	rp := httputil.NewSingleHostReverseProxy(target)
 	rp.FlushInterval = -1
+	// Dedicated connection pool for high-concurrency streaming/WebSocket traffic.
+	rp.Transport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
+		ExpectContinueTimeout: 2 * time.Second,
+	}
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
 		origDirector(req)
@@ -195,7 +215,15 @@ func (cp *ClientProxy) cachedItemToken(itemID string) string {
 func (cp *ClientProxy) cacheItemToken(itemID, token string) {
 	cp.mu.Lock()
 	if len(cp.itemTTL) > 2048 {
-		cp.itemTTL = map[string]itemTokenEntry{}
+		now := time.Now()
+		for k, v := range cp.itemTTL {
+			if now.After(v.expires) {
+				delete(cp.itemTTL, k)
+			}
+		}
+		if len(cp.itemTTL) > 4096 {
+			cp.itemTTL = map[string]itemTokenEntry{}
+		}
 	}
 	cp.itemTTL[itemID] = itemTokenEntry{token: token, expires: time.Now().Add(10 * time.Minute)}
 	cp.mu.Unlock()
@@ -205,17 +233,37 @@ func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request
 	if token := cp.cachedItemToken(itemID); token != "" {
 		return token, nil
 	}
+	cp.mu.Lock()
+	if f := cp.itemFlights[itemID]; f != nil {
+		cp.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return f.token, f.err
+	}
+	flight := &itemFlight{done: make(chan struct{})}
+	cp.itemFlights[itemID] = flight
+	cp.mu.Unlock()
 	cfg := cp.st.Config()
 	path, err := cp.playback.lookupEmbyItemPath(ctx, cfg, itemID, clientEmbyToken(r))
-	if err != nil {
-		return "", err
+	token := ""
+	if err == nil {
+		res, rerr := cp.st.ResolveResourceByEmbyPath(path, cfg.STRMDir, cfg.EmbyPathMap)
+		if rerr != nil || res == nil {
+			err = errors.New("未匹配到 CAS 资源")
+		} else {
+			token = res.Token
+			cp.cacheItemToken(itemID, token)
+		}
 	}
-	res, err := cp.st.ResolveResourceByEmbyPath(path, cfg.STRMDir, cfg.EmbyPathMap)
-	if err != nil || res == nil {
-		return "", errors.New("未匹配到 CAS 资源")
-	}
-	cp.cacheItemToken(itemID, res.Token)
-	return res.Token, nil
+	cp.mu.Lock()
+	flight.token, flight.err = token, err
+	delete(cp.itemFlights, itemID)
+	close(flight.done)
+	cp.mu.Unlock()
+	return token, err
 }
 
 func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {

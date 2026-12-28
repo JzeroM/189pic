@@ -5,6 +5,7 @@ data-share
 data-bench
 data-emby
 emby-strm
+emby-organized
 data.db
 *.db
 *.db-wal

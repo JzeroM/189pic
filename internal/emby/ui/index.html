@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=2">
+<link rel="stylesheet" href="/style.css?v=3">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -26,6 +26,7 @@
       <button class="tab" data-tab="roots">监控目录</button>
       <button class="tab" data-tab="settings">设置</button>
       <button class="tab" data-tab="resources">资源 / STRM</button>
+      <button class="tab" data-tab="organize">整理记录</button>
       <button class="tab" data-tab="blocked">和谐资源</button>
     </nav>
     <button id="logoutBtn" class="btn ghost small" type="button">退出</button>
@@ -84,8 +85,19 @@
         <label class="field"><span>每轮最大请求数</span><input id="setMaxReqs" type="number" min="1"></label>
         <label class="field"><span>每轮最大耗时（秒）</span><input id="setMaxSeconds" type="number" min="10"></label>
         <label class="field"><span>天翼额外直链域名（可选，逗号分隔）</span><input id="setTianyiHosts"></label>
+        <label class="field"><span>直链缓存时间（秒，0 表示每次重新获取，最大 120）</span><input id="setDirectCache" type="number" min="0" max="120"></label>
+        <label class="field"><span>TMDB API Key（可选，用于分类整理）</span><input id="setTmdbKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearTmdbKey" type="checkbox"><span>清除已有 TMDB Key</span></label></label>
+        <label class="field"><span>TMDB 代理地址（可选）</span><input id="setTmdbProxy" placeholder="http://127.0.0.1:7890"></label>
+        <label class="field"><span>TMDB 语言</span><input id="setTmdbLang" placeholder="zh-CN"></label>
+        <div class="field"><span>&nbsp;</span><div class="row"><button id="tmdbTestBtn" class="btn ghost" type="button">测试 TMDB 连接</button></div></div>
         <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/emby-strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：Emby 媒体库根目录指向整个 STRM 根目录时，模块会自动按相对路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块STRM目录，例如 /media=/emby-strm。</span></label>
+        <label class="check"><input id="setOrganizeEnabled" type="checkbox"><span>启用内置整理（硬链接到整理目录，需与 STRM 目录同一文件系统）</span></label>
         <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描有变化后自动刷新 Emby 媒体库</span></label>
+        <label class="field"><span>整理输出目录（模块容器/本机路径，需与 STRM 目录同文件系统）</span><input id="setOrganizedDir" required placeholder="/emby-organized"></label>
+        <label class="field span2"><span>电影目录/文件模板</span><textarea id="setMovieTemplate" rows="2"></textarea></label>
+        <label class="field span2"><span>剧集目录/文件模板</span><textarea id="setTvTemplate" rows="2"></textarea></label>
+        <label class="field span2"><span>分类规则 JSON（高级，留空使用内置默认规则）</span><textarea id="setRulesJson" rows="2" placeholder="留空使用内置默认分类规则"></textarea><span class="muted small">默认规则：动画电影/动漫/儿童/综艺/纪录片/华语电影/港台剧/国产剧/日韩电影/日韩剧/欧美电影/欧美剧/其他剧集/其他电影。可留空；修改后自动增量重建整理链接。</span></label>
+        <div class="row span2"><button id="resetTemplatesBtn" class="btn ghost" type="button">恢复默认模板</button></div>
         <label class="check"><input id="setStrictHost" type="checkbox"><span>严格限制天翼直链域名</span></label>
         <div class="row span2"><button class="btn primary" type="submit">保存设置</button></div>
       </form>
@@ -96,6 +108,72 @@
       <div class="table-wrap card"><table id="resourcesTable"><thead><tr><th>目标文件</th><th>状态</th><th>有效分片</th><th>CAS 路径</th><th>STRM 路径</th><th>操作</th></tr></thead><tbody></tbody></table></div>
     </section>
 
+    <section id="tab-organize" class="tab-panel">
+      <div class="section-head"><div><h2>整理记录</h2><p class="muted">按 TMDB 分类并用硬链接整理 STRM；支持模糊搜索、路径搜索、排序、手动匹配和批量重新整理</p></div><div class="row"><button id="organizeRunBtn" class="btn primary" type="button">立即增量整理</button><button id="organizeVerifyBtn" class="btn ghost" type="button">校验整理</button></div></div>
+      <div class="card">
+        <div class="organize-toolbar">
+          <input id="orgSearch" placeholder="搜索资源名/原文件名/整理后文件名/分类">
+          <input id="orgPath" placeholder="路径搜索：原路径或整理后路径">
+          <select id="orgScope">
+            <option value="all">全部字段</option>
+            <option value="source">原路径</option>
+            <option value="target">整理后路径</option>
+            <option value="name">资源名/文件名</option>
+          </select>
+          <select id="orgStatus">
+            <option value="">全部状态</option>
+            <option value="waiting">待识别</option>
+            <option value="pending_tmdb">TMDB 等待重试</option>
+            <option value="needs_confirm">待人工确认</option>
+            <option value="pending">待整理</option>
+            <option value="organized">已整理</option>
+            <option value="blocked">和谐留档</option>
+            <option value="unavailable">不可用</option>
+            <option value="failed">失败</option>
+            <option value="conflict">冲突</option>
+          </select>
+          <select id="orgCategory"><option value="">全部分类</option></select>
+          <select id="orgSort">
+            <option value="updated_at">最近更新时间</option>
+            <option value="source_path">原路径</option>
+            <option value="target_path">整理后路径</option>
+            <option value="category">分类</option>
+            <option value="title">标题</option>
+            <option value="media_type">媒体类型</option>
+            <option value="year">年份</option>
+            <option value="season_episode">标题+季集</option>
+            <option value="tmdb_id">TMDB ID</option>
+            <option value="match_mode">匹配方式</option>
+            <option value="status">状态</option>
+            <option value="organized_at">整理时间</option>
+          </select>
+          <select id="orgOrder"><option value="desc">降序</option><option value="asc">升序</option></select>
+          <select id="orgPageSize"><option value="20">每页 20</option><option value="50" selected>每页 50</option><option value="100">每页 100</option></select>
+          <button id="orgSearchBtn" class="btn primary small" type="button">搜索</button>
+          <button id="orgResetBtn" class="btn ghost small" type="button">重置</button>
+        </div>
+        <div class="row organize-actions">
+          <span id="orgSelectedInfo" class="muted small">已选 0 项</span>
+          <button id="orgBatchReorganizeBtn" class="btn small primary" type="button">批量重新整理</button>
+          <button id="orgSelectAllFilteredBtn" class="btn small ghost" type="button">全选筛选结果</button>
+          <button id="orgClearSelBtn" class="btn small ghost" type="button">清空选择</button>
+          <span id="orgStatusInfo" class="muted small"></span>
+        </div>
+      </div>
+      <div class="table-wrap card"><table id="organizeTable">
+        <thead><tr>
+          <th><input id="orgCheckPage" type="checkbox" title="全选当前页"></th>
+          <th data-sort="source_path" class="sortable">原目录 / 原文件名</th>
+          <th data-sort="target_path" class="sortable">整理后目录 / 重命名文件</th>
+          <th data-sort="title" class="sortable">识别 / TMDB / 分类</th>
+          <th data-sort="status" class="sortable">状态</th>
+          <th>操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div class="row pager" id="orgPager"></div>
+    </section>
+
     <section id="tab-blocked" class="tab-panel">
       <div class="section-head"><div><h2>和谐资源</h2><p class="muted">播放时云端实体数据不存在才自动留档；可手动重新检测或手动删除 CAS / STRM</p></div></div>
       <div class="table-wrap card"><table id="blockedTable"><thead><tr><th>目标文件</th><th>失败原因</th><th>尝试</th><th>CAS 路径</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
@@ -103,6 +181,34 @@
   </main>
 </div>
 
+<div id="organizeModal" class="modal hidden">
+  <div class="modal-card modal-wide">
+    <div class="modal-head"><h3 id="organizeModalTitle">重新整理 · TMDB 匹配</h3><button type="button" class="icon-btn" id="organizeModalClose">×</button></div>
+    <div class="modal-body">
+      <div id="orgCurrentInfo" class="card muted small"></div>
+      <div class="organize-toolbar">
+        <input id="tmSearch" placeholder="搜索资源名 / 标题">
+        <select id="tmType"><option value="">全部</option><option value="movie">电影</option><option value="tv">剧集</option></select>
+        <input id="tmYear" type="number" placeholder="年份（可选）" style="max-width:110px">
+        <button id="tmSearchBtn" class="btn primary small" type="button">搜索 TMDB</button>
+      </div>
+      <div id="tmResults" class="tm-results"><div class="browse-empty">输入关键词搜索 TMDB</div></div>
+      <div id="tmMatchPanel" class="card hidden">
+        <div class="card-head">已选 TMDB 匹配</div>
+        <div id="tmSelectedInfo" class="muted small"></div>
+        <div class="form-grid" style="margin-top:10px">
+          <label class="field"><span>最终媒体类型</span><select id="tmMediaType"><option value="movie">电影</option><option value="tv">剧集</option></select></label>
+          <div class="field" id="tmSeasonWrap"><span>季</span><select id="tmSeason"></select></div>
+          <div class="field" id="tmEpisodeWrap"><span>集</span><select id="tmEpisode"></select></div>
+          <div class="field"><span>&nbsp;</span><button id="tmPreviewBtn" class="btn ghost" type="button">预览整理路径</button></div>
+        </div>
+        <div id="tmPreview" class="preview-box mono small"></div>
+        <p id="tmError" class="error-text"></p>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" id="organizeModalCancel" class="btn ghost">取消</button><button type="button" id="tmConfirmBtn" class="btn primary" disabled>确认匹配并重新整理</button></div>
+  </div>
+</div>
 <div id="qrModal" class="modal hidden">
   <div class="modal-card">
     <div class="modal-head"><h3 id="qrTitle">天翼账号扫码登录</h3><button type="button" class="icon-btn" id="qrCloseBtn">×</button></div>
@@ -133,6 +239,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=2"></script>
+<script src="/app.js?v=3"></script>
 </body>
 </html>

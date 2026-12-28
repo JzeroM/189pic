@@ -1,0 +1,452 @@
+package emby
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/media"
+	"github.com/JzeroM/189pic/internal/meta"
+)
+
+type fakeTMDB struct {
+	mu       sync2Mutex
+	searchTV map[string][]map[string]any
+	searchMV map[string][]map[string]any
+	movies   map[string]map[string]any
+	tvs      map[string]map[string]any
+	status   int32
+	calls    int32
+}
+
+type sync2Mutex struct{ ch chan struct{} }
+
+func newFakeTMDB() *fakeTMDB {
+	return &fakeTMDB{
+		searchTV: map[string][]map[string]any{}, searchMV: map[string][]map[string]any{},
+		movies: map[string]map[string]any{}, tvs: map[string]map[string]any{},
+	}
+}
+
+func (f *fakeTMDB) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&f.calls, 1)
+		if st := atomic.LoadInt32(&f.status); st != 0 {
+			http.Error(w, "upstream failure", int(st))
+			return
+		}
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/search/tv":
+			q := r.URL.Query().Get("query")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": f.searchTV[q]})
+		case p == "/search/movie":
+			q := r.URL.Query().Get("query")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": f.searchMV[q]})
+		case strings.HasPrefix(p, "/movie/"):
+			id := strings.TrimPrefix(p, "/movie/")
+			if d, ok := f.movies[id]; ok {
+				_ = json.NewEncoder(w).Encode(d)
+			} else {
+				http.Error(w, `{"status_message":"not found"}`, http.StatusNotFound)
+			}
+		case strings.HasPrefix(p, "/tv/"):
+			id := strings.TrimPrefix(p, "/tv/")
+			if d, ok := f.tvs[id]; ok {
+				_ = json.NewEncoder(w).Encode(d)
+			} else {
+				http.Error(w, `{"status_message":"not found"}`, http.StatusNotFound)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (f *fakeTMDB) addTVResult(query string, id int, name, date string, popularity float64) {
+	f.searchTV[query] = append(f.searchTV[query], map[string]any{
+		"id": id, "name": name, "first_air_date": date, "popularity": popularity,
+	})
+}
+
+func (f *fakeTMDB) addMovieResult(query string, id int, title, date string, popularity float64) {
+	f.searchMV[query] = append(f.searchMV[query], map[string]any{
+		"id": id, "title": title, "release_date": date, "popularity": popularity,
+	})
+}
+
+func (f *fakeTMDB) addTV(id int, name, date, lang string, countries []string, genres []int) {
+	gs := []map[string]any{}
+	for _, g := range genres {
+		gs = append(gs, map[string]any{"id": g, "name": "g" + string(rune('0'+g%10))})
+	}
+	f.tvs[itoa(id)] = map[string]any{
+		"id": id, "name": name, "first_air_date": date, "original_language": lang,
+		"origin_country": countries, "genres": gs,
+		"seasons": []map[string]any{{"season_number": 1, "name": "Season 1", "episode_count": 12}, {"season_number": 2, "name": "Season 2", "episode_count": 12}},
+	}
+}
+
+func (f *fakeTMDB) addMovie(id int, title, date, lang string, countries []string, genres []int) {
+	gs := []map[string]any{}
+	for _, g := range genres {
+		gs = append(gs, map[string]any{"id": g, "name": "g" + string(rune('0'+g%10))})
+	}
+	pcs := []map[string]any{}
+	for _, c := range countries {
+		pcs = append(pcs, map[string]any{"iso_3166_1": c})
+	}
+	f.movies[itoa(id)] = map[string]any{
+		"id": id, "title": title, "release_date": date, "original_language": lang,
+		"production_countries": pcs, "genres": gs,
+	}
+}
+
+func itoa(n int) string {
+	return strings.TrimSpace(strings.ReplaceAll(jsonNumber(n), "\"", ""))
+}
+func jsonNumber(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func organizerFixture(t *testing.T) (*Store, *Service, *fakeTMDB) {
+	t.Helper()
+	st, _, _ := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	_ = accID
+	_ = rootID
+	ft := newFakeTMDB()
+	srv := httptest.NewServer(ft.handler())
+	t.Cleanup(srv.Close)
+	svc, err := newService(st, 9999, 6666, func(accountID int64) (Cloud, error) { return newFakeCloud(), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetTMDBBases(srv.URL, srv.URL)
+	if err := st.SaveConfig(func(c *Config) { c.TMDBAPIKey = "test-key"; c.OrganizeEnabled = true }); err != nil {
+		t.Fatal(err)
+	}
+	return st, svc, ft
+}
+
+func addOrganizeResource(t *testing.T, st *Store, accID, rootID int64, token, casName, relPath, strmPath string) Resource {
+	t.Helper()
+	targetName := stripCASName(casName)
+	r := Resource{
+		AccountID: accID, CASID: "CAS-" + token, RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/" + relPath + ".cas", CASName: casName, TargetName: targetName, RelPath: relPath,
+		Size: 10, SliceSource: "pending", ModTime: 1700000000, STRMPath: strmPath, Token: token,
+		Status: "active",
+	}
+	if err := st.SaveResource(r); err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config()
+	if err := writeSTRM(cfg.STRMDir, strmPath, "http://192.168.1.10:9999", token); err != nil {
+		t.Fatal(err)
+	}
+	st.EnqueueOrganize(token, "test")
+	return r
+}
+
+func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	cfg := st.Config()
+	// TV show recognized from folders: title/year/season/episode from folder hierarchy.
+	ft.addTVResult("某剧", 20, "某剧", "2024-01-01", 10)
+	ft.addTV(20, "某剧", "2024-01-01", "zh", []string{"CN"}, []int{18})
+	// Movie recognized from filename.
+	ft.addMovieResult("Dune", 10, "Dune", "2021-10-22", 20)
+	ft.addMovie(10, "Dune", "2021-10-22", "en", []string{"US"}, []int{878})
+	// Embedded TMDB ID in folder without year.
+	ft.addTV(30, "带ID剧", "2020-03-01", "zh", []string{"CN"}, []int{18})
+
+	rTV := addOrganizeResource(t, st, 1, 1, "tokTV", "第03集.mkv.cas", "某剧 (2024)/Season 02/第03集.mkv", "媒体/某剧 (2024)/Season 02/第03集.strm")
+	rMovie := addOrganizeResource(t, st, 1, 1, "tokMovie", "Dune.2021.mkv.cas", "Dune.2021.mkv", "媒体/Dune.2021.strm")
+	rEmbed := addOrganizeResource(t, st, 1, 1, "tokEmbed", "01.mkv.cas", "带ID剧 [tmdbid=30]/Season 01/01.mkv", "媒体/带ID剧/Season 01/01.strm")
+
+	svc.Organizer().ProcessOnce(context.Background())
+
+	recTV, _ := st.OrganizeRecordByToken(rTV.Token)
+	if recTV == nil || recTV.Status != "organized" {
+		t.Fatalf("tv record = %+v", recTV)
+	}
+	if recTV.Category != "国产剧" || recTV.TMDBID != 20 || recTV.Season != 2 || recTV.Episode != 3 || recTV.Year != 2024 {
+		t.Fatalf("tv metadata = %+v", recTV)
+	}
+	wantTV := "国产剧/某剧 (2024) - tmdb-20/Season 02/某剧 (2024) - S02E03 - tmdb-20.strm"
+	if recTV.TargetRel != wantTV {
+		t.Fatalf("tv target = %q, want %q", recTV.TargetRel, wantTV)
+	}
+	tvSrc := filepath.Join(cfg.STRMDir, filepath.FromSlash(rTV.STRMPath))
+	tvDst := filepath.Join(cfg.OrganizedDir, filepath.FromSlash(wantTV))
+	if fi1, err1 := os.Stat(tvSrc); err1 != nil {
+		t.Fatal(err1)
+	} else if fi2, err2 := os.Stat(tvDst); err2 != nil || !os.SameFile(fi1, fi2) {
+		t.Fatalf("tv hardlink mismatch: %v", err2)
+	}
+
+	recMovie, _ := st.OrganizeRecordByToken(rMovie.Token)
+	if recMovie == nil || recMovie.Status != "organized" || recMovie.Category != "欧美电影" || recMovie.MatchSource != "auto" {
+		t.Fatalf("movie record = %+v", recMovie)
+	}
+	wantMovie := "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm"
+	if recMovie.TargetRel != wantMovie {
+		t.Fatalf("movie target = %q, want %q", recMovie.TargetRel, wantMovie)
+	}
+
+	recEmbed, _ := st.OrganizeRecordByToken(rEmbed.Token)
+	if recEmbed == nil || recEmbed.Status != "organized" || recEmbed.MatchSource != "embedded" || recEmbed.TMDBID != 30 || recEmbed.Year != 2020 {
+		t.Fatalf("embedded record = %+v", recEmbed)
+	}
+	if recEmbed.TargetRel != "国产剧/带ID剧 (2020) - tmdb-30/Season 01/带ID剧 (2020) - S01E01 - tmdb-30.strm" {
+		t.Fatalf("embedded target = %q", recEmbed.TargetRel)
+	}
+
+	// Re-running is incremental: hardlink stays valid and status organized.
+	beforeCalls := atomic.LoadInt32(&ft.calls)
+	svc.Organizer().ProcessOnce(context.Background())
+	if recTV2, _ := st.OrganizeRecordByToken(rTV.Token); recTV2.Status != "organized" {
+		t.Fatalf("tv after second run = %+v", recTV2)
+	}
+	if atomic.LoadInt32(&ft.calls) != beforeCalls {
+		t.Fatalf("incremental rerun should not re-query TMDB")
+	}
+}
+
+func TestOrganizerSameNameAmbiguityNeedsConfirm(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	ft.addTVResult("同名剧", 100, "同名剧", "2020-01-01", 10)
+	ft.addTVResult("同名剧", 101, "同名剧", "2021-01-01", 9)
+	ft.addTV(100, "同名剧", "2020-01-01", "zh", []string{"CN"}, []int{18})
+	ft.addTV(101, "同名剧", "2021-01-01", "zh", []string{"CN"}, []int{18})
+	ft.addTVResult("同名剧", 102, "同名剧", "2022-01-01", 8)
+	ft.addTV(102, "同名剧", "2022-01-01", "zh", []string{"CN"}, []int{18})
+
+	// No year and multiple same-name candidates -> needs_confirm, no hardlink.
+	r1 := addOrganizeResource(t, st, 1, 1, "tokNoYear", "01.mkv.cas", "同名剧/Season 01/01.mkv", "媒体/同名剧/Season 01/01.strm")
+	// Year in folder disambiguates candidate 101 (2021); candidate 102 is extra search noise.
+	r2 := addOrganizeResource(t, st, 1, 1, "tokWithYear", "01.mkv.cas", "同名剧 (2021)/Season 01/01.mkv", "媒体/同名剧 (2021)/Season 01/01.strm")
+
+	svc.Organizer().ProcessOnce(context.Background())
+	rec1, _ := st.OrganizeRecordByToken(r1.Token)
+	if rec1 == nil || rec1.Status != "needs_confirm" || !strings.Contains(rec1.Error, "同名作品") || rec1.TargetRel != "" {
+		t.Fatalf("ambiguous record = %+v", rec1)
+	}
+	cfg := st.Config()
+	if _, err := os.Stat(filepath.Join(cfg.STRMDir, filepath.FromSlash(r1.STRMPath))); err != nil {
+		t.Fatalf("source STRM must remain: %v", err)
+	}
+	rec2, _ := st.OrganizeRecordByToken(r2.Token)
+	if rec2 == nil || rec2.Status != "organized" || rec2.TMDBID != 101 {
+		t.Fatalf("year-disambiguated record = %+v", rec2)
+	}
+}
+
+func TestOrganizerTMDBFailureRetryAndRecovery(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	ft.addTVResult("故障剧", 40, "故障剧", "2024-01-01", 10)
+	ft.addTV(40, "故障剧", "2024-01-01", "zh", []string{"CN"}, []int{18})
+	atomic.StoreInt32(&ft.status, 500)
+	r := addOrganizeResource(t, st, 1, 1, "tokFail", "01.mkv.cas", "故障剧 (2024)/Season 01/01.mkv", "媒体/故障剧/Season 01/01.strm")
+
+	svc.Organizer().ProcessOnce(context.Background())
+	rec, _ := st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "pending_tmdb" || rec.RetryCount != 1 || rec.NextRetryAt <= time.Now().Unix() || rec.TargetRel != "" {
+		t.Fatalf("pending record = %+v", rec)
+	}
+	if svc.tmdbStatusView()["state"] != "retrying" {
+		t.Fatalf("tmdb status = %v", svc.tmdbStatusView())
+	}
+	// Not due yet: no request should be made.
+	before := atomic.LoadInt32(&ft.calls)
+	svc.Organizer().ProcessOnce(context.Background())
+	if atomic.LoadInt32(&ft.calls) != before {
+		t.Fatal("retry should wait until next_retry_at")
+	}
+	// Recover and force due retry.
+	atomic.StoreInt32(&ft.status, 0)
+	st.SetOrganizeQueueRetry(r.Token, time.Now().Unix()-1)
+	svc.Organizer().ProcessOnce(context.Background())
+	rec, _ = st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" || rec.Category != "国产剧" {
+		t.Fatalf("recovered record = %+v", rec)
+	}
+}
+
+func TestOrganizerDeleteLinkageRemovesHardlink(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	ft.addMovieResult("联动电影", 50, "联动电影", "2023-01-01", 10)
+	ft.addMovie(50, "联动电影", "2023-01-01", "zh", []string{"CN"}, []int{18})
+	fakeCloud := newFakeCloud()
+	svc.cloudFor = func(int64) (Cloud, error) { return fakeCloud, nil }
+	svc.playback.cloudFor = svc.cloudFor
+	r := addOrganizeResource(t, st, 1, 1, "tokLink", "联动电影.2023.mkv.cas", "联动电影.2023.mkv", "媒体/联动电影.strm")
+	svc.Organizer().ProcessOnce(context.Background())
+	rec, _ := st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" {
+		t.Fatalf("record = %+v", rec)
+	}
+	cfg := st.Config()
+	linkFull := filepath.Join(cfg.OrganizedDir, filepath.FromSlash(rec.TargetRel))
+	if _, err := os.Stat(linkFull); err != nil {
+		t.Fatal(err)
+	}
+	// Deleting CAS from resource page enqueues cleanup; worker removes organized hardlink.
+	if err := svc.playback.ManualDeleteCAS(context.Background(), r.Token); err != nil {
+		t.Fatal(err)
+	}
+	svc.Organizer().ProcessOnce(context.Background())
+	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
+		t.Fatalf("organized hardlink should be removed after CAS delete: %v", err)
+	}
+	rec, _ = st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "unavailable" {
+		t.Fatalf("record after CAS delete = %+v", rec)
+	}
+}
+
+func TestDefaultClassificationRules(t *testing.T) {
+	rules := DefaultOrganizeRules()
+	cases := []struct {
+		mt        string
+		genres    []meta.Genre
+		countries []string
+		lang      string
+		want      string
+	}{
+		{"movie", []meta.Genre{{ID: 16}}, []string{"CN"}, "zh", "动画电影"},
+		{"tv", []meta.Genre{{ID: 16}}, []string{"JP"}, "ja", "动漫"},
+		{"tv", []meta.Genre{{ID: 10762}}, []string{"US"}, "en", "儿童"},
+		{"tv", []meta.Genre{{ID: 10764}}, []string{"CN"}, "zh", "综艺"},
+		{"movie", []meta.Genre{{ID: 99}}, []string{"CN"}, "zh", "纪录片"},
+		{"tv", []meta.Genre{{ID: 99}}, []string{"US"}, "en", "纪录片"},
+		{"movie", []meta.Genre{{ID: 18}}, []string{"CN"}, "zh", "华语电影"},
+		{"movie", []meta.Genre{{ID: 18}}, []string{"HK"}, "zh", "华语电影"},
+		{"tv", []meta.Genre{{ID: 18}}, []string{"TW"}, "zh", "港台剧"},
+		{"tv", []meta.Genre{{ID: 18}}, []string{"CN"}, "zh", "国产剧"},
+		{"movie", []meta.Genre{{ID: 18}}, []string{"JP"}, "ja", "日韩电影"},
+		{"tv", []meta.Genre{{ID: 18}}, []string{"KR"}, "ko", "日韩剧"},
+		{"movie", []meta.Genre{{ID: 18}}, []string{"US"}, "en", "欧美电影"},
+		{"tv", []meta.Genre{{ID: 18}}, []string{"GB"}, "en", "欧美剧"},
+		{"tv", []meta.Genre{{ID: 18}}, []string{"TH"}, "th", "其他剧集"},
+		{"movie", []meta.Genre{{ID: 18}}, []string{"IN"}, "hi", "其他电影"},
+	}
+	for _, c := range cases {
+		if got := classifyByTMDB(rules, c.mt, c.genres, c.countries, c.lang); got != c.want {
+			t.Fatalf("classify(%s,%v,%v,%s)=%q want %q", c.mt, c.genres, c.countries, c.lang, got, c.want)
+		}
+	}
+}
+
+func TestTemplatesNamingAndEmbyValidation(t *testing.T) {
+	info := mediaInfoForTest("movie", "流浪地球: 测试?", 2019, 0, 0)
+	rel, err := renderOrganizePath(DefaultMovieTemplate, "流浪地球.mkv", info, 535167, "movie", "华语电影", "科幻", "CN", "zh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "华语电影/流浪地球 - 测试 (2019) - tmdb-535167/流浪地球 - 测试 (2019) - tmdb-535167.strm"
+	if rel != want {
+		t.Fatalf("movie template = %q, want %q", rel, want)
+	}
+	if err := validateEmbyPath("movie", rel, false); err != nil {
+		t.Fatal(err)
+	}
+	tvInfo := mediaInfoForTest("tv", "庆余年", 2019, 2, 1)
+	tvRel, err := renderOrganizePath(DefaultTVTemplate, "第01集.mkv", tvInfo, 93741, "tv", "国产剧", "剧情", "CN", "zh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTV := "国产剧/庆余年 (2019) - tmdb-93741/Season 02/庆余年 (2019) - S02E01 - tmdb-93741.strm"
+	if tvRel != wantTV {
+		t.Fatalf("tv template = %q, want %q", tvRel, wantTV)
+	}
+	if err := validateEmbyPath("tv", tvRel, true); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown year: no empty parentheses.
+	noYear := mediaInfoForTest("movie", "无年份", 0, 0, 0)
+	relNoYear, err := renderOrganizePath(DefaultMovieTemplate, "无年份.mkv", noYear, 0, "movie", "其他电影", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(relNoYear, "()") || strings.Contains(relNoYear, "tmdb") {
+		t.Fatalf("no year/tmdb template = %q", relNoYear)
+	}
+	if err := validateEmbyPath("tv", "其他剧集/无季集.strm", false); err == nil {
+		t.Fatal("tv path without season dir/SxxEyy must fail validation")
+	}
+}
+
+func mediaInfoForTest(mt, title string, year, season, episode int) media.Info {
+	return media.Info{MediaType: mt, Title: title, Year: year, Season: season, Episode: episode}
+}
+
+var _ = cloud189.Token{}
+
+func TestOrganizeRecordsStoreSearchPathSortPagination(t *testing.T) {
+	st, _, _ := newTestStore(t)
+	now := time.Now().Unix()
+	records := []OrganizeRecord{
+		{Token: "t1", SourceRel: "原目录/某剧/第 1 集.mkv.cas", SourceName: "第 1 集.mkv.cas", TargetRel: "国产剧/某剧 (2024) - tmdb-1/Season 01/某剧 (2024) - S01E01 - tmdb-1.strm", Title: "某剧", TMDBTitle: "某剧", MediaType: "tv", Year: 2024, Category: "国产剧", Status: "organized", UpdatedAt: now},
+		{Token: "t2", SourceRel: "动漫/另一部/02.mkv.cas", SourceName: "02.mkv.cas", TargetRel: "动漫/另一部 (2023) - tmdb-2/Season 01/另一部 (2023) - S01E02 - tmdb-2.strm", Title: "另一部", TMDBTitle: "另一部", MediaType: "tv", Year: 2023, Category: "动漫", Status: "needs_confirm", UpdatedAt: now - 10},
+		{Token: "t3", SourceRel: "电影/流浪地球.mkv.cas", SourceName: "流浪地球.mkv.cas", TargetRel: "华语电影/流浪地球 (2019) - tmdb-3/流浪地球 (2019) - tmdb-3.strm", Title: "流浪地球", TMDBTitle: "流浪地球", MediaType: "movie", Year: 2019, Category: "华语电影", Status: "organized", UpdatedAt: now - 20},
+	}
+	for _, r := range records {
+		if err := st.SaveOrganizeRecord(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keyword search across source path, target path, title and category.
+	res, err := st.OrganizeRecordsPage(OrganizeListQuery{Q: "Season 01", PageSize: 10})
+	if err != nil || res.Total != 2 {
+		t.Fatalf("q Season 01 total=%d err=%v", res.Total, err)
+	}
+	// Multi-keyword AND search on original filename.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Q: "第 1 集 某剧", PageSize: 10})
+	if res.Total != 1 || res.Items[0].Token != "t1" {
+		t.Fatalf("multi keyword = %+v", res)
+	}
+	// Path search scoped to target.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Path: "动漫/另一部", Scope: "target", PageSize: 10})
+	if res.Total != 1 || res.Items[0].Token != "t2" {
+		t.Fatalf("target path = %+v", res)
+	}
+	// Path search supports backslashes and source scope.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Path: `电影\流浪地球`, Scope: "source", PageSize: 10})
+	if res.Total != 1 || res.Items[0].Token != "t3" {
+		t.Fatalf("source path backslash = %+v", res)
+	}
+	// Wildcard characters are escaped.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Q: "%", PageSize: 10})
+	if res.Total != 0 {
+		t.Fatalf("escaped wildcard total=%d", res.Total)
+	}
+	// Sort by category ascending + pagination stability.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Sort: "category", Order: "asc", PageSize: 10})
+	if res.Total != 3 || len(res.Items) != 3 {
+		t.Fatalf("sort result = %+v", res)
+	}
+	// Category and status filters.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Category: "动漫", Status: "needs_confirm", PageSize: 10})
+	if res.Total != 1 || res.Items[0].Token != "t2" {
+		t.Fatalf("filters = %+v", res)
+	}
+	// Pagination second page.
+	res, _ = st.OrganizeRecordsPage(OrganizeListQuery{Sort: "updated_at", Order: "desc", Page: 2, PageSize: 2})
+	if res.Total != 3 || len(res.Items) != 1 {
+		t.Fatalf("pagination page2 = %+v", res)
+	}
+	// Enqueue matching filter.
+	n, err := st.EnqueueMatchingOrganize(OrganizeListQuery{Category: "国产剧"}, "test")
+	if err != nil || n != 1 {
+		t.Fatalf("enqueue matching n=%d err=%v", n, err)
+	}
+}

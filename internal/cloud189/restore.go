@@ -122,7 +122,7 @@ func (c *Client) GetDownloadURL(ctx context.Context, fileID string) (string, err
 	if strings.TrimSpace(fileID) == "" {
 		return "", fmt.Errorf("文件 ID 为空")
 	}
-	rawURL := c.apiBase + "/file/getFileDownloadUrl.action?" + url.Values{
+	rawURL := c.apiBase + "/getFileDownloadUrl.action?" + url.Values{
 		"fileId": {fileID},
 		"dt":     {"3"},
 		"flag":   {"1"},

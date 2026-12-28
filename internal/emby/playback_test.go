@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
 )
 
@@ -327,5 +328,131 @@ func TestPlaybackManualDeleteCASAndSTRM(t *testing.T) {
 	}
 	if len(fake2.deleteCalls) != 1 || fake2.deleteCalls[0].ID != res2.CASID {
 		t.Fatalf("blocked delete calls = %+v", fake2.deleteCalls)
+	}
+}
+
+func TestPlaybackLazyCASMetadataAndCacheConfig(t *testing.T) {
+	st, fake, pb, res, _ := playbackFixture(t)
+	// Reset resource to pending metadata as produced by Plan A scan.
+	res.Size, res.MD5, res.SliceMD5, res.SliceMD5s = 0, "", "", nil
+	res.SliceSize, res.EffectiveSlice, res.SliceSource = 0, 0, "pending"
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	legacySize := int64(30) << 30
+	fake.files[res.CASID] = legacyCAS(t, "a.mkv", legacySize, "aabb", "ccdd")
+	u, err := pb.Play(context.Background(), res.Token)
+	if err != nil {
+		t.Fatalf("first lazy play: %v", err)
+	}
+	if !strings.HasPrefix(u, "https://ctyun.cn/") {
+		t.Fatalf("url = %q", u)
+	}
+	if fake.readCalls[res.CASID] != 1 {
+		t.Fatalf("CAS read calls = %d, want 1", fake.readCalls[res.CASID])
+	}
+	got, _ := st.ResourceByToken(res.Token)
+	if got.MD5 != "AABB" || got.SliceMD5 != "CCDD" || got.SliceSource != "formula" || got.EffectiveSlice != cas.SliceSize(legacySize) || got.Size != legacySize {
+		t.Fatalf("lazy parsed resource = %+v", got)
+	}
+	if len(fake.restoreOpts) != 1 || fake.restoreOpts[0].SliceSize != cas.SliceSize(legacySize) || fake.restoreOpts[0].MD5 != "AABB" {
+		t.Fatalf("restore opts = %+v", fake.restoreOpts)
+	}
+	// Cache hit: neither CAS read nor restore repeats.
+	pb.clearURL(res.Token)
+	if err := st.SaveConfig(func(c *Config) { c.DirectURLCacheSec = 60 }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pb.Play(context.Background(), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	if fake.readCalls[res.CASID] != 1 {
+		t.Fatalf("CAS must not be re-read after metadata persisted: %d", fake.readCalls[res.CASID])
+	}
+	// Disable direct URL cache: every Play re-restores but metadata stays cached.
+	if err := st.SaveConfig(func(c *Config) { c.DirectURLCacheSec = 0 }); err != nil {
+		t.Fatal(err)
+	}
+	pb.clearURL(res.Token)
+	beforeRestores := fake.restoreCalls
+	if _, err := pb.Play(context.Background(), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pb.Play(context.Background(), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	if fake.restoreCalls != beforeRestores+2 {
+		t.Fatalf("cache disabled restores = %d, want %d", fake.restoreCalls, beforeRestores+2)
+	}
+	if fake.readCalls[res.CASID] != 1 {
+		t.Fatalf("metadata should stay cached with URL cache disabled: reads=%d", fake.readCalls[res.CASID])
+	}
+}
+
+func TestPlaybackLazyMetadataExplicitSliceInvalidAndTransient(t *testing.T) {
+	st, fake, pb, res, _ := playbackFixture(t)
+	res.MD5, res.SliceMD5, res.SliceMD5s = "", "", nil
+	res.SliceSize, res.EffectiveSlice, res.SliceSource = 0, 0, "pending"
+	// Explicit slice_size (5 MiB) must win over formula (10 MiB) at first play.
+	explicitSize := int64(20) << 20
+	fake.files[res.CASID] = encodeCAS(t, &cas.Info{Name: "a.mkv", Size: explicitSize, MD5: "aa", SliceMD5: "bb", SliceSize: 5 << 20})
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pb.Play(context.Background(), res.Token); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.ResourceByToken(res.Token)
+	if got.SliceSize != 5<<20 || got.EffectiveSlice != 5<<20 || got.SliceSource != "payload" || got.Size != explicitSize {
+		t.Fatalf("explicit metadata = %+v", got)
+	}
+	if fake.restoreOpts[0].SliceSize != 5<<20 {
+		t.Fatalf("restore slice = %d", fake.restoreOpts[0].SliceSize)
+	}
+
+	// Invalid CAS payload is detected on first play, marks resource invalid, does not archive.
+	res2 := res
+	res2.CASID = "CAS-BAD"
+	res2.Token = "tokBad"
+	res2.MD5, res2.SliceMD5, res2.EffectiveSlice, res2.SliceSize, res2.SliceSource = "", "", 0, 0, "pending"
+	res2.STRMPath = "媒体/bad.strm"
+	if err := st.SaveResource(res2); err != nil {
+		t.Fatal(err)
+	}
+	fake.files["CAS-BAD"] = []byte("not-a-cas")
+	_, err := pb.Play(context.Background(), res2.Token)
+	var pe *PlaybackError
+	if !errors.As(err, &pe) || pe.Status != http.StatusGone || pe.Code != "invalid_cas" {
+		t.Fatalf("invalid CAS err = %#v", err)
+	}
+	bad, _ := st.ResourceByToken(res2.Token)
+	if bad.Status != "invalid" {
+		t.Fatalf("invalid resource status = %q", bad.Status)
+	}
+	if b, _ := st.BlockedByToken(res2.Token); b != nil {
+		t.Fatalf("invalid CAS must not enter harmony archive: %+v", b)
+	}
+
+	// Transient read failure returns 503, no archive, retry works later.
+	res3 := res
+	res3.CASID = "CAS-FLAKY"
+	res3.Token = "tokFlaky"
+	res3.MD5, res3.SliceMD5, res3.EffectiveSlice, res3.SliceSize, res3.SliceSource = "", "", 0, 0, "pending"
+	res3.STRMPath = "媒体/flaky.strm"
+	if err := st.SaveResource(res3); err != nil {
+		t.Fatal(err)
+	}
+	fake.files["CAS-FLAKY"] = encodeCAS(t, &cas.Info{Name: "flaky.mkv", Size: 100, MD5: "12", SliceMD5: "34"})
+	fake.readErr["CAS-FLAKY"] = errors.New("connection reset by peer")
+	_, err = pb.Play(context.Background(), res3.Token)
+	if !errors.As(err, &pe) || pe.Status != http.StatusServiceUnavailable || pe.Code != "upstream" {
+		t.Fatalf("transient err = %#v", err)
+	}
+	if b, _ := st.BlockedByToken(res3.Token); b != nil {
+		t.Fatalf("transient read failure archived: %+v", b)
+	}
+	delete(fake.readErr, "CAS-FLAKY")
+	if _, err := pb.Play(context.Background(), res3.Token); err != nil {
+		t.Fatalf("retry after transient: %v", err)
 	}
 }

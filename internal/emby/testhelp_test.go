@@ -186,11 +186,15 @@ func newTestStore(t *testing.T) (*Store, string, string) {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	organizedDir := filepath.Join(t.TempDir(), "organized")
 	if err := st.SaveConfig(func(c *Config) {
 		c.RequestIntervalMS = 0
 		c.ScanIntervalMin = 60
 		c.PlayBaseURL = "http://192.168.1.10:9999"
 		c.TempDir = "/189pic_emby_temp"
+		c.OrganizedDir = organizedDir
+		c.OrganizeEnabled = true
+		c.TMDBAPIKey = ""
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}

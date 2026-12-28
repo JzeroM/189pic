@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/JzeroM/189pic/internal/cas"
 	"github.com/JzeroM/189pic/internal/cloud189"
+	"github.com/JzeroM/189pic/internal/media"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -117,7 +119,13 @@ func (s *Service) settingsView(cfg Config) map[string]any {
 		"maxRequestsPerScan": cfg.MaxRequestsScan, "maxScanSeconds": cfg.MaxScanSeconds,
 		"tianyiExtraHosts": cfg.TianyiExtraHosts, "strictDirectHost": cfg.StrictDirectHost,
 		"embyPathMap": cfg.EmbyPathMap, "adminPort": s.adminPort, "clientPort": s.clientPort,
-		"localIPs": LocalIPs(),
+		"localIPs":              LocalIPs(),
+		"directUrlCacheSeconds": cfg.DirectURLCacheSec,
+		"tmdbApiKey":            "", "hasTmdbApiKey": strings.TrimSpace(cfg.TMDBAPIKey) != "",
+		"tmdbProxy": cfg.TMDBProxy, "tmdbLanguage": cfg.TMDBLanguage,
+		"organizeEnabled": cfg.OrganizeEnabled, "organizedDir": cfg.OrganizedDir,
+		"organizeMovieTemplate": cfg.OrganizeMovieTemplate, "organizeTvTemplate": cfg.OrganizeTVTemplate,
+		"organizeRulesJson": cfg.OrganizeRulesJSON, "organizeRulesVersion": cfg.OrganizeRulesVersion,
 	}
 }
 
@@ -164,10 +172,20 @@ func (s *Service) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /api/resources/{token}/delete-strm", s.auth(s.handleResourceDeleteSTRM))
 	mux.HandleFunc("GET /api/blocked", s.auth(s.handleBlocked))
 	mux.HandleFunc("POST /api/blocked/{token}/recheck", s.auth(s.handleBlockedRecheck))
-	mux.HandleFunc("POST /api/blocked/{token}/delete-cas", s.auth(s.handleResourceDeleteCAS))
-	mux.HandleFunc("POST /api/blocked/{token}/delete-strm", s.auth(s.handleResourceDeleteSTRM))
+	mux.HandleFunc("POST /api/blocked/{token}/delete", s.auth(s.handleBlockedDeleteFull))
 	mux.HandleFunc("GET /api/tianyi/browse", s.auth(s.handleTianyiBrowse))
 	mux.HandleFunc("POST /api/tianyi/mkdir", s.auth(s.handleTianyiMkdir))
+	mux.HandleFunc("POST /api/tmdb/test", s.auth(s.handleTMDBTest))
+	mux.HandleFunc("GET /api/tmdb/search", s.auth(s.handleTMDBSearch))
+	mux.HandleFunc("GET /api/tmdb/tv/{id}/seasons", s.auth(s.handleTMDBSeasons))
+	mux.HandleFunc("GET /api/tmdb/image", s.auth(s.handleTMDBImage))
+	mux.HandleFunc("GET /api/organize/records", s.auth(s.handleOrganizeRecords))
+	mux.HandleFunc("POST /api/organize/records/{token}/reorganize", s.auth(s.handleOrganizeOne))
+	mux.HandleFunc("POST /api/organize/records/{token}/manual-match", s.auth(s.handleOrganizeManualMatch))
+	mux.HandleFunc("POST /api/organize/reorganize", s.auth(s.handleOrganizeBatch))
+	mux.HandleFunc("POST /api/organize/preview", s.auth(s.handleOrganizePreview))
+	mux.HandleFunc("POST /api/organize/run", s.auth(s.handleOrganizeRun))
+	mux.HandleFunc("POST /api/organize/verify", s.auth(s.handleOrganizeVerify))
 
 	// Playback content endpoint is exposed on the management/STRM port.
 	mux.HandleFunc("/play/", s.playback.ServePlayback)
@@ -218,6 +236,8 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"scan": s.scanner.Status(), "counts": s.st.Counts(),
 		"settings": s.settingsView(cfg), "accounts": len(mustAccounts(s.st)),
+		"organize": s.organizer.Status(), "organizeSummary": s.st.OrganizeSummary(),
+		"tmdb": s.tmdbStatusView(),
 	})
 }
 
@@ -247,6 +267,16 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TianyiExtraHosts  *string `json:"tianyiExtraHosts"`
 		StrictDirectHost  *bool   `json:"strictDirectHost"`
 		EmbyPathMap       *string `json:"embyPathMap"`
+		DirectURLCacheSec *int    `json:"directUrlCacheSeconds"`
+		TMDBAPIKey        *string `json:"tmdbApiKey"`
+		ClearTMDBAPIKey   bool    `json:"clearTmdbApiKey"`
+		TMDBProxy         *string `json:"tmdbProxy"`
+		TMDBLanguage      *string `json:"tmdbLanguage"`
+		OrganizeEnabled   *bool   `json:"organizeEnabled"`
+		OrganizedDir      *string `json:"organizedDir"`
+		MovieTemplate     *string `json:"organizeMovieTemplate"`
+		TVTemplate        *string `json:"organizeTvTemplate"`
+		OrganizeRulesJSON *string `json:"organizeRulesJson"`
 	}
 	if !decodeBody(w, r, &in) {
 		return
@@ -333,15 +363,127 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if in.EmbyPathMap != nil {
 		next.EmbyPathMap = strings.TrimSpace(*in.EmbyPathMap)
 	}
+	if in.DirectURLCacheSec != nil {
+		if *in.DirectURLCacheSec < 0 || *in.DirectURLCacheSec > 120 {
+			writeErr(w, http.StatusBadRequest, "直链缓存时间需在 0～120 秒之间")
+			return
+		}
+		next.DirectURLCacheSec = *in.DirectURLCacheSec
+	}
+	if in.TMDBAPIKey != nil {
+		next.TMDBAPIKey = strings.TrimSpace(*in.TMDBAPIKey)
+	}
+	if in.ClearTMDBAPIKey {
+		next.TMDBAPIKey = ""
+	}
+	if in.TMDBProxy != nil {
+		proc := strings.TrimSpace(*in.TMDBProxy)
+		if proc != "" {
+			if u, err := url.Parse(proc); err != nil || u.Scheme == "" || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "TMDB 代理地址无效")
+				return
+			}
+		}
+		next.TMDBProxy = proc
+	}
+	if in.TMDBLanguage != nil {
+		lang := strings.TrimSpace(*in.TMDBLanguage)
+		if lang == "" {
+			lang = "zh-CN"
+		}
+		next.TMDBLanguage = lang
+	}
+	if in.OrganizeEnabled != nil {
+		next.OrganizeEnabled = *in.OrganizeEnabled
+	}
+	if in.OrganizedDir != nil {
+		od := strings.TrimSpace(*in.OrganizedDir)
+		if od == "" {
+			writeErr(w, http.StatusBadRequest, "整理输出目录不能为空")
+			return
+		}
+		next.OrganizedDir = od
+	}
+	if in.MovieTemplate != nil {
+		tpl := strings.TrimSpace(*in.MovieTemplate)
+		if err := validateOrganizeTemplate(tpl, "movie"); err != nil {
+			writeErr(w, http.StatusBadRequest, "电影整理模板无效: "+err.Error())
+			return
+		}
+		next.OrganizeMovieTemplate = tpl
+	}
+	if in.TVTemplate != nil {
+		tpl := strings.TrimSpace(*in.TVTemplate)
+		if err := validateOrganizeTemplate(tpl, "tv"); err != nil {
+			writeErr(w, http.StatusBadRequest, "剧集整理模板无效: "+err.Error())
+			return
+		}
+		next.OrganizeTVTemplate = tpl
+	}
+	if in.OrganizeRulesJSON != nil {
+		raw := strings.TrimSpace(*in.OrganizeRulesJSON)
+		if _, err := loadOrganizeRules(raw); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		next.OrganizeRulesJSON = raw
+	}
+	rulesChanged := next.OrganizeMovieTemplate != old.OrganizeMovieTemplate ||
+		next.OrganizeTVTemplate != old.OrganizeTVTemplate ||
+		next.OrganizeRulesJSON != old.OrganizeRulesJSON ||
+		next.OrganizedDir != old.OrganizedDir || next.OrganizeEnabled != old.OrganizeEnabled
+	if rulesChanged {
+		if next.OrganizeRulesVersion <= 0 {
+			next.OrganizeRulesVersion = 1
+		}
+		next.OrganizeRulesVersion++
+	}
+	tmdbChanged := next.TMDBAPIKey != old.TMDBAPIKey || next.TMDBProxy != old.TMDBProxy
 	if err := s.st.SaveConfig(func(c *Config) { *c = next }); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if tmdbChanged {
+		s.tmdbRuntime.mu.Lock()
+		s.tmdbRuntime.authError = ""
+		s.tmdbRuntime.blockedUntil = time.Time{}
+		s.tmdbRuntime.consecutive = 0
+		s.tmdbRuntime.lastError = ""
+		s.tmdbRuntime.mu.Unlock()
+		s.st.RequeueOrganizeByStatus([]string{"pending_tmdb", "needs_confirm", "failed"}, "tmdb_config_changed")
+		if s.organizer != nil {
+			s.organizer.Trigger()
+		}
+	}
 	rewritten := 0
 	if next.PlayBaseURL != old.PlayBaseURL || next.STRMDir != old.STRMDir {
 		rewritten, _ = s.rebuildAllSTRM()
+		rulesChanged = true
+	}
+	if rulesChanged {
+		if next.OrganizeEnabled {
+			s.st.EnqueueAllOrganize("rules_changed")
+		}
+		if s.organizer != nil {
+			s.organizer.Trigger()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.settingsView(next), "rewritten": rewritten})
+}
+
+func validateOrganizeTemplate(tpl, mediaType string) error {
+	if strings.TrimSpace(tpl) == "" {
+		return errors.New("模板不能为空")
+	}
+	info := media.Info{MediaType: mediaType, Title: "示例片名", Year: 2024, Season: 1, Episode: 1}
+	if mediaType == "movie" {
+		info.Season, info.Episode = 0, 0
+	}
+	rel, err := renderOrganizePath(tpl, "测试视频.mkv", info, 12345, mediaType, "华语电影", "剧情", "CN", "zh")
+	if err != nil {
+		return err
+	}
+	return validateEmbyPath(mediaType, rel, mediaType == "tv")
 }
 
 func (s *Service) rebuildAllSTRM() (int, int) {
@@ -635,6 +777,7 @@ func (s *Service) resourceView(r Resource) map[string]any {
 		"casName": r.CASName, "targetName": r.TargetName, "size": r.Size, "sliceSize": r.SliceSize,
 		"effectiveSliceSize": r.EffectiveSlice, "sliceSource": r.SliceSource, "strmPath": r.STRMPath,
 		"strmFullPath": full, "token": r.Token, "status": r.Status, "strmManualDeleted": r.STRMManualDeleted,
+		"relPath": r.RelPath, "metadataLoaded": strings.TrimSpace(r.MD5) != "" && r.EffectiveSlice > 0,
 		"lastSeenAt": r.LastSeenAt, "updatedAt": r.UpdatedAt,
 	}
 }

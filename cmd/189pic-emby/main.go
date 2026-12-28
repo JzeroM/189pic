@@ -52,6 +52,7 @@ func main() {
 
 	// Optional env overrides for local deployment convenience.
 	rebuildNeeded := false
+	rulesChanged := false
 	curCfg := st.Config()
 	if filepath.Clean(curCfg.STRMDir) != filepath.Clean(strmDir) {
 		_ = st.SaveConfig(func(c *emby.Config) { c.STRMDir = strmDir })
@@ -74,6 +75,21 @@ func main() {
 		}
 		_ = st.SaveConfig(func(c *emby.Config) { c.BackendURL = u })
 	}
+	if v := strings.TrimSpace(os.Getenv("ORGANIZED_DIR")); v != "" {
+		if curCfg.OrganizedDir != v {
+			rulesChanged = true
+		}
+		_ = st.SaveConfig(func(c *emby.Config) { c.OrganizedDir = v })
+	}
+	if v := strings.TrimSpace(os.Getenv("TMDB_API_KEY")); v != "" {
+		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBAPIKey = v })
+	}
+	if v := strings.TrimSpace(os.Getenv("TMDB_PROXY")); v != "" {
+		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBProxy = v })
+	}
+	if v := strings.TrimSpace(os.Getenv("TMDB_LANGUAGE")); v != "" {
+		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBLanguage = v })
+	}
 
 	svc, err := emby.NewService(st, adminPort, clientPort)
 	if err != nil {
@@ -83,13 +99,27 @@ func main() {
 		if n := svc.RebuildSTRMs(); n > 0 {
 			log.Printf("已按最新模块访问地址/STRM 目录重建 %d 个 STRM", n)
 		}
+		rulesChanged = true
+	}
+	if rulesChanged {
+		if cfg := st.Config(); cfg.OrganizeEnabled {
+			st.EnqueueAllOrganize("startup_config_changed")
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	svc.StartScheduler(ctx)
+	svc.StartOrganizer(ctx)
 
-	adminSrv := &http.Server{Addr: fmt.Sprintf(":%d", adminPort), Handler: svc.AdminHandler(), ReadHeaderTimeout: 20 * time.Second}
-	clientSrv := &http.Server{Addr: fmt.Sprintf(":%d", clientPort), Handler: svc.ClientHandler(), ReadHeaderTimeout: 20 * time.Second}
+	adminSrv := &http.Server{
+		Addr: fmt.Sprintf(":%d", adminPort), Handler: svc.AdminHandler(),
+		ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 60 * time.Second,
+		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20,
+	}
+	clientSrv := &http.Server{
+		Addr: fmt.Sprintf(":%d", clientPort), Handler: svc.ClientHandler(),
+		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20,
+	}
 	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("189pic emby 模块 %s 管理/STRM 服务启动: http://0.0.0.0:%d (data=%s strm=%s)", version, adminPort, filepath.Clean(dataDir), filepath.Clean(strmDir))

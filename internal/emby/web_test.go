@@ -140,7 +140,7 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 	if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), "text/html") || !strings.Contains(indexHTML, "189pic emby 模块") {
 		t.Fatalf("index = %d %q", rw.Code, rw.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空"} {
+	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空", "tab-organize", "organizeTable", "organizeModal", "tmSearch", "setTmdbKey", "setOrganizedDir"} {
 		if !strings.Contains(indexHTML, want) {
 			t.Fatalf("index missing %q", want)
 		}
@@ -160,7 +160,7 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 			if strings.Contains(body, "statusJson") || strings.Contains(body, "JSON.stringify({ scan") {
 				t.Fatal("app.js still renders raw status JSON")
 			}
-			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid"} {
+			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid", "/api/organize/records", "/api/tmdb/search", "manual-match", "selectAll", "/api/blocked/", "data-block-del"} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("app.js missing %q", want)
 				}
@@ -464,6 +464,54 @@ func TestAdminSettingsValidationAndRebuild(t *testing.T) {
 	}
 }
 
+func TestAdminOrganizerSettingsValidation(t *testing.T) {
+	f := newAdminFixture(t)
+	rec := adminJSON(t, f.handler, http.MethodGet, "/api/settings", f.cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get settings = %d", rec.Code)
+	}
+	settings := decodeJSON(t, rec)
+	if settings["directUrlCacheSeconds"] == nil || settings["organizedDir"] == nil || settings["organizeMovieTemplate"] == nil || settings["tmdbLanguage"] != "zh-CN" {
+		t.Fatalf("settings missing organizer/tmdb fields: %v", settings)
+	}
+	bad := []map[string]any{
+		{"directUrlCacheSeconds": -1},
+		{"directUrlCacheSeconds": 121},
+		{"organizedDir": " "},
+		{"organizeMovieTemplate": "{tmdb_category}/{badvar}.strm"},
+		{"organizeTvTemplate": "{tmdb_category}/{title}/{title}.strm"}, // missing Season/SxxEyy
+		{"organizeRulesJson": "not json"},
+		{"tmdbProxy": "://bad"},
+	}
+	for _, body := range bad {
+		if rec := adminJSON(t, f.handler, http.MethodPut, "/api/settings", f.cookie, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad organizer settings %v -> %d %q", body, rec.Code, rec.Body.String())
+		}
+	}
+	oldVersion := f.st.Config().OrganizeRulesVersion
+	newOrgDir := filepath.Join(t.TempDir(), "new-organized")
+	rec = adminJSON(t, f.handler, http.MethodPut, "/api/settings", f.cookie, map[string]any{
+		"directUrlCacheSeconds": 30, "tmdbApiKey": "secret-tmdb", "tmdbProxy": "http://127.0.0.1:7890", "tmdbLanguage": "en-US",
+		"organizedDir": newOrgDir, "organizeEnabled": true,
+		"organizeMovieTemplate": `{tmdb_category}/{title} ({year}) - tmdb-{tmdbid}.strm`,
+		"organizeTvTemplate":    `{tmdb_category}/{title}/Season {season:02}/{title} - {season_episode}.strm`,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save organizer settings = %d %q", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret-tmdb") {
+		t.Fatalf("settings leaked TMDB key: %q", rec.Body.String())
+	}
+	cfg := f.st.Config()
+	if cfg.DirectURLCacheSec != 30 || cfg.TMDBAPIKey != "secret-tmdb" || cfg.TMDBProxy != "http://127.0.0.1:7890" || cfg.TMDBLanguage != "en-US" || cfg.OrganizedDir != newOrgDir || cfg.OrganizeRulesVersion <= oldVersion {
+		t.Fatalf("saved organizer config = %+v", cfg)
+	}
+	// Clearing TMDB key.
+	if rec := adminJSON(t, f.handler, http.MethodPut, "/api/settings", f.cookie, map[string]any{"clearTmdbApiKey": true}); rec.Code != http.StatusOK || f.st.Config().TMDBAPIKey != "" {
+		t.Fatalf("clear tmdb key = %d", rec.Code)
+	}
+}
+
 func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	f := newAdminFixture(t)
 	// Emby connectivity test against a fake backend.
@@ -526,12 +574,33 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 		t.Fatalf("blocked token still listed after recheck: %q", rec.Body.String())
 	}
 
-	// Blocked item supports manual STRM delete and manual CAS delete routes.
+	// Harmony page delete removes cloud CAS, original STRM, organized hardlink and DB rows.
 	rC := saveActiveResource(t, f.st, f.accID, f.rootID, "tokC", "c.mkv.cas", "c.mkv", "媒体/c.strm")
 	if err := writeSTRM(f.strmDir, rC.STRMPath, "http://192.168.1.10:9999", rC.Token); err != nil {
 		t.Fatal(err)
 	}
 	strmC := filepath.Join(f.strmDir, filepath.FromSlash(rC.STRMPath))
+	cfgC := f.st.Config()
+	orgC := filepath.Join(cfgC.OrganizedDir, "整理测试", "c.mkv.strm")
+	if err := os.MkdirAll(filepath.Dir(orgC), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(strmC, orgC); err != nil {
+		t.Fatal(err)
+	}
+	orgFi, err := os.Stat(orgC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgDev, orgIno := fileIdentity(orgFi)
+	if err := f.st.SaveOrganizeRecord(OrganizeRecord{
+		Token: rC.Token, AccountID: f.accID, RootID: f.rootID, CASID: rC.CASID, CASPath: rC.CASPath,
+		SourceRel: "c.mkv", SourceName: "c.mkv.cas", MediaType: "movie", Title: "c", Year: 2020,
+		Status: "organized", TargetRel: "整理测试/c.mkv.strm", TargetDir: "整理测试", TargetName: "c.mkv.strm",
+		TargetDev: orgDev, TargetIno: orgIno, ManualOverride: true, MatchSource: "manual",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.fake.restoreFn = func(ctx context.Context, opts cloud189.RestoreCASOptions) (*cloud189.Entry, error) {
 		return nil, &cloud189.CASDataMissingError{Detail: "fileDataExists=0"}
 	}
@@ -541,19 +610,40 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	if rw.Code != http.StatusGone {
 		t.Fatalf("rC archive = %d", rw.Code)
 	}
-	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/"+rC.Token+"/delete-strm", f.cookie, nil); rec.Code != http.StatusOK {
-		t.Fatalf("blocked delete strm = %d %q", rec.Code, rec.Body.String())
+	beforeDelete := len(f.fake.deleteCalls)
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/"+rC.Token+"/delete", f.cookie, nil); rec.Code != http.StatusOK {
+		t.Fatalf("blocked full delete = %d %q", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(strmC); !os.IsNotExist(err) {
-		t.Fatal("blocked STRM not deleted")
+		t.Fatalf("original STRM not deleted: %v", err)
 	}
-	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/"+rC.Token+"/delete-cas", f.cookie, nil); rec.Code != http.StatusOK {
-		t.Fatalf("blocked delete cas = %d %q", rec.Code, rec.Body.String())
+	if _, err := os.Stat(orgC); !os.IsNotExist(err) {
+		t.Fatalf("organized hardlink not deleted: %v", err)
 	}
-	gotC, _ := f.st.ResourceByToken(rC.Token)
-	blockedC, _ := f.st.BlockedByToken(rC.Token)
-	if gotC.Status != "cas_deleted" || blockedC == nil || blockedC.Status != "cas_deleted" {
-		t.Fatalf("blocked CAS delete state resource=%+v blocked=%+v", gotC, blockedC)
+	if gotC, _ := f.st.ResourceByToken(rC.Token); gotC != nil {
+		t.Fatalf("resource row still exists: %+v", gotC)
+	}
+	if blockedC, _ := f.st.BlockedByToken(rC.Token); blockedC != nil {
+		t.Fatalf("blocked row still exists: %+v", blockedC)
+	}
+	if orgRec, _ := f.st.OrganizeRecordByToken(rC.Token); orgRec != nil {
+		t.Fatalf("organize record still exists: %+v", orgRec)
+	}
+	foundC := false
+	for _, dc := range f.fake.deleteCalls[beforeDelete:] {
+		if dc.ID == rC.CASID && dc.Name == "c.mkv.cas" {
+			foundC = true
+		}
+	}
+	if !foundC {
+		t.Fatalf("full delete did not delete cloud CAS: %+v", f.fake.deleteCalls[beforeDelete:])
+	}
+	// Deleted token no longer plays.
+	req = httptest.NewRequest(http.MethodGet, "/play/"+rC.Token, nil)
+	rw = httptest.NewRecorder()
+	f.handler.ServeHTTP(rw, req)
+	if rw.Code != http.StatusNotFound {
+		t.Fatalf("deleted token play = %d %q", rw.Code, rw.Body.String())
 	}
 	// Manual CAS delete through resource route keeps STRM.
 	f.fake.restoreFn = nil
@@ -582,6 +672,117 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	}
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/nope/recheck", f.cookie, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown recheck = %d", rec.Code)
+	}
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/nope/delete", f.cookie, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown blocked delete = %d", rec.Code)
+	}
+}
+
+func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {
+	f := newAdminFixture(t)
+	ft := newFakeTMDB()
+	srv := httptest.NewServer(ft.handler())
+	defer srv.Close()
+	f.svc.SetTMDBBases(srv.URL, srv.URL)
+	if err := f.st.SaveConfig(func(c *Config) { c.TMDBAPIKey = "k"; c.OrganizeEnabled = true }); err != nil {
+		t.Fatal(err)
+	}
+	ft.addMovieResult("Dune", 10, "Dune", "2021-10-22", 20)
+	ft.addMovie(10, "Dune", "2021-10-22", "en", []string{"US"}, []int{878})
+	ft.addTVResult("同名剧", 100, "同名剧", "2020-01-01", 10)
+	ft.addTVResult("同名剧", 101, "同名剧", "2021-01-01", 9)
+	ft.addTV(100, "同名剧", "2020-01-01", "zh", []string{"CN"}, []int{18})
+	ft.addTV(101, "同名剧", "2021-01-01", "zh", []string{"CN"}, []int{18})
+
+	rMovie := addOrganizeResource(t, f.st, f.accID, f.rootID, "tokM", "Dune.2021.mkv.cas", "Dune.2021.mkv", "媒体/Dune.2021.strm")
+	rTV := addOrganizeResource(t, f.st, f.accID, f.rootID, "tokT", "01.mkv.cas", "同名剧/Season 01/01.mkv", "媒体/同名剧/Season 01/01.strm")
+
+	// Records list supports pagination.
+	rec := adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?page=1&pageSize=1", f.cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("records = %d %q", rec.Code, rec.Body.String())
+	}
+	listOut := decodeJSON(t, rec)
+	if listOut["total"].(float64) < 2 || len(listOut["items"].([]any)) != 1 {
+		t.Fatalf("paginated list = %v", listOut)
+	}
+	if listOut["organize"] == nil || listOut["tmdb"] == nil {
+		t.Fatalf("records response missing status: %v", listOut)
+	}
+	// Single reorganize + process links movie.
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/"+rMovie.Token+"/reorganize", f.cookie, nil); rec.Code != http.StatusOK {
+		t.Fatalf("single reorganize = %d %q", rec.Code, rec.Body.String())
+	}
+	f.svc.Organizer().ProcessOnce(context.Background())
+	recMovie, _ := f.st.OrganizeRecordByToken(rMovie.Token)
+	if recMovie == nil || recMovie.Status != "organized" || recMovie.TargetRel != "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm" {
+		t.Fatalf("movie organize record = %+v", recMovie)
+	}
+	// Search, path search and sorting on records endpoint.
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?q=Dune&path="+url.QueryEscape("欧美电影/Dune")+"&scope=all&sort=target_path&order=asc", f.cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), rMovie.Token) || !strings.Contains(rec.Body.String(), `"category":"欧美电影"`) {
+		t.Fatalf("search records = %d %q", rec.Code, rec.Body.String())
+	}
+	// Wildcard characters are escaped, not treated as broad matches.
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?q=%25", f.cookie, nil)
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["total"].(float64) != 0 {
+		t.Fatalf("escaped wildcard search = %d %q", rec.Code, rec.Body.String())
+	}
+	// Same-name no year becomes needs_confirm after processing.
+	f.svc.Organizer().ProcessOnce(context.Background())
+	recTV, _ := f.st.OrganizeRecordByToken(rTV.Token)
+	if recTV == nil || recTV.Status != "needs_confirm" {
+		t.Fatalf("tv ambiguous record = %+v", recTV)
+	}
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?status=needs_confirm&q="+url.QueryEscape("同名剧"), f.cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), rTV.Token) || decodeJSON(t, rec)["total"].(float64) < 1 {
+		t.Fatalf("needs_confirm filter = %d %q", rec.Code, rec.Body.String())
+	}
+	// TMDB search + seasons endpoints.
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/tmdb/search?q=Dune&type=movie&year=2021", f.cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":10`) || !strings.Contains(rec.Body.String(), `"posterUrl"`) && strings.Contains(rec.Body.String(), "posterUrl") {
+		t.Fatalf("tmdb search = %d %q", rec.Code, rec.Body.String())
+	}
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/tmdb/tv/101/seasons", f.cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"seasonNumber":2`) || !strings.Contains(rec.Body.String(), `"episodeCount":12`) {
+		t.Fatalf("tmdb seasons = %d %q", rec.Code, rec.Body.String())
+	}
+	// Preview manual selection.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/preview", f.cookie, map[string]any{
+		"token": rTV.Token, "tmdbId": 101, "mediaType": "tv", "season": 2, "episode": 5,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "同名剧 (2021) - tmdb-101/Season 02/同名剧 (2021) - S02E05 - tmdb-101.strm") {
+		t.Fatalf("preview = %d %q", rec.Code, rec.Body.String())
+	}
+	// Confirm manual match, process and verify organized hardlink + target path.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/"+rTV.Token+"/manual-match", f.cookie, map[string]any{
+		"tmdbId": 101, "mediaType": "tv", "season": 2, "episode": 5,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "S02E05 - tmdb-101.strm") {
+		t.Fatalf("manual match = %d %q", rec.Code, rec.Body.String())
+	}
+	f.svc.Organizer().ProcessOnce(context.Background())
+	recTV, _ = f.st.OrganizeRecordByToken(rTV.Token)
+	if recTV == nil || recTV.Status != "organized" || !recTV.ManualOverride || recTV.MatchSource != "manual" || recTV.Season != 2 || recTV.Episode != 5 {
+		t.Fatalf("manual organized record = %+v", recTV)
+	}
+	cfg := f.st.Config()
+	if _, err := os.Stat(filepath.Join(cfg.OrganizedDir, filepath.FromSlash(recTV.TargetRel))); err != nil {
+		t.Fatalf("manual organized link missing: %v", err)
+	}
+	// Batch reorganize selected tokens and select-all filtered.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/reorganize", f.cookie, map[string]any{"tokens": []string{rMovie.Token, rTV.Token}})
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["queued"].(float64) != 2 {
+		t.Fatalf("batch tokens = %d %q", rec.Code, rec.Body.String())
+	}
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/reorganize", f.cookie, map[string]any{"selectAll": true, "category": "欧美电影"})
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["queued"].(float64) < 1 {
+		t.Fatalf("batch selectAll = %d %q", rec.Code, rec.Body.String())
+	}
+	// Missing TMDB key yields clear error on search.
+	_ = f.st.SaveConfig(func(c *Config) { c.TMDBAPIKey = "" })
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/tmdb/search?q=x", f.cookie, nil); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "TMDB") {
+		t.Fatalf("tmdb no key = %d %q", rec.Code, rec.Body.String())
 	}
 }
 
