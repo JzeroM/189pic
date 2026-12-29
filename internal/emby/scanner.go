@@ -490,10 +490,21 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 					}
 					dirChanged = true
 				}
-				if old.Status != "invalid" && !old.STRMManualDeleted && old.Token != "" && baseURL != "" {
+				if old.Status != "invalid" && old.Status != "cas_deleted" && old.Token != "" && old.STRMPath != "" {
 					full := filepath.Join(cfg.STRMDir, filepath.FromSlash(old.STRMPath))
-					if _, statErr := os.Stat(full); statErr != nil {
-						_ = writeSTRM(cfg.STRMDir, old.STRMPath, baseURL, old.Token)
+					_, statErr := os.Stat(full)
+					strmMissing := statErr != nil
+					if (strmMissing || old.Status == "strm_missing") && baseURL != "" {
+						if werr := writeSTRM(cfg.STRMDir, old.STRMPath, baseURL, old.Token); werr != nil {
+							s.update(func(st *ScanStatus) { st.Errors++; st.LastError = werr.Error() })
+						} else {
+							old.Status = "active"
+							old.STRMManualDeleted = false
+							old.UpdatedAt = scanNow.Unix()
+							_ = s.st.SaveResource(old)
+							s.st.EnqueueOrganize(old.Token, "strm_restored")
+							dirChanged = true
+						}
 					}
 				}
 				if backfilled {
@@ -514,8 +525,7 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 				token = old.Token
 			}
 			strmRel := safeRelPath(localBase, d.Path, STRMName(targetName))
-			manualDeleted := hasOld && old.STRMManualDeleted && old.CASPath == casPath && old.CASName == en.Name && old.ModTime == en.ModTime.Unix()
-			if !manualDeleted && baseURL != "" {
+			if baseURL != "" {
 				if werr := writeSTRM(cfg.STRMDir, strmRel, baseURL, token); werr != nil {
 					s.update(func(st *ScanStatus) { st.Errors++; st.LastError = werr.Error() })
 				}
@@ -526,7 +536,7 @@ func (s *Scanner) scanRoot(ctx context.Context, cfg Config, baseURL string, root
 				RelPath:     cleanRel(d.Path, targetName),
 				SliceSource: "pending",
 				ModTime:     en.ModTime.Unix(), STRMPath: strmRel, Token: token, Status: "active",
-				STRMManualDeleted: manualDeleted, LastSeenAt: scanNow.Unix(), UpdatedAt: scanNow.Unix(),
+				LastSeenAt: scanNow.Unix(), UpdatedAt: scanNow.Unix(),
 			}
 			if !hasOld {
 				s.update(func(st *ScanStatus) { st.NewResources++ })

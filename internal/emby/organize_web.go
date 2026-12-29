@@ -301,6 +301,9 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 		if err := s.st.SaveOrganizeRecord(*rec); err != nil {
 			return nil, "", err
 		}
+		if err := s.st.SaveResourceOverride(*rec); err != nil {
+			return nil, "", err
+		}
 		s.st.EnqueueOrganize(token, "manual_match")
 		if s.organizer != nil {
 			s.organizer.Trigger()

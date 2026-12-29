@@ -96,7 +96,7 @@ func (s *Service) SetTMDBBases(apiBase, imageBase string) {
 	s.tmdbImageBase = imageBase
 }
 
-// RebuildSTRMs rewrites every non-manual-deleted generated STRM with the
+// RebuildSTRMs rewrites every generated STRM that can be rebuilt with the
 // current configured base URL and STRM directory.
 func (s *Service) RebuildSTRMs() int {
 	n, _ := s.rebuildAllSTRM()

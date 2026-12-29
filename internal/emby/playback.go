@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -366,73 +365,41 @@ func (p *PlaybackService) RecheckBlocked(ctx context.Context, token string) erro
 	return nil
 }
 
-// ManualDeleteCAS deletes only the Tianyi .cas file; STRM and directories are
-// intentionally left untouched.
-func (p *PlaybackService) ManualDeleteCAS(ctx context.Context, token string) error {
-	var accountID int64
-	var casID, casPath, casName, strmPath string
-	if res, _ := p.st.ResourceByToken(token); res != nil {
-		accountID, casID, casPath, casName, strmPath = res.AccountID, res.CASID, res.CASPath, res.CASName, res.STRMPath
+// DeleteSTRM removes the original STRM, its organize record/queue entry and
+// its organized hardlink (plus empty organize directories). CAS data,
+// resource metadata, blocked archive rows and manual TMDB overrides remain;
+// the resource is marked strm_missing so the next scan rebuilds and re-organizes.
+func (p *PlaybackService) DeleteSTRM(token string) error {
+	token = strings.TrimSpace(token)
+	res, err := p.st.ResourceByToken(token)
+	if err != nil {
+		return err
 	}
-	if b, _ := p.st.BlockedByToken(token); b != nil && casID == "" {
-		accountID, casID, casPath, strmPath = b.AccountID, b.CASID, b.CASPath, b.STRMPath
-	}
-	_ = strmPath
-	if casID == "" {
+	if res == nil {
 		return fmt.Errorf("资源不存在")
 	}
-	if casName == "" {
-		casName = filepath.Base(casPath)
-	}
-	c, err := p.cloudFor(accountID)
-	if err != nil {
-		return err
-	}
-	if err := c.DeleteFile(ctx, casID, casName); err != nil && !cloud189.IsCASDataMissing(err) {
-		return fmt.Errorf("删除天翼 CAS 失败: %w", err)
-	}
-	_ = p.st.UpdateResourceStatus(accountID, casID, "cas_deleted")
-	_ = p.st.MarkBlockedByCAS(accountID, casID)
-	p.st.EnqueueOrganize(token, "cas_deleted")
-	if p.organizer != nil {
-		p.organizer.Trigger()
-	}
-	p.clearURL(token)
-	return nil
-}
-
-// ManualDeleteSTRM deletes only the local generated .strm file. When the
-// resource still exists it is marked manual-deleted so scans won't recreate it.
-func (p *PlaybackService) ManualDeleteSTRM(token string) error {
-	cfg := p.st.Config()
-	var rel string
-	var res *Resource
-	if r, _ := p.st.ResourceByToken(token); r != nil {
-		res = r
-		rel = r.STRMPath
-	}
-	if rel == "" {
-		if b, _ := p.st.BlockedByToken(token); b != nil {
-			rel = b.STRMPath
-		}
-	}
-	if rel == "" {
+	if strings.TrimSpace(res.STRMPath) == "" {
 		return fmt.Errorf("STRM 路径不存在")
 	}
-	full, err := safeJoinUnder(cfg.STRMDir, rel)
+	cfg := p.st.Config()
+	full, err := safeJoinUnder(cfg.STRMDir, res.STRMPath)
 	if err != nil {
 		return err
+	}
+	org := p.organizer
+	if org == nil {
+		org = NewOrganizer(p.st, nil)
+	}
+	if err := org.DetachForSTRMDelete(token); err != nil {
+		return fmt.Errorf("清理整理硬链接失败: %w", err)
 	}
 	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("删除 STRM 失败: %w", err)
 	}
-	if res != nil {
-		_ = p.st.MarkResourceSTRMManualDeleted(token, true)
-		p.st.EnqueueOrganize(token, "strm_deleted")
-		if p.organizer != nil {
-			p.organizer.Trigger()
-		}
+	if err := p.st.DeleteOrganizeForSTRM(token); err != nil {
+		return fmt.Errorf("清理整理记录失败: %w", err)
 	}
+	p.clearURL(token)
 	return nil
 }
 
@@ -609,12 +576,12 @@ func (p *PlaybackService) DeleteBlockedResource(ctx context.Context, token strin
 			return fmt.Errorf("删除本地 STRM 失败: %w", err)
 		}
 	}
-	if p.organizer != nil {
-		if err := p.organizer.RemoveAndDeleteResource(token); err != nil {
-			return fmt.Errorf("清理整理记录失败: %w", err)
-		}
-	} else if err := p.st.DeleteResourceAndBlocked(token); err != nil {
-		return err
+	org := p.organizer
+	if org == nil {
+		org = NewOrganizer(p.st, nil)
+	}
+	if err := org.RemoveAndDeleteResource(token); err != nil {
+		return fmt.Errorf("清理整理记录失败: %w", err)
 	}
 	p.clearURL(token)
 	return nil

@@ -135,6 +135,11 @@ CREATE TABLE IF NOT EXISTS tmdb_cache (
   expires_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS resource_overrides (
+  token TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_organize_records_status ON organize_records(status);
 CREATE INDEX IF NOT EXISTS idx_organize_records_category ON organize_records(category);
 CREATE INDEX IF NOT EXISTS idx_organize_records_updated ON organize_records(updated_at);
@@ -228,6 +233,9 @@ func (s *Store) DeleteResourceAndBlocked(token string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM organize_queue WHERE token=?`, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM resource_overrides WHERE token=?`, token); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -594,4 +602,262 @@ func (s *Store) EnqueueUnorganized(reason string) int {
 	}
 	n, _ := res.RowsAffected()
 	return int(n)
+}
+
+// SaveResourceOverride stores manual TMDB selection independently from the
+// organize record so deleting a STRM retains the user's TMDB choice.
+func (s *Store) SaveResourceOverride(rec OrganizeRecord) error {
+	copy := rec
+	copy.TargetDir, copy.TargetName, copy.TargetRel = "", "", ""
+	copy.TargetDev, copy.TargetIno, copy.SourceDev, copy.SourceIno = 0, 0, 0, 0
+	copy.Status, copy.Error = "", ""
+	b, err := json.Marshal(copy)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO resource_overrides(token,payload,updated_at) VALUES(?,?,?)
+		ON CONFLICT(token) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`,
+		rec.Token, string(b), time.Now().Unix())
+	return err
+}
+
+func (s *Store) ResourceOverride(token string) (*OrganizeRecord, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT payload FROM resource_overrides WHERE token=?`, token).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rec OrganizeRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return nil, nil
+	}
+	rec.ManualOverride = true
+	if rec.MatchSource == "" {
+		rec.MatchSource = "manual"
+	}
+	return &rec, nil
+}
+
+func (s *Store) DeleteResourceOverride(token string) {
+	_, _ = s.db.Exec(`DELETE FROM resource_overrides WHERE token=?`, token)
+}
+
+// ClearLegacySTRMDeleted clears the old permanent manual STRM deletion flag
+// and returns affected tokens so they can be re-organized/scanned.
+func (s *Store) ClearLegacySTRMDeleted() []string {
+	rows, err := s.db.Query(`SELECT token FROM resources WHERE strm_manual_deleted=1 OR status='strm_manual_deleted'`)
+	if err != nil {
+		return nil
+	}
+	tokens := []string{}
+	for rows.Next() {
+		var t string
+		if rows.Scan(&t) == nil {
+			tokens = append(tokens, t)
+		}
+	}
+	rows.Close()
+	if len(tokens) == 0 {
+		return nil
+	}
+	_, _ = s.db.Exec(`UPDATE resources SET strm_manual_deleted=0, status='active', updated_at=? WHERE strm_manual_deleted=1 OR status='strm_manual_deleted'`, time.Now().Unix())
+	for _, t := range tokens {
+		s.EnqueueOrganize(t, "legacy_strm_restore")
+	}
+	return tokens
+}
+
+// DeleteOrganizeForSTRM removes organize records and queue entries and marks
+// the resource as waiting for scan rebuild. CAS, resource metadata, blocked
+// archive rows and resource-level manual TMDB overrides are preserved.
+func (s *Store) DeleteOrganizeForSTRM(token string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM organize_queue WHERE token=?`, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM organize_records WHERE token=?`, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE resources SET status=CASE WHEN status IN ('invalid','cas_deleted') THEN status ELSE 'strm_missing' END,
+		strm_manual_deleted=0, updated_at=? WHERE token=?`, time.Now().Unix(), token); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type ResourceListQuery struct {
+	Page, PageSize   int
+	Q, Path, Scope   string
+	Status, Category string
+	Sort, Order      string
+}
+
+type ResourceExtra struct {
+	Category    string
+	TMDBTitle   string
+	TargetRel   string
+	MatchSource string
+	OrgStatus   string
+	OrganizedAt int64
+	Year        int
+	MediaType   string
+}
+
+type ResourceListResult struct {
+	Items    []Resource
+	Extras   map[string]ResourceExtra
+	Total    int
+	Page     int
+	PageSize int
+}
+
+func buildResourceFilter(q ResourceListQuery) (string, []any) {
+	conds := []string{"1=1"}
+	args := []any{}
+	scope := strings.ToLower(strings.TrimSpace(q.Scope))
+	if qtext := strings.TrimSpace(q.Q); qtext != "" {
+		for _, term := range strings.Fields(qtext) {
+			pat := "%" + escapeLike(term) + "%"
+			var fields []string
+			switch scope {
+			case "source":
+				fields = []string{"r.cas_path", "r.rel_path", "r.cas_name"}
+			case "target":
+				fields = []string{"r.strm_path", "o.target_rel"}
+			case "name":
+				fields = []string{"r.cas_name", "r.target_name", "o.title", "o.tmdb_title", "o.tmdb_original_title"}
+			default:
+				fields = []string{"r.cas_path", "r.rel_path", "r.cas_name", "r.target_name", "r.strm_path", "o.title", "o.tmdb_title", "o.tmdb_original_title", "o.category", "o.target_rel"}
+			}
+			parts := make([]string, 0, len(fields))
+			for _, f := range fields {
+				parts = append(parts, f+` LIKE ? ESCAPE '\'`)
+				args = append(args, pat)
+			}
+			conds = append(conds, "("+strings.Join(parts, " OR ")+")")
+		}
+	}
+	if p := strings.TrimSpace(q.Path); p != "" {
+		p = strings.ReplaceAll(p, "\\", "/")
+		pat := "%" + escapeLike(p) + "%"
+		var fields []string
+		switch scope {
+		case "source":
+			fields = []string{"r.cas_path", "r.rel_path"}
+		case "target":
+			fields = []string{"r.strm_path", "o.target_rel"}
+		case "name":
+			fields = []string{"r.cas_name", "r.target_name"}
+		default:
+			fields = []string{"r.cas_path", "r.rel_path", "r.strm_path", "o.target_rel"}
+		}
+		parts := make([]string, 0, len(fields))
+		for _, f := range fields {
+			parts = append(parts, f+` LIKE ? ESCAPE '\'`)
+			args = append(args, pat)
+		}
+		conds = append(conds, "("+strings.Join(parts, " OR ")+")")
+	}
+	if status := strings.TrimSpace(q.Status); status != "" {
+		if status == "pending_meta" {
+			conds = append(conds, "(COALESCE(r.md5,'')='' OR r.effective_slice_size<=0) AND r.status NOT IN ('invalid','cas_missing','cas_deleted')")
+		} else {
+			conds = append(conds, "r.status=?")
+			args = append(args, status)
+		}
+	}
+	if c := strings.TrimSpace(q.Category); c != "" {
+		conds = append(conds, "o.category=?")
+		args = append(args, c)
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+func resourceSortExpr(field string) string {
+	switch field {
+	case "source_path":
+		return "r.cas_path"
+	case "strm_path":
+		return "r.strm_path"
+	case "target_path":
+		return "COALESCE(o.target_rel,'')"
+	case "category":
+		return "COALESCE(o.category,'')"
+	case "title":
+		return "COALESCE(NULLIF(o.tmdb_title,''), r.target_name)"
+	case "status":
+		return "r.status"
+	case "updated_at":
+		return "r.updated_at"
+	case "last_seen_at":
+		return "r.last_seen_at"
+	case "size":
+		return "r.size"
+	default:
+		return "r.updated_at"
+	}
+}
+
+func (s *Store) ResourcesPage(q ResourceListQuery) (*ResourceListResult, error) {
+	if q.Page < 1 {
+		q.Page = 1
+	}
+	if q.PageSize <= 0 {
+		q.PageSize = 50
+	}
+	if q.PageSize > 200 {
+		q.PageSize = 200
+	}
+	where, args := buildResourceFilter(q)
+	join := ` FROM resources r LEFT JOIN organize_records o ON o.token=r.token WHERE ` + where
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*)`+join, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	sortExpr := resourceSortExpr(strings.ToLower(strings.TrimSpace(q.Sort)))
+	order := "DESC"
+	if strings.EqualFold(strings.TrimSpace(q.Order), "asc") {
+		order = "ASC"
+	}
+	orderBy := sortExpr + ` COLLATE NOCASE ` + order + `, r.token ASC`
+	queryArgs := append(append([]any{}, args...), q.PageSize, (q.Page-1)*q.PageSize)
+	rows, err := s.db.Query(`SELECT r.account_id,r.cas_id,r.root_id,r.parent_dir_id,r.cas_path,r.cas_name,r.target_name,r.rel_path,
+		r.size,r.md5,r.slice_md5,r.slice_md5s,r.slice_size,r.effective_slice_size,r.slice_source,r.mod_time,
+		r.strm_path,r.token,r.status,r.strm_manual_deleted,r.last_seen_at,r.updated_at,
+		COALESCE(o.category,''),COALESCE(o.tmdb_title,''),COALESCE(o.target_rel,''),COALESCE(o.match_source,''),COALESCE(o.status,''),COALESCE(o.organized_at,0),COALESCE(o.year,0),COALESCE(o.media_type,'')`+join+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Resource, 0, q.PageSize)
+	extras := map[string]ResourceExtra{}
+	for rows.Next() {
+		var r Resource
+		var md5s string
+		var manual int
+		var ex ResourceExtra
+		if err := rows.Scan(&r.AccountID, &r.CASID, &r.RootID, &r.ParentDirID, &r.CASPath, &r.CASName, &r.TargetName, &r.RelPath,
+			&r.Size, &r.MD5, &r.SliceMD5, &md5s, &r.SliceSize, &r.EffectiveSlice, &r.SliceSource, &r.ModTime,
+			&r.STRMPath, &r.Token, &r.Status, &manual, &r.LastSeenAt, &r.UpdatedAt,
+			&ex.Category, &ex.TMDBTitle, &ex.TargetRel, &ex.MatchSource, &ex.OrgStatus, &ex.OrganizedAt, &ex.Year, &ex.MediaType); err != nil {
+			return nil, err
+		}
+		r.STRMManualDeleted = manual == 1
+		if md5s != "" {
+			_ = json.Unmarshal([]byte(md5s), &r.SliceMD5s)
+		}
+		items = append(items, r)
+		extras[r.Token] = ex
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &ResourceListResult{Items: items, Extras: extras, Total: total, Page: q.Page, PageSize: q.PageSize}, nil
 }

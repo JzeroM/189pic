@@ -1,0 +1,193 @@
+package emby
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/JzeroM/189pic/internal/cas"
+)
+
+func TestDeleteSTRMScanRebuildAndManualOverride(t *testing.T) {
+	st, _, strmDir := newTestStore(t)
+	accID, _ := addScanRoot(t, st)
+	fake := newFakeCloud()
+	fake.dirIDs["/媒体"] = "ROOT"
+	fake.setEntries("ROOT", casMetaEntry("CAS-1", "Dune.2021.mkv.cas", 1700000000))
+	fake.files["CAS-1"] = encodeCAS(t, &cas.Info{Name: "Dune.2021.mkv", Size: 20 << 20, MD5: "AABB", SliceMD5: "CCDD"})
+
+	ft := newFakeTMDB()
+	ft.addMovieResult("Dune", 10, "Dune", "2021-10-22", 20)
+	ft.addMovie(10, "Dune", "2021-10-22", "en", []string{"US"}, []int{878})
+	ft.addMovie(11, "手动匹配电影", "2021-10-22", "zh", []string{"CN"}, []int{18})
+	srv := httptest.NewServer(ft.handler())
+	defer srv.Close()
+
+	svc, err := newService(st, 9999, 6666, func(accountID int64) (Cloud, error) { return fake, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetTMDBBases(srv.URL, srv.URL)
+	if err := st.SaveConfig(func(c *Config) {
+		c.TMDBAPIKey = "test-key"
+		c.OrganizeEnabled = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if err := svc.ScanNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := st.ResourceByCAS(accID, "CAS-1")
+	if res == nil {
+		t.Fatal("scan did not create resource")
+	}
+	token := res.Token
+	// Parse and persist lazy CAS metadata before deleting STRM.
+	if _, err := svc.playback.Play(ctx, token); err != nil {
+		t.Fatalf("lazy play: %v", err)
+	}
+
+	// Save a manual TMDB match with a different ID/category than auto match.
+	if _, _, err := svc.buildManualRecord(ctx, token, manualMatchInput{
+		TMDBID: 11, MediaType: "movie",
+	}, true); err != nil {
+		t.Fatalf("manual match: %v", err)
+	}
+	svc.Organizer().ProcessOnce(ctx)
+	firstRec, _ := st.OrganizeRecordByToken(token)
+	if firstRec == nil || firstRec.Status != "organized" || firstRec.TMDBID != 11 || firstRec.Category != "华语电影" {
+		t.Fatalf("organized manual record = %+v", firstRec)
+	}
+	cfg := st.Config()
+	strmFull := filepath.Join(strmDir, filepath.FromSlash(res.STRMPath))
+	linkFull := filepath.Join(cfg.OrganizedDir, filepath.FromSlash(firstRec.TargetRel))
+	if fi1, err1 := os.Stat(strmFull); err1 != nil {
+		t.Fatal(err1)
+	} else if fi2, err2 := os.Stat(linkFull); err2 != nil || !os.SameFile(fi1, fi2) {
+		t.Fatalf("organized hardlink mismatch: %v", err2)
+	}
+
+	svc.playback.mu.Lock()
+	svc.playback.cache[token] = urlCacheEntry{url: "cached", expires: time.Now().Add(time.Minute)}
+	svc.playback.mu.Unlock()
+	beforeDeleteCalls := len(fake.deleteCalls)
+	if err := svc.playback.DeleteSTRM(token); err != nil {
+		t.Fatalf("DeleteSTRM: %v", err)
+	}
+	if _, err := os.Stat(strmFull); !os.IsNotExist(err) {
+		t.Fatalf("original STRM still exists: %v", err)
+	}
+	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
+		t.Fatalf("organized hardlink still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.OrganizedDir, "华语电影")); !os.IsNotExist(err) {
+		t.Fatalf("empty organize directories not removed: %v", err)
+	}
+	if rec, _ := st.OrganizeRecordByToken(token); rec != nil {
+		t.Fatalf("organize record still exists: %+v", rec)
+	}
+	var queued int
+	_ = st.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, token).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("organize queue still has %d rows", queued)
+	}
+	got, _ := st.ResourceByToken(token)
+	if got == nil || got.Status != "strm_missing" || got.STRMManualDeleted {
+		t.Fatalf("resource after delete STRM = %+v", got)
+	}
+	if got.MD5 != "AABB" || got.Size != 20<<20 || got.EffectiveSlice <= 0 {
+		t.Fatalf("CAS metadata not preserved: %+v", got)
+	}
+	ov, _ := st.ResourceOverride(token)
+	if ov == nil || ov.TMDBID != 11 || !ov.ManualOverride || ov.Category != "华语电影" {
+		t.Fatalf("resource manual override lost: %+v", ov)
+	}
+	if _, ok := fake.files["CAS-1"]; !ok {
+		t.Fatal("cloud CAS data must not be deleted by delete STRM")
+	}
+	if len(fake.deleteCalls) != beforeDeleteCalls {
+		t.Fatalf("delete STRM called cloud delete: %+v", fake.deleteCalls)
+	}
+	svc.playback.mu.Lock()
+	_, cached := svc.playback.cache[token]
+	svc.playback.mu.Unlock()
+	if cached {
+		t.Fatal("direct URL cache not cleared by delete STRM")
+	}
+
+	// Next scan discovers unchanged CAS with missing STRM, rebuilds it and queues organize.
+	if err := svc.ScanNow(ctx); err != nil {
+		t.Fatalf("rebuild scan: %v", err)
+	}
+	if _, err := os.Stat(strmFull); err != nil {
+		t.Fatalf("scan did not rebuild STRM: %v", err)
+	}
+	got, _ = st.ResourceByToken(token)
+	if got == nil || got.Status != "active" || got.STRMManualDeleted {
+		t.Fatalf("resource after rebuild scan = %+v", got)
+	}
+	if rec, _ := st.OrganizeRecordByToken(token); rec == nil {
+		t.Fatal("rebuild scan did not enqueue organize record")
+	}
+	if st.PendingOrganizeCount() == 0 {
+		t.Fatal("rebuild scan did not enqueue organize job")
+	}
+
+	// Organizer automatically rebuilds hardlink using preserved manual TMDB match.
+	svc.Organizer().ProcessOnce(ctx)
+	rebuilt, _ := st.OrganizeRecordByToken(token)
+	if rebuilt == nil || rebuilt.Status != "organized" || !rebuilt.ManualOverride || rebuilt.MatchSource != "manual" || rebuilt.TMDBID != 11 {
+		t.Fatalf("rebuilt organize record = %+v", rebuilt)
+	}
+	if rebuilt.TargetRel != firstRec.TargetRel || rebuilt.Category != "华语电影" {
+		t.Fatalf("rebuilt target = %+v, want %+v", rebuilt, firstRec)
+	}
+	if fi1, err1 := os.Stat(strmFull); err1 != nil {
+		t.Fatal(err1)
+	} else if fi2, err2 := os.Stat(filepath.Join(cfg.OrganizedDir, filepath.FromSlash(rebuilt.TargetRel))); err2 != nil || !os.SameFile(fi1, fi2) {
+		t.Fatalf("rebuilt hardlink mismatch: %v", err2)
+	}
+	if len(fake.deleteCalls) != beforeDeleteCalls {
+		t.Fatalf("scan/organize must not call cloud delete: %+v", fake.deleteCalls)
+	}
+}
+
+func TestLegacyManualSTRMDeletedRestoredOnOpen(t *testing.T) {
+	st, dataDir, strmDir := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	legacy := Resource{
+		AccountID: accID, CASID: "CAS-LEGACY", RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/old.mkv.cas", CASName: "old.mkv.cas", TargetName: "old.mkv",
+		RelPath: "old.mkv", SliceSource: "pending", ModTime: 1700000000,
+		STRMPath: "媒体/old.strm", Token: "tokLegacy", Status: "strm_manual_deleted",
+		STRMManualDeleted: true,
+	}
+	if err := st.SaveResource(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, _ := reopened.ResourceByToken("tokLegacy")
+	if got == nil || got.Status != "active" || got.STRMManualDeleted {
+		t.Fatalf("legacy resource not cleared on open: %+v", got)
+	}
+	if rec, _ := reopened.OrganizeRecordByToken("tokLegacy"); rec == nil {
+		t.Fatal("legacy resource should be queued into organize records")
+	}
+	var queued int
+	_ = reopened.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, "tokLegacy").Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("legacy resource organize queue rows = %d, want 1", queued)
+	}
+}

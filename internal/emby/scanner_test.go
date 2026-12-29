@@ -112,7 +112,7 @@ func TestScanCreatesResourcesSTRMWithoutReadingCAS(t *testing.T) {
 	}
 }
 
-func TestScanNeverAutoDeletesMarksMissingAndManualSTRM(t *testing.T) {
+func TestScanNeverAutoDeletesMarksMissingAndRebuildsDeletedSTRM(t *testing.T) {
 	st, fake, sc, _, strmDir := scannerFixture(t)
 	fake.setEntries("ROOT",
 		dirEntry("SUB1", "剧集"),
@@ -193,17 +193,18 @@ func TestScanNeverAutoDeletesMarksMissingAndManualSTRM(t *testing.T) {
 		t.Fatalf("scanner must not read CAS after reappear, reads = %v", fake.readCalls)
 	}
 
-	// Manual STRM deletion removes only the local file and is not undone by scans.
+	// Deleting STRM removes the local file and marks it pending scan rebuild;
+	// the next scan restores both the file and the active status.
 	pb := NewPlaybackService(st, func(accountID int64) (Cloud, error) { return fake, nil })
-	if err := pb.ManualDeleteSTRM(r1.Token); err != nil {
+	if err := pb.DeleteSTRM(r1.Token); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(strm1); !os.IsNotExist(err) {
-		t.Fatalf("STRM1 should be manually deleted: %v", err)
+		t.Fatalf("STRM1 should be deleted: %v", err)
 	}
 	got1, _ = st.ResourceByToken(r1.Token)
-	if !got1.STRMManualDeleted || got1.Status != "strm_manual_deleted" {
-		t.Fatalf("manual delete state = %+v", got1)
+	if got1.STRMManualDeleted || got1.Status != "strm_missing" {
+		t.Fatalf("STRM delete state = %+v", got1)
 	}
 	if err := st.ResetScanDue(); err != nil {
 		t.Fatal(err)
@@ -211,8 +212,18 @@ func TestScanNeverAutoDeletesMarksMissingAndManualSTRM(t *testing.T) {
 	if err := sc.Scan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(strm1); !os.IsNotExist(err) {
-		t.Fatal("scan must not recreate manually deleted STRM")
+	if _, err := os.Stat(strm1); err != nil {
+		t.Fatalf("scan should rebuild deleted STRM: %v", err)
+	}
+	got1, _ = st.ResourceByToken(r1.Token)
+	if got1.Status != "active" || got1.STRMManualDeleted {
+		t.Fatalf("scan should restore active status: %+v", got1)
+	}
+	if rec, _ := st.OrganizeRecordByToken(r1.Token); rec == nil {
+		t.Fatal("scan rebuild should enqueue organize record")
+	}
+	if st.PendingOrganizeCount() == 0 {
+		t.Fatal("scan rebuild should enqueue organize job")
 	}
 	// A non-manual externally missing STRM is repaired on next scan.
 	if err := os.Remove(strm2); err != nil {

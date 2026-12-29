@@ -281,14 +281,11 @@ func TestOrganizerTMDBFailureRetryAndRecovery(t *testing.T) {
 	}
 }
 
-func TestOrganizerDeleteLinkageRemovesHardlink(t *testing.T) {
+func TestOrganizerMissingSourceSTRMRemovesHardlinkAndWaitsForScan(t *testing.T) {
 	st, svc, ft := organizerFixture(t)
-	ft.addMovieResult("联动电影", 50, "联动电影", "2023-01-01", 10)
-	ft.addMovie(50, "联动电影", "2023-01-01", "zh", []string{"CN"}, []int{18})
-	fakeCloud := newFakeCloud()
-	svc.cloudFor = func(int64) (Cloud, error) { return fakeCloud, nil }
-	svc.playback.cloudFor = svc.cloudFor
-	r := addOrganizeResource(t, st, 1, 1, "tokLink", "联动电影.2023.mkv.cas", "联动电影.2023.mkv", "媒体/联动电影.strm")
+	ft.addMovieResult("缺失电影", 50, "缺失电影", "2023-01-01", 10)
+	ft.addMovie(50, "缺失电影", "2023-01-01", "zh", []string{"CN"}, []int{18})
+	r := addOrganizeResource(t, st, 1, 1, "tokLink", "缺失电影.2023.mkv.cas", "缺失电影.2023.mkv", "媒体/缺失电影.strm")
 	svc.Organizer().ProcessOnce(context.Background())
 	rec, _ := st.OrganizeRecordByToken(r.Token)
 	if rec == nil || rec.Status != "organized" {
@@ -296,20 +293,30 @@ func TestOrganizerDeleteLinkageRemovesHardlink(t *testing.T) {
 	}
 	cfg := st.Config()
 	linkFull := filepath.Join(cfg.OrganizedDir, filepath.FromSlash(rec.TargetRel))
-	if _, err := os.Stat(linkFull); err != nil {
+	sourceFull := filepath.Join(cfg.STRMDir, filepath.FromSlash(r.STRMPath))
+	if err := os.Remove(sourceFull); err != nil {
 		t.Fatal(err)
 	}
-	// Deleting CAS from resource page enqueues cleanup; worker removes organized hardlink.
-	if err := svc.playback.ManualDeleteCAS(context.Background(), r.Token); err != nil {
-		t.Fatal(err)
-	}
+	st.EnqueueOrganize(r.Token, "missing_source")
 	svc.Organizer().ProcessOnce(context.Background())
-	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
-		t.Fatalf("organized hardlink should be removed after CAS delete: %v", err)
-	}
 	rec, _ = st.OrganizeRecordByToken(r.Token)
-	if rec == nil || rec.Status != "unavailable" {
-		t.Fatalf("record after CAS delete = %+v", rec)
+	if rec == nil || rec.Status != "waiting" || !strings.Contains(rec.Error, "等待扫描重建") || rec.TargetRel != "" {
+		t.Fatalf("record after missing source = %+v", rec)
+	}
+	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
+		t.Fatalf("organized hardlink should be removed when source STRM is missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(linkFull)); !os.IsNotExist(err) {
+		t.Fatalf("empty organize directory should be removed: %v", err)
+	}
+	var queued int
+	_ = st.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, r.Token).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("missing source should not spin retry queue: %d", queued)
+	}
+	got, _ := st.ResourceByToken(r.Token)
+	if got == nil || got.Status != "active" {
+		t.Fatalf("resource should stay active waiting for scan: %+v", got)
 	}
 }
 

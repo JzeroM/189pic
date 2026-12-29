@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=3">
+<link rel="stylesheet" href="/style.css?v=4">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -104,8 +104,55 @@
     </section>
 
     <section id="tab-resources" class="tab-panel">
-      <div class="section-head"><div><h2>资源 / STRM</h2><p class="muted">删除 CAS / STRM 仅允许手动操作；扫描不会自动删除任何文件或目录</p></div><button id="reloadResourcesBtn" class="btn ghost" type="button">刷新</button></div>
-      <div class="table-wrap card"><table id="resourcesTable"><thead><tr><th>目标文件</th><th>状态</th><th>有效分片</th><th>CAS 路径</th><th>STRM 路径</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+      <div class="section-head"><div><h2>资源 / STRM</h2><p class="muted">仅支持删除 STRM（不删除天翼 CAS）；删除后同步清理整理记录、硬链接和空目录，下次扫描会自动重建 STRM 并重新整理</p></div><button id="reloadResourcesBtn" class="btn ghost" type="button">刷新</button></div>
+      <div class="card">
+        <div class="organize-toolbar">
+          <input id="resSearch" placeholder="搜索资源名/原文件名/整理后文件名/分类">
+          <input id="resPath" placeholder="路径搜索：原路径或 STRM/整理后路径">
+          <select id="resScope">
+            <option value="all">全部字段</option>
+            <option value="source">原路径</option>
+            <option value="target">STRM/整理后路径</option>
+            <option value="name">资源名/文件名</option>
+          </select>
+          <select id="resStatus">
+            <option value="">全部状态</option>
+            <option value="active">正常</option>
+            <option value="strm_missing">STRM 待重建</option>
+            <option value="pending_meta">待首次播放解析</option>
+            <option value="cas_missing">CAS 缺失</option>
+            <option value="cas_deleted">CAS 已删除</option>
+            <option value="invalid">无效</option>
+          </select>
+          <select id="resCategory"><option value="">全部分类</option></select>
+          <select id="resSort">
+            <option value="updated_at">最近更新时间</option>
+            <option value="source_path">原路径</option>
+            <option value="strm_path">STRM 路径</option>
+            <option value="target_path">整理后路径</option>
+            <option value="category">分类</option>
+            <option value="title">标题</option>
+            <option value="status">状态</option>
+            <option value="last_seen_at">最近发现时间</option>
+            <option value="size">文件大小</option>
+          </select>
+          <select id="resOrder"><option value="desc">降序</option><option value="asc">升序</option></select>
+          <select id="resPageSize"><option value="20">每页 20</option><option value="50" selected>每页 50</option><option value="100">每页 100</option></select>
+          <button id="resSearchBtn" class="btn primary small" type="button">搜索</button>
+          <button id="resResetBtn" class="btn ghost small" type="button">重置</button>
+        </div>
+      </div>
+      <div class="table-wrap card"><table id="resourcesTable">
+        <thead><tr>
+          <th data-sort="source_path" class="sortable">原目录 / 原文件名</th>
+          <th data-sort="strm_path" class="sortable">STRM 路径</th>
+          <th data-sort="status" class="sortable">状态 / 元数据</th>
+          <th data-sort="target_path" class="sortable">整理后目录 / 分类</th>
+          <th>操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div class="row pager" id="resPager"></div>
     </section>
 
     <section id="tab-organize" class="tab-panel">
@@ -175,7 +222,7 @@
     </section>
 
     <section id="tab-blocked" class="tab-panel">
-      <div class="section-head"><div><h2>和谐资源</h2><p class="muted">播放时云端实体数据不存在才自动留档；可手动重新检测或手动删除 CAS / STRM</p></div></div>
+      <div class="section-head"><div><h2>和谐资源</h2><p class="muted">播放时云端实体数据不存在才自动留档；可手动重新检测或「删除 CAS」执行完整级联删除（天翼 CAS、原始 STRM、整理记录/硬链接/空目录及数据库记录）</p></div></div>
       <div class="table-wrap card"><table id="blockedTable"><thead><tr><th>目标文件</th><th>失败原因</th><th>尝试</th><th>CAS 路径</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
     </section>
   </main>
@@ -239,6 +286,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=3"></script>
+<script src="/app.js?v=4"></script>
 </body>
 </html>

@@ -140,7 +140,7 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 	if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), "text/html") || !strings.Contains(indexHTML, "189pic emby 模块") {
 		t.Fatalf("index = %d %q", rw.Code, rw.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空", "tab-organize", "organizeTable", "organizeModal", "tmSearch", "setTmdbKey", "setOrganizedDir"} {
+	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空", "tab-resources", "resourcesTable", "resSearch", "resPath", "resStatus", "resCategory", "resSort", "resPager", "tab-organize", "organizeTable", "organizeModal", "tmSearch", "setTmdbKey", "setOrganizedDir"} {
 		if !strings.Contains(indexHTML, want) {
 			t.Fatalf("index missing %q", want)
 		}
@@ -160,9 +160,14 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 			if strings.Contains(body, "statusJson") || strings.Contains(body, "JSON.stringify({ scan") {
 				t.Fatal("app.js still renders raw status JSON")
 			}
-			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid", "/api/organize/records", "/api/tmdb/search", "manual-match", "selectAll", "/api/blocked/", "data-block-del"} {
+			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid", "/api/resources", "data-res-del-strm", "resPager", "resSearch", "/api/organize/records", "/api/tmdb/search", "manual-match", "selectAll", "data-org-reorganize", "/api/blocked/", "data-block-del", "删除 CAS"} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("app.js missing %q", want)
+				}
+			}
+			for _, forbidden := range []string{"data-res-del-cas", "/delete-cas", "data-org-del-strm", "/organize/records/token/delete-strm"} {
+				if strings.Contains(body, forbidden) {
+					t.Fatalf("app.js still exposes forbidden delete action %q", forbidden)
 				}
 			}
 		}
@@ -537,15 +542,20 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	}
 	strm1 := filepath.Join(f.strmDir, filepath.FromSlash(r1.STRMPath))
 
-	// Manual STRM delete endpoint: removes file, marks resource manual-deleted.
+	// Delete STRM removes the generated file and marks the resource pending rebuild.
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/"+r1.Token+"/delete-strm", f.cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("delete strm = %d %q", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(strm1); !os.IsNotExist(err) {
 		t.Fatalf("strm still exists: %v", err)
 	}
+	gotR1, _ := f.st.ResourceByToken(r1.Token)
+	if gotR1 == nil || gotR1.Status != "strm_missing" || gotR1.STRMManualDeleted {
+		t.Fatalf("resource after delete strm = %+v", gotR1)
+	}
 	rec = adminJSON(t, f.handler, http.MethodGet, "/api/resources", f.cookie, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"strmManualDeleted":true`) {
+	pageOut := decodeJSON(t, rec)
+	if rec.Code != http.StatusOK || pageOut["total"] == nil || pageOut["items"] == nil || !strings.Contains(rec.Body.String(), `"status":"strm_missing"`) || !strings.Contains(rec.Body.String(), `"strmManualDeleted":false`) {
 		t.Fatalf("resources list = %d %q", rec.Code, rec.Body.String())
 	}
 
@@ -593,12 +603,16 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	orgDev, orgIno := fileIdentity(orgFi)
-	if err := f.st.SaveOrganizeRecord(OrganizeRecord{
+	orgRec := OrganizeRecord{
 		Token: rC.Token, AccountID: f.accID, RootID: f.rootID, CASID: rC.CASID, CASPath: rC.CASPath,
 		SourceRel: "c.mkv", SourceName: "c.mkv.cas", MediaType: "movie", Title: "c", Year: 2020,
 		Status: "organized", TargetRel: "整理测试/c.mkv.strm", TargetDir: "整理测试", TargetName: "c.mkv.strm",
 		TargetDev: orgDev, TargetIno: orgIno, ManualOverride: true, MatchSource: "manual",
-	}); err != nil {
+	}
+	if err := f.st.SaveOrganizeRecord(orgRec); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SaveResourceOverride(orgRec); err != nil {
 		t.Fatal(err)
 	}
 	f.fake.restoreFn = func(ctx context.Context, opts cloud189.RestoreCASOptions) (*cloud189.Entry, error) {
@@ -610,6 +624,9 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	if rw.Code != http.StatusGone {
 		t.Fatalf("rC archive = %d", rw.Code)
 	}
+	f.svc.playback.mu.Lock()
+	f.svc.playback.cache[rC.Token] = urlCacheEntry{url: "cached-c", expires: time.Now().Add(time.Minute)}
+	f.svc.playback.mu.Unlock()
 	beforeDelete := len(f.fake.deleteCalls)
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/"+rC.Token+"/delete", f.cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("blocked full delete = %d %q", rec.Code, rec.Body.String())
@@ -620,14 +637,31 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	if _, err := os.Stat(orgC); !os.IsNotExist(err) {
 		t.Fatalf("organized hardlink not deleted: %v", err)
 	}
+	if _, err := os.Stat(filepath.Dir(orgC)); !os.IsNotExist(err) {
+		t.Fatalf("empty organize directory not deleted: %v", err)
+	}
 	if gotC, _ := f.st.ResourceByToken(rC.Token); gotC != nil {
 		t.Fatalf("resource row still exists: %+v", gotC)
 	}
 	if blockedC, _ := f.st.BlockedByToken(rC.Token); blockedC != nil {
 		t.Fatalf("blocked row still exists: %+v", blockedC)
 	}
-	if orgRec, _ := f.st.OrganizeRecordByToken(rC.Token); orgRec != nil {
-		t.Fatalf("organize record still exists: %+v", orgRec)
+	if orgRecAfter, _ := f.st.OrganizeRecordByToken(rC.Token); orgRecAfter != nil {
+		t.Fatalf("organize record still exists: %+v", orgRecAfter)
+	}
+	if ov, _ := f.st.ResourceOverride(rC.Token); ov != nil {
+		t.Fatalf("resource override still exists: %+v", ov)
+	}
+	var queuedC int
+	_ = f.st.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, rC.Token).Scan(&queuedC)
+	if queuedC != 0 {
+		t.Fatalf("organize queue still has %d rows for deleted resource", queuedC)
+	}
+	f.svc.playback.mu.Lock()
+	_, cachedC := f.svc.playback.cache[rC.Token]
+	f.svc.playback.mu.Unlock()
+	if cachedC {
+		t.Fatal("direct URL cache still has deleted resource")
 	}
 	foundC := false
 	for _, dc := range f.fake.deleteCalls[beforeDelete:] {
@@ -645,30 +679,27 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	if rw.Code != http.StatusNotFound {
 		t.Fatalf("deleted token play = %d %q", rw.Code, rw.Body.String())
 	}
-	// Manual CAS delete through resource route keeps STRM.
+	// Resource page exposes only delete STRM; delete CAS route must not exist.
 	f.fake.restoreFn = nil
 	if err := writeSTRM(f.strmDir, rB.STRMPath, "http://192.168.1.10:9999", rB.Token); err != nil {
 		t.Fatal(err)
 	}
 	strmB := filepath.Join(f.strmDir, filepath.FromSlash(rB.STRMPath))
-	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/"+rB.Token+"/delete-cas", f.cookie, nil); rec.Code != http.StatusOK {
-		t.Fatalf("resource delete cas = %d %q", rec.Code, rec.Body.String())
+	beforeRoute := len(f.fake.deleteCalls)
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/"+rB.Token+"/delete-cas", f.cookie, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("resource delete cas route should be removed = %d %q", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(strmB); err != nil {
-		t.Fatalf("STRM should remain after CAS delete: %v", err)
+		t.Fatalf("STRM should remain when delete CAS route is rejected: %v", err)
 	}
-	foundDelete := false
-	for _, dc := range f.fake.deleteCalls {
-		if dc.ID == "CAS-tokB" && dc.Name == "b.mkv.cas" {
-			foundDelete = true
+	for _, dc := range f.fake.deleteCalls[beforeRoute:] {
+		if dc.ID == "CAS-tokB" {
+			t.Fatalf("removed route must not delete cloud CAS: %+v", f.fake.deleteCalls[beforeRoute:])
 		}
 	}
-	if !foundDelete {
-		t.Fatalf("expected DeleteFile CAS-tokB, got %+v", f.fake.deleteCalls)
-	}
 	// Unknown token endpoints report errors.
-	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/nope/delete-cas", f.cookie, nil); rec.Code != http.StatusBadRequest {
-		t.Fatalf("unknown delete cass = %d", rec.Code)
+	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/nope/delete-strm", f.cookie, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown delete strm = %d", rec.Code)
 	}
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/nope/recheck", f.cookie, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown recheck = %d", rec.Code)
@@ -676,6 +707,116 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/blocked/nope/delete", f.cookie, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown blocked delete = %d", rec.Code)
 	}
+}
+
+func TestAdminResourcesPaginationSearchFilterSort(t *testing.T) {
+	f := newAdminFixture(t)
+	now := time.Now().Unix()
+	rA := saveActiveResource(t, f.st, f.accID, f.rootID, "alpha", "Alpha.2024.mkv.cas", "Alpha.2024.mkv", "媒体/Alpha.2024.strm")
+	rB := Resource{
+		AccountID: f.accID, CASID: "CAS-beta", RootID: f.rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/Beta.S01E01.mkv.cas", CASName: "Beta.S01E01.mkv.cas",
+		TargetName: "Beta.S01E01.mkv", RelPath: "Beta.S01E01.mkv", SliceSource: "pending",
+		ModTime: 1700000000, STRMPath: "媒体/Beta.S01E01.strm", Token: "beta", Status: "active",
+	}
+	rC := saveActiveResource(t, f.st, f.accID, f.rootID, "gamma", "Gamma.mkv.cas", "Gamma.mkv", "媒体/Gamma.strm")
+	if err := f.st.UpdateResourceStatus(rC.AccountID, rC.CASID, "cas_missing"); err != nil {
+		t.Fatal(err)
+	}
+	rD := saveActiveResource(t, f.st, f.accID, f.rootID, "delta", "Delta.mkv.cas", "Delta.mkv", "媒体/Delta.strm")
+	if err := f.st.UpdateResourceStatus(rD.AccountID, rD.CASID, "strm_missing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SaveResource(rB); err != nil {
+		t.Fatal(err)
+	}
+	_ = rA
+	records := []OrganizeRecord{
+		{Token: "alpha", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-alpha", CASPath: rA.CASPath,
+			SourceRel: "Alpha.2024.mkv", SourceName: "Alpha.2024.mkv.cas", MediaType: "movie", Title: "Dune",
+			TMDBTitle: "Dune", TMDBID: 10, Year: 2021, Category: "欧美电影", MatchSource: "auto", Status: "organized",
+			TargetRel: "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm", OrganizedAt: now - 30, UpdatedAt: now - 30},
+		{Token: "beta", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-beta", CASPath: rB.CASPath,
+			SourceRel: "Beta.S01E01.mkv", SourceName: "Beta.S01E01.mkv.cas", MediaType: "tv", Title: "某剧",
+			TMDBTitle: "某剧", TMDBID: 20, Year: 2024, Season: 1, Episode: 1, Category: "国产剧", MatchSource: "auto", Status: "needs_confirm",
+			TargetRel: "国产剧/某剧 (2024) - tmdb-20/Season 01/某剧 (2024) - S01E01 - tmdb-20.strm", UpdatedAt: now - 20},
+		{Token: "delta", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-delta", CASPath: rD.CASPath,
+			SourceRel: "Delta.mkv", SourceName: "Delta.mkv.cas", MediaType: "tv", Title: "另一部",
+			TMDBTitle: "另一部", TMDBID: 30, Year: 2023, Season: 1, Episode: 1, Category: "动漫", MatchSource: "auto", Status: "unavailable",
+			TargetRel: "动漫/另一部 (2023) - tmdb-30/Season 01/另一部 (2023) - S01E01 - tmdb-30.strm", UpdatedAt: now - 10},
+	}
+	for _, rec := range records {
+		if err := f.st.SaveOrganizeRecord(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokensOf := func(out map[string]any) []string {
+		arr, _ := out["items"].([]any)
+		res := make([]string, 0, len(arr))
+		for _, it := range arr {
+			res = append(res, it.(map[string]any)["token"].(string))
+		}
+		return res
+	}
+	get := func(q string) map[string]any {
+		rec := adminJSON(t, f.handler, http.MethodGet, "/api/resources?"+q, f.cookie, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("resources?%s = %d %q", q, rec.Code, rec.Body.String())
+		}
+		return decodeJSON(t, rec)
+	}
+
+	page1 := get("page=1&pageSize=2&sort=source_path&order=asc")
+	if page1["total"].(float64) != 4 || page1["page"].(float64) != 1 || page1["pageSize"].(float64) != 2 {
+		t.Fatalf("page1 meta = %v", page1)
+	}
+	if got := tokensOf(page1); len(got) != 2 || got[0] != "alpha" || got[1] != "beta" {
+		t.Fatalf("page1 tokens = %v", got)
+	}
+	page2 := get("page=2&pageSize=2&sort=source_path&order=asc")
+	if got := tokensOf(page2); len(got) != 2 || got[0] != "delta" || got[1] != "gamma" {
+		t.Fatalf("page2 tokens = %v", got)
+	}
+	desc := get("sort=source_path&order=desc")
+	if got := tokensOf(desc); len(got) != 4 || got[0] != "gamma" {
+		t.Fatalf("desc tokens = %v", got)
+	}
+	// Keyword fuzzy search across source/title/category/target fields, with multi-term AND.
+	qDune := get("q=Dune")
+	if qDune["total"].(float64) != 1 || !strings.Contains(fmtJSON(qDune), `"category":"欧美电影"`) || !strings.Contains(fmtJSON(qDune), `"year":2021`) || !strings.Contains(fmtJSON(qDune), "tmdb-10.strm") {
+		t.Fatalf("q Dune = %v", qDune)
+	}
+	qMulti := get("q=" + url.QueryEscape("Season 01 某剧"))
+	if qMulti["total"].(float64) != 1 || tokensOf(qMulti)[0] != "beta" {
+		t.Fatalf("multi keyword = %v", qMulti)
+	}
+	// Path search supports backslashes and scoped source/target paths.
+	pathSrc := get("path=" + url.QueryEscape(`媒体\Alpha`) + "&scope=source")
+	if pathSrc["total"].(float64) != 1 || tokensOf(pathSrc)[0] != "alpha" {
+		t.Fatalf("source path search = %v", pathSrc)
+	}
+	pathTarget := get("path=" + url.QueryEscape("国产剧/某剧") + "&scope=target")
+	if pathTarget["total"].(float64) != 1 || tokensOf(pathTarget)[0] != "beta" {
+		t.Fatalf("target path search = %v", pathTarget)
+	}
+	// Status, metadata-pending and category filters.
+	if st := get("status=strm_missing"); st["total"].(float64) != 1 || tokensOf(st)[0] != "delta" {
+		t.Fatalf("status filter = %v", st)
+	}
+	if pm := get("status=pending_meta"); pm["total"].(float64) != 1 || tokensOf(pm)[0] != "beta" {
+		t.Fatalf("pending_meta filter = %v", pm)
+	}
+	if cat := get("category=" + url.QueryEscape("动漫")); cat["total"].(float64) != 1 || tokensOf(cat)[0] != "delta" {
+		t.Fatalf("category filter = %v", cat)
+	}
+	if esc := get("q=%25"); esc["total"].(float64) != 0 {
+		t.Fatalf("wildcard should be escaped: %v", esc)
+	}
+}
+
+func fmtJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {

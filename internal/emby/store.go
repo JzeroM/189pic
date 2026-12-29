@@ -104,8 +104,8 @@ type Resource struct {
 	ModTime           int64    `json:"modTime"`
 	STRMPath          string   `json:"strmPath"` // relative to STRM_DIR
 	Token             string   `json:"token"`
-	Status            string   `json:"status"` // active / cas_missing / invalid / cas_deleted / strm_manual_deleted
-	STRMManualDeleted bool     `json:"strmManualDeleted"`
+	Status            string   `json:"status"`            // active / strm_missing / cas_missing / invalid / cas_deleted
+	STRMManualDeleted bool     `json:"strmManualDeleted"` // legacy flag kept for DB/API compatibility
 	LastSeenAt        int64    `json:"lastSeenAt"`
 	UpdatedAt         int64    `json:"updatedAt"`
 }
@@ -169,6 +169,9 @@ func Open(dataDir, strmDir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Older versions treated manual STRM deletion as permanent. Clear that
+	// blocking flag on startup so the next scan can rebuild and re-organize.
+	s.ClearLegacySTRMDeleted()
 	cfg := s.Config()
 	if cfg.STRMDir == "" || cfg.STRMDir == "./emby-strm" && strings.TrimSpace(strmDir) != "" {
 		cfg.STRMDir = strmDir
@@ -731,19 +734,6 @@ func (s *Store) UpdateResourceStatus(accountID int64, casID, status string) erro
 	return err
 }
 
-func (s *Store) MarkResourceSTRMManualDeleted(token string, deleted bool) error {
-	v := 0
-	if deleted {
-		v = 1
-	}
-	status := "active"
-	if deleted {
-		status = "strm_manual_deleted"
-	}
-	_, err := s.db.Exec(`UPDATE resources SET strm_manual_deleted=?, status=?, updated_at=? WHERE token=?`, v, status, time.Now().Unix(), token)
-	return err
-}
-
 // ResolveResourceByEmbyPath finds the resource behind an Emby media path. It
 // tries exact STRM path, configured prefix maps, then a unique suffix match on
 // the relative STRM path / basename.
@@ -888,6 +878,8 @@ func (s *Store) Counts() map[string]int {
 	out["resources"] = n
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM resources WHERE status='cas_missing'`).Scan(&n)
 	out["missing"] = n
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM resources WHERE status='strm_missing'`).Scan(&n)
+	out["strmMissing"] = n
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM blocked WHERE status='active'`).Scan(&n)
 	out["blocked"] = n
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM dirs`).Scan(&n)

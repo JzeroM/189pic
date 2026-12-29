@@ -3,8 +3,10 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0,
+    res: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0 },
     org: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
     tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0 } };
+  const DEFAULT_CATEGORIES = ['华语电影','欧美电影','日韩电影','动画电影','其他电影','国产剧','港台剧','欧美剧','日韩剧','动漫','儿童','综艺','纪录片','其他剧集'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString() : '—';
   const fmtBytes = n => {
@@ -442,34 +444,122 @@
   });
 
   // resources
-  function resourceActionButtons(token) {
-    return `<button class="btn small danger" data-res-del-cas="${esc(token)}">删除 CAS</button><button class="btn small ghost" data-res-del-strm="${esc(token)}">删除 STRM</button>`;
+  const RES_STATUS_LABELS = { active: '正常', strm_missing: 'STRM 待重建', cas_missing: 'CAS 缺失', cas_deleted: 'CAS 已删除', invalid: '无效', strm_manual_deleted: 'STRM 已删除' };
+  function resStatusBadge(st) {
+    const cls = st === 'active' ? 'ok' : (st === 'invalid' ? 'bad' : 'warn');
+    return `<span class="badge ${cls}">${esc(RES_STATUS_LABELS[st] || st || '未知')}</span>`;
+  }
+  function resourceActionButtons(r) {
+    return `<button class="btn small danger" data-res-del-strm="${esc(r.token)}" data-res-name="${esc(r.targetName || r.relPath || r.casName || '该资源')}">删除 STRM</button>`;
+  }
+  function fillResCategories(items) {
+    const sel = $('#resCategory'); if (!sel) return;
+    const cur = state.res.category;
+    const cats = [...DEFAULT_CATEGORIES];
+    if (cur && !cats.includes(cur)) cats.push(cur);
+    (items || []).forEach(r => { if (r.category && !cats.includes(r.category)) cats.push(r.category); });
+    sel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    sel.value = cur || '';
   }
   async function loadResources() {
+    const o = state.res;
+    const q = new URLSearchParams();
+    q.set('page', String(o.page)); q.set('pageSize', String(o.pageSize));
+    if (o.q) q.set('q', o.q);
+    if (o.path) q.set('path', o.path);
+    if (o.scope) q.set('scope', o.scope);
+    if (o.status) q.set('status', o.status);
+    if (o.category) q.set('category', o.category);
+    q.set('sort', o.sort); q.set('order', o.order);
     try {
-      const list = await api('/api/resources') || [];
-      const body = $('#resourcesTable tbody');
-      if (!list.length) { body.innerHTML = '<tr><td colspan="6" class="muted">暂无资源</td></tr>'; return; }
-      body.innerHTML = list.map(r => `<tr>
-        <td><b>${esc(r.targetName)}</b><div class="muted small">${r.metadataLoaded ? fmtBytes(r.size) : '首次播放时读取 CAS 元数据'}</div></td>
-        <td><span class="badge ${r.status === 'active' ? 'ok' : 'warn'}">${esc(r.status)}</span>${r.strmManualDeleted ? '<div class="muted small">STRM 已手动删除</div>' : ''}</td>
-        <td>${r.metadataLoaded ? `${fmtBytes(r.effectiveSliceSize)}<div class="muted small">${esc(r.sliceSource)}</div>` : '<span class="badge warn">待首次播放解析</span>'}</td>
-        <td class="mono small">${esc(r.casPath)}</td>
-        <td class="mono small">${esc(r.strmFullPath || r.strmPath)}</td>
-        <td><div class="row">${resourceActionButtons(r.token)}</div></td></tr>`).join('');
+      const r = await api('/api/resources?' + q.toString()) || {};
+      o.items = r.items || []; o.total = r.total || 0; o.page = r.page || 1; o.pageSize = r.pageSize || 50;
+      const maxPage = Math.max(1, Math.ceil(o.total / o.pageSize));
+      if (o.page > maxPage) { o.page = maxPage; return loadResources(); }
+      fillResCategories(o.items);
+      renderResources();
     } catch (err) { toast(err.message, true); }
   }
-  document.addEventListener('click', async e => {
-    const dcas = e.target.closest('[data-res-del-cas]'); const dstrm = e.target.closest('[data-res-del-strm]');
-    if (!dcas && !dstrm) return;
-    const btn = dcas || dstrm; const token = btn.dataset.resDelCas || btn.dataset.resDelStrm;
-    if (dcas) {
-      if (!confirm('确定手动删除天翼上的对应 .cas 文件？不会自动删除 STRM 或目录，删除后无法恢复。')) return;
-      try { await api(`/api/resources/${encodeURIComponent(token)}/delete-cas`, { method: 'POST' }); toast('CAS 已手动删除'); await Promise.all([loadResources(), loadBlocked(), loadStatus()]); } catch (err) { toast(err.message, true); }
-    } else {
-      if (!confirm('确定手动删除本地对应 .strm 文件？')) return;
-      try { await api(`/api/resources/${encodeURIComponent(token)}/delete-strm`, { method: 'POST' }); toast('STRM 已手动删除'); await Promise.all([loadResources(), loadBlocked()]); } catch (err) { toast(err.message, true); }
+  function renderResources() {
+    const o = state.res;
+    const body = $('#resourcesTable tbody');
+    if (!o.items.length) {
+      body.innerHTML = '<tr><td colspan="5" class="muted">暂无资源</td></tr>';
+      renderResPager();
+      return;
     }
+    body.innerHTML = o.items.map(r => {
+      const srcPath = r.relPath || r.casPath || r.casName || '—';
+      const meta = r.metadataLoaded
+        ? `${fmtBytes(r.size)}<div class="muted small">有效分片 ${fmtBytes(r.effectiveSliceSize)} · ${esc(r.sliceSource)}</div>`
+        : '<div class="muted small">首次播放时读取 CAS 元数据</div>';
+      const status = resStatusBadge(r.status) + `<div class="cell-meta">${meta}</div>` + (r.strmManualDeleted ? '<div class="muted small">STRM 已手动删除</div>' : '');
+      const metaLine = [];
+      if (r.tmdbTitle) metaLine.push(`<b>${esc(r.tmdbTitle)}</b>${r.year ? ` (${esc(r.year)})` : ''}${r.mediaType ? ` <span class="badge info">${r.mediaType === 'tv' ? '剧集' : '电影'}</span>` : ''}`);
+      if (r.category) metaLine.push(`<div style="margin-top:4px"><span class="badge info">${esc(r.category)}</span></div>`);
+      if (r.matchSource) metaLine.push(`<div class="cell-meta muted">${esc(orgMatchLabel(r.matchSource))}${r.organizedAt ? ' · ' + esc(fmtTime(r.organizedAt)) : ''}</div>`);
+      const orgHtml = r.targetRel ? pathCell(r.targetRel) : `<div class="path-cell muted">${r.organizeStatus ? esc(orgStatusBadge(r.organizeStatus)[1]) : '尚未整理'}</div>`;
+      return `<tr>
+        <td>${pathCell(srcPath, '—')}<div class="cell-meta muted">CAS：${esc(r.casPath || '—')}</div></td>
+        <td>${pathCell(r.strmFullPath || r.strmPath, 'STRM 待重建')}<div class="cell-meta muted">Token：${esc(r.token || '—')}</div></td>
+        <td>${status}</td>
+        <td>${orgHtml}${metaLine.length ? `<div style="margin-top:4px">${metaLine.join(' ')}</div>` : ''}</td>
+        <td><div class="row">${resourceActionButtons(r)}</div></td>
+      </tr>`;
+    }).join('');
+    renderResPager();
+  }
+  function renderResPager() {
+    const o = state.res;
+    const pages = Math.max(1, Math.ceil(o.total / o.pageSize));
+    const parts = [`<span class="muted small">共 ${o.total} 条 · 第 ${o.page}/${pages} 页</span>`];
+    parts.push(`<button type="button" data-res-page="${Math.max(1, o.page - 1)}" ${o.page <= 1 ? 'disabled' : ''}>上一页</button>`);
+    const start = Math.max(1, o.page - 2), end = Math.min(pages, o.page + 2);
+    for (let i = start; i <= end; i++) parts.push(`<button type="button" data-res-page="${i}" class="${i === o.page ? 'active' : ''}">${i}</button>`);
+    parts.push(`<button type="button" data-res-page="${Math.min(pages, o.page + 1)}" ${o.page >= pages ? 'disabled' : ''}>下一页</button>`);
+    $('#resPager').innerHTML = parts.join(' ');
+  }
+  function applyResFilters(resetPage = true) {
+    const o = state.res;
+    o.q = $('#resSearch').value.trim(); o.path = $('#resPath').value.trim();
+    o.scope = $('#resScope').value; o.status = $('#resStatus').value; o.category = $('#resCategory').value;
+    o.sort = $('#resSort').value; o.order = $('#resOrder').value;
+    o.pageSize = Number($('#resPageSize').value) || 50;
+    if (resetPage) o.page = 1;
+    loadResources();
+  }
+  $('#resSearchBtn').addEventListener('click', () => applyResFilters(true));
+  $('#resSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyResFilters(true); } });
+  $('#resPath').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyResFilters(true); } });
+  $('#resResetBtn').addEventListener('click', () => {
+    $('#resSearch').value = ''; $('#resPath').value = ''; $('#resScope').value = 'all'; $('#resStatus').value = ''; $('#resCategory').value = '';
+    $('#resSort').value = 'updated_at'; $('#resOrder').value = 'desc'; $('#resPageSize').value = '50';
+    state.res.page = 1; loadResources();
+  });
+  ['#resScope','#resStatus','#resCategory','#resSort','#resOrder','#resPageSize'].forEach(sel => {
+    $(sel).addEventListener('change', () => applyResFilters(true));
+  });
+  $('#resourcesTable thead').addEventListener('click', e => {
+    const th = e.target.closest('th[data-sort]'); if (!th) return;
+    const o = state.res; const field = th.dataset.sort;
+    if (o.sort === field) o.order = o.order === 'asc' ? 'desc' : 'asc'; else { o.sort = field; o.order = 'asc'; }
+    $('#resSort').value = o.sort; $('#resOrder').value = o.order; o.page = 1; loadResources();
+  });
+  $('#resPager').addEventListener('click', e => {
+    const b = e.target.closest('[data-res-page]'); if (!b || b.disabled) return;
+    state.res.page = Number(b.dataset.resPage) || 1; loadResources();
+  });
+  $('#resourcesTable').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-res-del-strm]'); if (!btn) return;
+    const token = btn.dataset.resDelStrm; const name = btn.dataset.resName || '该资源';
+    if (!confirm(`确定删除「${name}」的 STRM？将同步删除整理记录、整理硬链接和空的整理目录；不会删除天翼 CAS、资源记录、元数据和手动 TMDB 匹配，下次扫描会自动重建 STRM 并重新整理。`)) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/resources/${encodeURIComponent(token)}/delete-strm`, { method: 'POST' });
+      toast('STRM 已删除，下次扫描将自动重建');
+      await Promise.all([loadResources(), loadOrganizerRecords(), loadStatus()]);
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; }
   });
   $('#reloadResourcesBtn').addEventListener('click', loadResources);
 
@@ -485,14 +575,14 @@
         <td>${b.attempts}</td>
         <td class="mono small">${esc(b.strmFullPath || b.strmPath)}</td>
         <td><span class="badge ${b.status === 'active' ? 'bad' : 'warn'}">${esc(b.status)}</span></td>
-        <td><div class="row"><button class="btn small ghost" data-block-recheck="${esc(b.token)}">重新检测</button><button class="btn small danger" data-block-del="${esc(b.token)}" data-block-name="${esc(b.targetName || '')}">删除</button></div></td></tr>`).join('');
+        <td><div class="row"><button class="btn small ghost" data-block-recheck="${esc(b.token)}">重新检测</button><button class="btn small danger" data-block-del="${esc(b.token)}" data-block-name="${esc(b.targetName || '')}">删除 CAS</button></div></td></tr>`).join('');
     } catch (err) { toast(err.message, true); }
   }
   $('#blockedTable').addEventListener('click', async e => {
     const del = e.target.closest('[data-block-del]');
     if (del) {
       const name = del.dataset.blockName || '该资源';
-      if (!confirm(`确定删除和谐资源「${name}」？将同时删除天翼 .cas、本地 .strm、整理目录硬链接和数据库记录，不可恢复。`)) return;
+      if (!confirm(`确定删除和谐资源「${name}」的 CAS？将级联删除天翼 CAS、原始 STRM、整理记录、整理硬链接、整理目录及空目录，以及 SQLite 中的和谐留档、资源、整理记录、队列和缓存，不可恢复。`)) return;
       del.disabled = true;
       try {
         await api(`/api/blocked/${encodeURIComponent(del.dataset.blockDel)}/delete`, { method: 'POST' });
@@ -512,7 +602,7 @@
 
 
   // ---------- organizer records & TMDB manual match ----------
-  const ORG_CATEGORIES = ['华语电影','欧美电影','日韩电影','动画电影','其他电影','国产剧','港台剧','欧美剧','日韩剧','动漫','儿童','综艺','纪录片','其他剧集'];
+  const ORG_CATEGORIES = DEFAULT_CATEGORIES;
   function recordSourceRel(r) {
     let src = r.sourceRel || '';
     if (r.sourceName) {

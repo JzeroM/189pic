@@ -168,7 +168,6 @@ func (s *Service) AdminHandler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.scanner.Status()})
 	}))
 	mux.HandleFunc("GET /api/resources", s.auth(s.handleResources))
-	mux.HandleFunc("POST /api/resources/{token}/delete-cas", s.auth(s.handleResourceDeleteCAS))
 	mux.HandleFunc("POST /api/resources/{token}/delete-strm", s.auth(s.handleResourceDeleteSTRM))
 	mux.HandleFunc("GET /api/blocked", s.auth(s.handleBlocked))
 	mux.HandleFunc("POST /api/blocked/{token}/recheck", s.auth(s.handleBlockedRecheck))
@@ -495,10 +494,10 @@ func (s *Service) rebuildAllSTRM() (int, int) {
 	resources, _ := s.st.Resources()
 	count := 0
 	for _, r := range resources {
-		if r.STRMManualDeleted || r.Token == "" || r.STRMPath == "" {
+		if r.Token == "" || r.STRMPath == "" {
 			continue
 		}
-		if r.Status == "cas_deleted" {
+		if r.Status == "cas_deleted" || r.Status == "invalid" {
 			continue
 		}
 		if err := writeSTRM(cfg.STRMDir, r.STRMPath, base, r.Token); err == nil {
@@ -764,7 +763,7 @@ func (s *Service) handleScanStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
 }
 
-func (s *Service) resourceView(r Resource) map[string]any {
+func (s *Service) resourceView(r Resource, ex ResourceExtra) map[string]any {
 	cfg := s.st.Config()
 	full := ""
 	if r.STRMPath != "" {
@@ -779,36 +778,36 @@ func (s *Service) resourceView(r Resource) map[string]any {
 		"strmFullPath": full, "token": r.Token, "status": r.Status, "strmManualDeleted": r.STRMManualDeleted,
 		"relPath": r.RelPath, "metadataLoaded": strings.TrimSpace(r.MD5) != "" && r.EffectiveSlice > 0,
 		"lastSeenAt": r.LastSeenAt, "updatedAt": r.UpdatedAt,
+		"category": ex.Category, "tmdbTitle": ex.TMDBTitle, "targetRel": ex.TargetRel,
+		"matchSource": ex.MatchSource, "organizeStatus": ex.OrgStatus, "organizedAt": ex.OrganizedAt,
+		"year": ex.Year, "mediaType": ex.MediaType,
 	}
 }
 
 func (s *Service) handleResources(w http.ResponseWriter, r *http.Request) {
-	list, err := s.st.Resources()
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
+	res, err := s.st.ResourcesPage(ResourceListQuery{
+		Page: page, PageSize: pageSize, Q: q.Get("q"), Path: q.Get("path"), Scope: q.Get("scope"),
+		Status: q.Get("status"), Category: q.Get("category"), Sort: q.Get("sort"), Order: q.Get("order"),
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]map[string]any, 0, len(list))
-	for _, x := range list {
-		out = append(out, s.resourceView(x))
+	items := make([]map[string]any, 0, len(res.Items))
+	for _, x := range res.Items {
+		items = append(items, s.resourceView(x, res.Extras[x.Token]))
 	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Service) handleResourceDeleteCAS(w http.ResponseWriter, r *http.Request) {
-	token := strings.TrimSpace(r.PathValue("token"))
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	if err := s.playback.ManualDeleteCAS(ctx, token); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "total": res.Total, "page": res.Page, "pageSize": res.PageSize,
+	})
 }
 
 func (s *Service) handleResourceDeleteSTRM(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.PathValue("token"))
-	if err := s.playback.ManualDeleteSTRM(token); err != nil {
+	if err := s.playback.DeleteSTRM(token); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

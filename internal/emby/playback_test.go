@@ -277,57 +277,89 @@ func TestPlaybackMissingAndInvalidStatuses(t *testing.T) {
 	}
 }
 
-func TestPlaybackManualDeleteCASAndSTRM(t *testing.T) {
+func TestPlaybackDeleteSTRMKeepsCASAndMetadata(t *testing.T) {
 	st, fake, pb, res, strmDir := playbackFixture(t)
 	if err := writeSTRM(strmDir, res.STRMPath, "http://192.168.1.10:9999", res.Token); err != nil {
 		t.Fatal(err)
 	}
-	full := filepath.Join(strmDir, filepath.FromSlash(res.STRMPath))
-	if err := pb.ManualDeleteCAS(context.Background(), res.Token); err != nil {
+	strmFull := filepath.Join(strmDir, filepath.FromSlash(res.STRMPath))
+	cfg := st.Config()
+	linkRel := "整理/测试.strm"
+	linkFull := filepath.Join(cfg.OrganizedDir, filepath.FromSlash(linkRel))
+	if err := os.MkdirAll(filepath.Dir(linkFull), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.deleteCalls) != 1 || fake.deleteCalls[0].ID != "CAS-1" || fake.deleteCalls[0].Name != "a.mkv.cas" {
-		t.Fatalf("delete CAS calls = %+v", fake.deleteCalls)
+	if err := os.Link(strmFull, linkFull); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(linkFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino := fileIdentity(fi)
+	rec := OrganizeRecord{
+		Token: res.Token, AccountID: res.AccountID, RootID: res.RootID, CASID: res.CASID, CASPath: res.CASPath,
+		SourceRel: res.RelPath, SourceName: res.CASName, MediaType: "movie", Title: "手动词条", Year: 2020,
+		TMDBID: 99, TMDBType: "movie", TMDBTitle: "手动词条", Category: "华语电影", MatchSource: "manual",
+		ManualOverride: true, Status: "organized", TargetDir: "整理", TargetName: "测试.strm", TargetRel: linkRel,
+		TargetDev: dev, TargetIno: ino,
+	}
+	if err := st.SaveOrganizeRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveResourceOverride(rec); err != nil {
+		t.Fatal(err)
+	}
+	st.EnqueueOrganize(res.Token, "test_delete_strm")
+	pb.mu.Lock()
+	pb.cache[res.Token] = urlCacheEntry{url: "cached", expires: time.Now().Add(time.Minute)}
+	pb.mu.Unlock()
+
+	if err := pb.DeleteSTRM(res.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(strmFull); !os.IsNotExist(err) {
+		t.Fatalf("original STRM still exists: %v", err)
+	}
+	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
+		t.Fatalf("organized hardlink still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(linkFull)); !os.IsNotExist(err) {
+		t.Fatalf("empty organize directory not removed: %v", err)
+	}
+	if gotRec, _ := st.OrganizeRecordByToken(res.Token); gotRec != nil {
+		t.Fatalf("organize record still exists: %+v", gotRec)
+	}
+	var queued int
+	_ = st.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, res.Token).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("organize queue still has %d rows", queued)
 	}
 	got, _ := st.ResourceByToken(res.Token)
-	if got.Status != "cas_deleted" {
-		t.Fatalf("status after CAS delete = %q", got.Status)
-	}
-	if _, err := os.Stat(full); err != nil {
-		t.Fatalf("manual CAS delete must keep STRM: %v", err)
-	}
-	if err := pb.ManualDeleteSTRM(res.Token); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(full); !os.IsNotExist(err) {
-		t.Fatalf("manual STRM delete failed: %v", err)
-	}
-	got, _ = st.ResourceByToken(res.Token)
-	if !got.STRMManualDeleted || got.Status != "strm_manual_deleted" {
+	if got == nil || got.Status != "strm_missing" || got.STRMManualDeleted {
 		t.Fatalf("resource after STRM delete = %+v", got)
 	}
-
-	// Blocked item manual CAS deletion must also mark its archive status.
-	_, fake2, pb2, res2, _ := playbackFixture(t)
-	fake2.restoreFn = func(ctx context.Context, opts cloud189.RestoreCASOptions) (*cloud189.Entry, error) {
-		return nil, &cloud189.CASDataMissingError{Detail: "fileDataExists=0"}
+	if got.Size != res.Size || got.MD5 != res.MD5 || got.EffectiveSlice != res.EffectiveSlice || got.SliceSource != res.SliceSource {
+		t.Fatalf("CAS metadata changed after STRM delete: %+v", got)
 	}
-	if _, err := pb2.Play(context.Background(), res2.Token); err == nil {
-		t.Fatal("expected deterministic failure")
+	if ov, _ := st.ResourceOverride(res.Token); ov == nil || ov.TMDBID != 99 || !ov.ManualOverride {
+		t.Fatalf("manual TMDB override lost: %+v", ov)
 	}
-	if err := pb2.ManualDeleteCAS(context.Background(), res2.Token); err != nil {
-		t.Fatal(err)
+	if len(fake.deleteCalls) != 0 {
+		t.Fatalf("delete STRM must not delete cloud CAS: %+v", fake.deleteCalls)
 	}
-	b, _ := pb2.st.BlockedByToken(res2.Token)
-	if b == nil || b.Status != "cas_deleted" {
-		t.Fatalf("blocked after CAS delete = %+v", b)
+	pb.mu.Lock()
+	_, cached := pb.cache[res.Token]
+	pb.mu.Unlock()
+	if cached {
+		t.Fatal("direct URL cache entry not cleared")
 	}
-	got2, _ := pb2.st.ResourceByToken(res2.Token)
-	if got2.Status != "cas_deleted" {
-		t.Fatalf("resource after blocked CAS delete = %q", got2.Status)
+	// Idempotent when the STRM is already missing.
+	if err := pb.DeleteSTRM(res.Token); err != nil {
+		t.Fatalf("second delete STRM: %v", err)
 	}
-	if len(fake2.deleteCalls) != 1 || fake2.deleteCalls[0].ID != res2.CASID {
-		t.Fatalf("blocked delete calls = %+v", fake2.deleteCalls)
+	if err := pb.DeleteSTRM("nope"); err == nil {
+		t.Fatal("unknown token delete STRM should fail")
 	}
 }
 

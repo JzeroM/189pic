@@ -233,6 +233,14 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	}
 	rec.SourceName = res.CASName
 	rec.Token = token
+	// Restore a manual TMDB choice saved at resource level even when the
+	// organize record was deleted together with the STRM.
+	ov, _ := o.st.ResourceOverride(token)
+	if ov != nil && !rec.ManualOverride {
+		applyManualOverride(rec, ov)
+	} else if rec.ManualOverride && ov == nil {
+		_ = o.st.SaveResourceOverride(*rec)
+	}
 
 	// Archived or non-playable resources do not keep organized hardlinks.
 	blocked, _ := o.st.BlockedByToken(token)
@@ -245,7 +253,7 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 		o.markStatus(rec, "blocked", "资源已在和谐资源留档", false)
 		return
 	}
-	if res.Status != "active" || res.STRMManualDeleted || res.STRMPath == "" {
+	if res.Status != "active" || res.STRMPath == "" {
 		if err := o.removeOrganizedLink(rec); err != nil {
 			o.markStatus(rec, "failed", err.Error(), false)
 			return
@@ -253,8 +261,8 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 		rec.TargetDev, rec.TargetIno = 0, 0
 		reason := "资源当前不可整理"
 		switch {
-		case res.STRMManualDeleted:
-			reason = "STRM 已手动删除"
+		case res.Status == "strm_missing":
+			reason = "STRM 已删除，等待扫描重建"
 		case res.Status == "cas_missing":
 			reason = "CAS 文件缺失"
 		case res.Status == "cas_deleted":
@@ -423,7 +431,24 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	}
 	srcInfo, err := os.Stat(sourceFull)
 	if err != nil {
-		o.markStatus(rec, "failed", "源 STRM 文件不存在", false)
+		if os.IsNotExist(err) {
+			if lerr := o.removeOrganizedLink(rec); lerr != nil {
+				o.markStatus(rec, "failed", lerr.Error(), false)
+				return
+			}
+			rec.TargetDir, rec.TargetName, rec.TargetRel = "", "", ""
+			rec.SourceDev, rec.SourceIno, rec.TargetDev, rec.TargetIno = 0, 0, 0, 0
+			rec.Status = "waiting"
+			rec.Error = "源 STRM 文件缺失，等待扫描重建"
+			rec.RetryCount = 0
+			rec.NextRetryAt = 0
+			rec.UpdatedAt = time.Now().Unix()
+			_ = o.st.SaveOrganizeRecord(*rec)
+			o.st.DeleteOrganizeQueue(token)
+			o.update(func(s *OrganizeStatus) { s.Skipped++ })
+			return
+		}
+		o.markStatus(rec, "failed", "读取源 STRM 失败: "+err.Error(), false)
 		return
 	}
 
@@ -720,6 +745,7 @@ func (o *Organizer) removeOrganizedLink(rec *OrganizeRecord) error {
 	}
 	fi, statErr := os.Lstat(full)
 	if os.IsNotExist(statErr) {
+		cleanupEmptyDirs(cfg.OrganizedDir, filepath.Dir(full))
 		return nil
 	}
 	if statErr != nil {
@@ -763,6 +789,49 @@ func (o *Organizer) RemoveAndDeleteResource(token string) error {
 		}
 	}
 	return o.st.DeleteResourceAndBlocked(token)
+}
+
+// DetachForSTRMDelete removes the organized hardlink and cleans empty
+// organize directories while preserving a manual TMDB override.
+func (o *Organizer) DetachForSTRMDelete(token string) error {
+	rec, err := o.st.OrganizeRecordByToken(token)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return nil
+	}
+	if rec.ManualOverride {
+		if err := o.st.SaveResourceOverride(*rec); err != nil {
+			return err
+		}
+	}
+	return o.removeOrganizedLink(rec)
+}
+
+func applyManualOverride(rec *OrganizeRecord, ov *OrganizeRecord) {
+	rec.MediaType = ov.MediaType
+	rec.Title = ov.Title
+	rec.OriginalTitle = ov.OriginalTitle
+	rec.Year = ov.Year
+	rec.Season = ov.Season
+	rec.Episode = ov.Episode
+	rec.TMDBID = ov.TMDBID
+	rec.TMDBType = ov.TMDBType
+	rec.TMDBTitle = ov.TMDBTitle
+	rec.TMDBOriginalTitle = ov.TMDBOriginalTitle
+	rec.TMDBYear = ov.TMDBYear
+	rec.TMDBGenres = ov.TMDBGenres
+	rec.TMDBGenreIDs = ov.TMDBGenreIDs
+	rec.TMDBCountries = ov.TMDBCountries
+	rec.TMDBLanguage = ov.TMDBLanguage
+	rec.PosterPath = ov.PosterPath
+	rec.MatchSource = "manual"
+	rec.ManualOverride = true
+	rec.Category = ov.Category
+	if ov.RulesVersion > 0 {
+		rec.RulesVersion = ov.RulesVersion
+	}
 }
 
 // RemoveLinkForToken removes any organized hardlink for a token and marks the record.
