@@ -172,6 +172,10 @@ func Open(dataDir, strmDir string) (*Store, error) {
 	// Older versions treated manual STRM deletion as permanent. Clear that
 	// blocking flag on startup so the next scan can rebuild and re-organize.
 	s.ClearLegacySTRMDeleted()
+	// Old restore requests sent lazyCheck=1 and falsely archived every
+	// resource as harmonized. Clear those false positives once and let
+	// playback re-check on demand; genuine failures will re-archive.
+	s.ClearLegacyFalseBlocked()
 	cfg := s.Config()
 	if cfg.STRMDir == "" || cfg.STRMDir == "./emby-strm" && strings.TrimSpace(strmDir) != "" {
 		cfg.STRMDir = strmDir

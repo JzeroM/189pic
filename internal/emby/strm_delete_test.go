@@ -166,6 +166,56 @@ func TestDeleteSTRMScanRebuildAndManualOverride(t *testing.T) {
 	}
 }
 
+func TestLegacyFalseBlockedClearedOnceOnOpen(t *testing.T) {
+	st, dataDir, strmDir := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	res := Resource{
+		AccountID: accID, CASID: "CAS-FALSE-BLOCK", RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/movie.mkv.cas", CASName: "movie.mkv.cas", TargetName: "movie.mkv",
+		RelPath: "movie.mkv", SliceSource: "pending", ModTime: 1700000000,
+		STRMPath: "媒体/movie.strm", Token: "tokFalse", Status: "active",
+	}
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordBlocked(&res, "天翼云端不存在可秒传的视频数据: fileDataExists=0"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate upgrading an existing DB that has not run this one-time migration.
+	if _, err := st.db.Exec(`DELETE FROM settings WHERE k='migration_false_blocked_lazycheck_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if b, _ := reopened.BlockedByToken("tokFalse"); b != nil {
+		t.Fatalf("false blocked row should be cleared on upgrade: %+v", b)
+	}
+	if rec, _ := reopened.OrganizeRecordByToken("tokFalse"); rec == nil {
+		t.Fatal("cleared false-blocked resource should be re-queued for organize")
+	}
+	// The migration must run only once: later genuine archived rows stay blocked.
+	if err := reopened.RecordBlocked(&res, "天翼云端不存在可秒传的视频数据: fileDataExists=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened2, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened2.Close()
+	if b, _ := reopened2.BlockedByToken("tokFalse"); b == nil || b.Status != "active" {
+		t.Fatalf("new blocked row should survive later restarts: %+v", b)
+	}
+}
+
 func TestLegacyManualSTRMDeletedRestoredOnOpen(t *testing.T) {
 	st, dataDir, strmDir := newTestStore(t)
 	accID, rootID := addScanRoot(t, st)

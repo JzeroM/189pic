@@ -36,8 +36,8 @@ func IsCASDataMissing(err error) bool {
 	}
 	low := strings.ToLower(err.Error())
 	for _, tok := range []string{
-		"资源可能已被和谐", "not exist", "does not exist", "file not found", "文件不存在",
-		"内容不存在", "fileDataExists",
+		"资源可能已被和谐", "已被和谐", "违规", "内容不可用",
+		"content unavailable", "forbidden content", "filedataexists",
 	} {
 		if strings.Contains(low, tok) {
 			return true
@@ -89,7 +89,6 @@ func (c *Client) RestoreCAS(ctx context.Context, opts RestoreCASOptions) (*Entry
 		"fileMd5":        md5,
 		"sliceSize":      fmt.Sprint(opts.SliceSize),
 		"sliceMd5":       sliceMD5,
-		"lazyCheck":      "1",
 	}
 	var init initUploadResp
 	if _, err := c.request(ctx, http.MethodGet, fileURL+"/initMultiUpload", params, nil, &init); err != nil {

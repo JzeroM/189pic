@@ -171,6 +171,25 @@ func isUnavailableErr(err error) bool {
 	return false
 }
 
+// isRestoreUnavailableErr avoids archiving resources for unrelated API errors
+// that merely mention a missing path/file. Only explicit harmonized/missing
+// payload results from the rapid-restore protocol archive a resource.
+func isRestoreUnavailableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if cloud189.IsCASDataMissing(err) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, tok := range []string{"已和谐", "和谐", "违规", "内容不可用", "content unavailable", "forbidden content"} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func isTransientPlaybackErr(err error) bool {
 	if err == nil {
 		return false
@@ -302,7 +321,7 @@ func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBloc
 		Overwrite: false,
 	})
 	if err != nil {
-		if isUnavailableErr(err) {
+		if isRestoreUnavailableErr(err) {
 			_ = p.st.RecordBlocked(res, err.Error())
 			p.st.EnqueueOrganize(res.Token, "blocked")
 			p.clearURL(res.Token)

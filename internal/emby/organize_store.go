@@ -698,6 +698,48 @@ func (s *Store) DeleteResourceOverride(token string) {
 	_, _ = s.db.Exec(`DELETE FROM resource_overrides WHERE token=?`, token)
 }
 
+// ClearLegacyFalseBlocked removes active archive rows produced by the old
+// lazyCheck=1 restore protocol that returned fileDataExists=0 even when the
+// cloud data existed. It runs once per database and re-queues organization.
+func (s *Store) ClearLegacyFalseBlocked() []string {
+	const marker = "migration_false_blocked_lazycheck_v1"
+	var done string
+	if err := s.db.QueryRow(`SELECT v FROM settings WHERE k=?`, marker).Scan(&done); err == nil && done != "" {
+		return nil
+	}
+	rows, err := s.db.Query(`SELECT token FROM blocked WHERE status='active' AND reason LIKE '%fileDataExists=0%'`)
+	if err != nil {
+		return nil
+	}
+	tokens := []string{}
+	for rows.Next() {
+		var t string
+		if rows.Scan(&t) == nil {
+			tokens = append(tokens, t)
+		}
+	}
+	rows.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM blocked WHERE status='active' AND reason LIKE '%fileDataExists=0%'`); err != nil {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(k,v) VALUES(?,?)
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, marker, "1"); err != nil {
+		return nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil
+	}
+	for _, t := range tokens {
+		s.EnqueueOrganize(t, "blocked_protocol_fix")
+	}
+	return tokens
+}
+
 func (s *Store) DeleteResourceIdentityOverride(accountID int64, casID string) {
 	_, _ = s.db.Exec(`DELETE FROM resource_identity_overrides WHERE account_id=? AND cas_id=?`, accountID, casID)
 }

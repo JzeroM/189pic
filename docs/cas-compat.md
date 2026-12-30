@@ -80,3 +80,7 @@ obj, err := d.rapidUploadByCAS(..., sliceSize, overwrite)
 （`rapidUploadByCAS` 本身优先使用传入的分片大小，请求结构 `SeedRapidUploadRequest.SliceSize` 也已携带该值，只需别无视它。）
 
 > `.cas` 只保存秒传特征，不保存文件数据。云端数据被清理或风控后可能无法恢复；请勿把 `.cas` 当作唯一备份。
+
+## 还原协议注意
+
+天翼秒传还原的 `initMultiUpload` 请求不能携带 `lazyCheck=1`，否则服务端会跳过已有哈希数据检查并返回 `fileDataExists=0`，被误判为资源已和谐。还原初始化只应发送 `parentFolderId`、`fileName`、`fileSize`、`fileMd5`、`sliceSize`、`sliceMd5`；提交仅发送 `uploadFileId`、`isLog`、`opertype`。升级后首次启动会自动清理旧版本因该问题产生的错误 `blocked` 记录并重新触发整理，真正无数据的资源会在下次播放时重新归档。

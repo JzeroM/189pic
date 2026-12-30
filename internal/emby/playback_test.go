@@ -253,6 +253,21 @@ func TestPlaybackTransientErrorsDoNotArchive(t *testing.T) {
 	}
 }
 
+func TestPlaybackRestorePathErrorDoesNotArchive(t *testing.T) {
+	st, fake, pb, res, _ := playbackFixture(t)
+	fake.restoreFn = func(ctx context.Context, opts cloud189.RestoreCASOptions) (*cloud189.Entry, error) {
+		return nil, errors.New("初始化 CAS 还原失败: 文件不存在")
+	}
+	_, err := pb.Play(context.Background(), res.Token)
+	var pe *PlaybackError
+	if !errors.As(err, &pe) || pe.Status != http.StatusBadGateway || pe.Code != "restore" {
+		t.Fatalf("path error should be restore failure, got %#v", err)
+	}
+	if b, _ := st.BlockedByToken(res.Token); b != nil {
+		t.Fatalf("path error must not archive resource as harmonized: %+v", b)
+	}
+}
+
 func TestPlaybackMissingAndInvalidStatuses(t *testing.T) {
 	st, _, pb, res, _ := playbackFixture(t)
 	if err := st.UpdateResourceStatus(res.AccountID, res.CASID, "cas_missing"); err != nil {

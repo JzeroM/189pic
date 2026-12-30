@@ -52,9 +52,10 @@ func TestRestoreCASProtocol(t *testing.T) {
 		mu.Lock()
 		initParams = decryptParamsMap(r.URL.Query().Get("params"))
 		m := missing
+		_, hasLazyCheck := initParams["lazyCheck"]
 		mu.Unlock()
 		exists := 1
-		if m {
+		if m || hasLazyCheck {
 			exists = 0
 		}
 		fmt.Fprintf(w, `{"data":{"uploadType":1,"uploadFileId":"U-CAS","fileDataExists":%d}}`, exists)
@@ -82,6 +83,10 @@ func TestRestoreCASProtocol(t *testing.T) {
 		t.Fatalf("entry = %+v", entry)
 	}
 	mu.Lock()
+	if _, hasLazyCheck := initParams["lazyCheck"]; hasLazyCheck {
+		mu.Unlock()
+		t.Fatalf("CAS restore init must not send lazyCheck: %v", initParams)
+	}
 	if initParams["parentFolderId"] != "TMP" || initParams["fileMd5"] != "AABBCC" || initParams["sliceMd5"] != "DDEEFF" ||
 		initParams["sliceSize"] != "52428800" || initParams["fileSize"] != "10478655095" || initParams["fileName"] == "" {
 		mu.Unlock()
@@ -99,6 +104,13 @@ func TestRestoreCASProtocol(t *testing.T) {
 	mu.Unlock()
 	if _, err := c.RestoreCAS(context.Background(), RestoreCASOptions{ParentID: "TMP", Name: "x.mkv", Size: 1, SliceSize: 1024, MD5: "AA", SliceMD5: "BB"}); !IsCASDataMissing(err) {
 		t.Fatalf("missing data err = %v", err)
+	}
+	// Generic path/file errors must not be classified as harmonized payloads.
+	if IsCASDataMissing(fmt.Errorf("初始化 CAS 还原失败: 文件不存在")) || IsCASDataMissing(fmt.Errorf("not exist")) {
+		t.Fatal("generic path errors must not be treated as harmonized CAS data")
+	}
+	if !IsCASDataMissing(fmt.Errorf("资源已被和谐")) || !IsCASDataMissing(&CASDataMissingError{Detail: "fileDataExists=0"}) {
+		t.Fatal("explicit harmonized errors must still be classified as missing")
 	}
 }
 
