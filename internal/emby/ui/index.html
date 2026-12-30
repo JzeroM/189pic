@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -28,6 +28,7 @@
       <button class="tab" data-tab="resources">资源 / STRM</button>
       <button class="tab" data-tab="organize">整理记录</button>
       <button class="tab" data-tab="blocked">和谐资源</button>
+      <button class="tab" data-tab="playlogs">播放日志</button>
     </nav>
     <button id="logoutBtn" class="btn ghost small" type="button">退出</button>
   </header>
@@ -90,9 +91,10 @@
         <label class="field"><span>TMDB 代理地址（可选）</span><input id="setTmdbProxy" placeholder="http://127.0.0.1:7890"></label>
         <label class="field"><span>TMDB 语言</span><input id="setTmdbLang" placeholder="zh-CN"></label>
         <div class="field"><span>&nbsp;</span><div class="row"><button id="tmdbTestBtn" class="btn ghost" type="button">测试 TMDB 连接</button></div></div>
-        <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/emby-strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：Emby 媒体库根目录指向整个 STRM 根目录时，模块会自动按相对路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块STRM目录，例如 /media=/emby-strm。</span></label>
+        <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：Emby 媒体库根目录指向整个 STRM 或整理根目录时，模块会自动按相对路径/整理路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块挂载根目录，例如 /media=/strm 或 /media=/emby-strm。</span></label>
         <label class="check"><input id="setOrganizeEnabled" type="checkbox"><span>启用内置整理（硬链接到整理目录，需与 STRM 目录同一文件系统）</span></label>
-        <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描有变化后自动刷新 Emby 媒体库</span></label>
+        <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描/整理路径变化后自动刷新 Emby 媒体库</span></label>
+        <label class="check"><input id="setEmbyStrictStream" type="checkbox" checked><span>禁止播放流回退 Emby（只允许 302；转码/HLS 播放也会被拦截并报错）</span></label>
         <label class="field"><span>整理输出目录（模块容器/本机路径，需与 STRM 目录同文件系统）</span><input id="setOrganizedDir" required placeholder="/emby-organized"></label>
         <label class="field span2"><span>电影目录/文件模板</span><textarea id="setMovieTemplate" rows="2"></textarea></label>
         <label class="field span2"><span>剧集目录/文件模板</span><textarea id="setTvTemplate" rows="2"></textarea></label>
@@ -225,6 +227,14 @@
       <div class="section-head"><div><h2>和谐资源</h2><p class="muted">播放时云端实体数据不存在才自动留档；可手动重新检测或「删除 CAS」执行完整级联删除（天翼 CAS、原始 STRM、整理记录/硬链接/空目录及数据库记录）</p></div></div>
       <div class="table-wrap card"><table id="blockedTable"><thead><tr><th>目标文件</th><th>失败原因</th><th>尝试</th><th>CAS 路径</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
     </section>
+
+    <section id="tab-playlogs" class="tab-panel">
+      <div class="section-head"><div><h2>播放日志</h2><p class="muted">6666 播放流实时拦截日志（内存最近 500 条，重启清空；Token/API Key 等敏感参数已打码）</p></div><div class="row"><label class="check"><input id="playLogAuto" type="checkbox" checked><span>自动刷新</span></label><button id="playLogRefreshBtn" class="btn ghost small" type="button">刷新</button><button id="playLogClearBtn" class="btn ghost small" type="button">清空</button></div></div>
+      <div class="table-wrap card"><table id="playLogsTable">
+        <thead><tr><th>时间</th><th>请求</th><th>Item / 类型</th><th>结果</th><th>Emby 路径</th><th>Token / 匹配</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
   </main>
 </div>
 
@@ -286,6 +296,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=6"></script>
+<script src="/app.js?v=7"></script>
 </body>
 </html>

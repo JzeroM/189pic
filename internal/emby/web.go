@@ -113,7 +113,7 @@ func (s *Service) settingsView(cfg Config) map[string]any {
 	return map[string]any{
 		"playBaseUrl": cfg.PlayBaseURL, "backendUrl": cfg.BackendURL,
 		"embyApiKey": "", "hasEmbyApiKey": strings.TrimSpace(cfg.EmbyAPIKey) != "",
-		"embyAutoRefresh": cfg.EmbyAutoRefresh, "tempDir": cfg.TempDir,
+		"embyAutoRefresh": cfg.EmbyAutoRefresh, "embyStrictStream": cfg.EmbyStrictStream, "tempDir": cfg.TempDir,
 		"strmDir": cfg.STRMDir, "scanIntervalMinutes": cfg.ScanIntervalMin,
 		"requestIntervalMs": cfg.RequestIntervalMS, "maxDirsPerScan": cfg.MaxDirsPerScan,
 		"maxRequestsPerScan": cfg.MaxRequestsScan, "maxScanSeconds": cfg.MaxScanSeconds,
@@ -143,6 +143,8 @@ func (s *Service) AdminHandler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "adminPort": s.adminPort, "clientPort": s.clientPort})
 	}))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
+	mux.HandleFunc("GET /api/playback/logs", s.auth(s.handlePlaybackLogs))
+	mux.HandleFunc("POST /api/playback/logs/clear", s.auth(s.handlePlaybackLogsClear))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", s.auth(s.handlePutSettings))
 	mux.HandleFunc("POST /api/emby/test", s.auth(s.handleEmbyTest))
@@ -245,6 +247,24 @@ func mustAccounts(st *Store) []Account {
 	return list
 }
 
+func (s *Service) handlePlaybackLogs(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("after")), 10, 64)
+	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+	items := s.proxy.PlayLogs(after, limit)
+	last := after
+	if len(items) > 0 {
+		last = items[len(items)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "last": last, "strict": s.st.Config().EmbyStrictStream,
+	})
+}
+
+func (s *Service) handlePlaybackLogsClear(w http.ResponseWriter, r *http.Request) {
+	s.proxy.ClearPlayLogs()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsView(s.st.Config()))
 }
@@ -256,6 +276,7 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		EmbyAPIKey        *string `json:"embyApiKey"`
 		ClearEmbyAPIKey   bool    `json:"clearEmbyApiKey"`
 		EmbyAutoRefresh   *bool   `json:"embyAutoRefresh"`
+		EmbyStrictStream  *bool   `json:"embyStrictStream"`
 		TempDir           *string `json:"tempDir"`
 		STRMDir           *string `json:"strmDir"`
 		ScanIntervalMin   *int    `json:"scanIntervalMinutes"`
@@ -306,6 +327,9 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.EmbyAutoRefresh != nil {
 		next.EmbyAutoRefresh = *in.EmbyAutoRefresh
+	}
+	if in.EmbyStrictStream != nil {
+		next.EmbyStrictStream = *in.EmbyStrictStream
 	}
 	if in.TempDir != nil {
 		td := strings.TrimSpace(*in.TempDir)

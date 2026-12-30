@@ -22,7 +22,35 @@ type itemTokenEntry struct {
 type itemFlight struct {
 	done  chan struct{}
 	token string
+	info  playbackResolveInfo
 	err   error
+}
+
+type playbackResolveInfo struct {
+	TokenSource string   `json:"tokenSource,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	MatchedPath string   `json:"matchedPath,omitempty"`
+	MatchedBy   string   `json:"matchedBy,omitempty"`
+}
+
+type PlayLogEntry struct {
+	ID           int64    `json:"id"`
+	Time         int64    `json:"time"`
+	Method       string   `json:"method"`
+	Host         string   `json:"host"`
+	Path         string   `json:"path"`
+	Query        string   `json:"query,omitempty"`
+	ItemID       string   `json:"itemId,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	Event        string   `json:"event"`
+	Status       int      `json:"status,omitempty"`
+	TokenSource  string   `json:"tokenSource,omitempty"`
+	EmbyPath     string   `json:"embyPath,omitempty"`
+	MatchedBy    string   `json:"matchedBy,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	LocationHost string   `json:"locationHost,omitempty"`
+	Strict       bool     `json:"strict,omitempty"`
+	Paths        []string `json:"paths,omitempty"`
 }
 
 // ClientProxy serves port 6666: local /play handling, Emby playback
@@ -37,6 +65,10 @@ type ClientProxy struct {
 	proxy       *httputil.ReverseProxy
 	itemTTL     map[string]itemTokenEntry
 	itemFlights map[string]*itemFlight
+
+	logMu     sync.Mutex
+	playLogs  []PlayLogEntry
+	logNextID int64
 }
 
 func NewClientProxy(st *Store, playback *PlaybackService) *ClientProxy {
@@ -77,12 +109,20 @@ func (cp *ClientProxy) ensureProxy() (*httputil.ReverseProxy, error) {
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
 		origDirector(req)
-		req.Header.Set("X-Forwarded-Host", req.Host)
-		if req.TLS != nil {
-			req.Header.Set("X-Forwarded-Proto", "https")
-		} else {
-			req.Header.Set("X-Forwarded-Proto", "http")
+		fwdHost := firstForwardedValue(req.Header.Get("X-Forwarded-Host"))
+		if fwdHost == "" {
+			fwdHost = req.Host
 		}
+		req.Header.Set("X-Forwarded-Host", fwdHost)
+		fwdProto := strings.ToLower(firstForwardedValue(req.Header.Get("X-Forwarded-Proto")))
+		if fwdProto != "https" && fwdProto != "http" {
+			if req.TLS != nil {
+				fwdProto = "https"
+			} else {
+				fwdProto = "http"
+			}
+		}
+		req.Header.Set("X-Forwarded-Proto", fwdProto)
 	}
 	rp.ModifyResponse = func(res *http.Response) error {
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
@@ -122,8 +162,15 @@ func (cp *ClientProxy) ensureProxy() (*httputil.ReverseProxy, error) {
 	return rp, nil
 }
 
+func firstForwardedValue(v string) string {
+	if i := strings.Index(v, ","); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
 func playTokenFromLocation(loc string) string {
-	u, err := url.Parse(loc)
+	u, err := url.Parse(strings.TrimSpace(loc))
 	if err != nil {
 		return ""
 	}
@@ -136,32 +183,46 @@ func playTokenFromLocation(loc string) string {
 	return ""
 }
 
-// isEmbyPlaybackPath detects common Emby stream/download endpoints and returns
-// the Emby item ID. It intentionally leaves PlaybackInfo/transcode negotiation
-// to the Emby backend; only final stream/download requests are redirected.
-func embyPlaybackItemID(p string) (string, bool) {
+func isEmbyHLSTranscodeTail(tail string) bool {
+	low := strings.ToLower(tail)
+	if strings.Contains(low, ".m3u8") || strings.Contains(low, "/hls") || strings.HasPrefix(low, "hls") ||
+		strings.Contains(low, "/live") || strings.HasPrefix(low, "live") ||
+		strings.Contains(low, "prog_index") || strings.Contains(low, "master") {
+		return true
+	}
+	return false
+}
+
+// embyPlaybackRequest detects Emby stream/transcode endpoints and classifies
+// them as stream (redirectable) or hls (transcode, blockable in strict mode).
+func embyPlaybackRequest(p string) (string, string, bool) {
 	segs := strings.Split(strings.Trim(p, "/"), "/")
 	if len(segs) > 0 && strings.EqualFold(segs[0], "emby") {
 		segs = segs[1:]
 	}
 	if len(segs) < 3 {
-		return "", false
+		return "", "", false
 	}
 	head := strings.ToLower(segs[0])
 	id := segs[1]
+	tail := strings.ToLower(strings.Join(segs[2:], "/"))
 	switch head {
-	case "videos", "audio":
-		tail := strings.ToLower(strings.Join(segs[2:], "/"))
-		if strings.Contains(tail, "stream") || strings.Contains(tail, "original") || strings.Contains(tail, "download") {
-			return id, true
+	case "videos", "audio", "items":
+		if isEmbyHLSTranscodeTail(tail) {
+			return id, "hls", true
 		}
-	case "items":
-		tail := strings.ToLower(strings.Join(segs[2:], "/"))
-		if strings.Contains(tail, "download") || strings.Contains(tail, "stream") {
-			return id, true
+		if strings.Contains(tail, "stream") || strings.Contains(tail, "original") || strings.Contains(tail, "download") {
+			return id, "stream", true
 		}
 	}
-	return "", false
+	return "", "", false
+}
+
+// embyPlaybackItemID detects common Emby stream/download endpoints and returns
+// the Emby item ID.
+func embyPlaybackItemID(p string) (string, bool) {
+	id, _, ok := embyPlaybackRequest(p)
+	return id, ok
 }
 
 func tokenFromEmbyAuthorization(v string) string {
@@ -229,9 +290,84 @@ func (cp *ClientProxy) cacheItemToken(itemID, token string) {
 	cp.mu.Unlock()
 }
 
-func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request, itemID string) (string, error) {
+const maxPlayLogs = 500
+
+func (cp *ClientProxy) addPlayLog(entry PlayLogEntry) {
+	if entry.Time == 0 {
+		entry.Time = time.Now().Unix()
+	}
+	cp.logMu.Lock()
+	cp.logNextID++
+	entry.ID = cp.logNextID
+	cp.playLogs = append(cp.playLogs, entry)
+	if len(cp.playLogs) > maxPlayLogs {
+		cp.playLogs = append([]PlayLogEntry(nil), cp.playLogs[len(cp.playLogs)-maxPlayLogs:]...)
+	}
+	cp.logMu.Unlock()
+}
+
+// PlayLogs returns log entries with ID greater than afterID (oldest first).
+func (cp *ClientProxy) PlayLogs(afterID int64, limit int) []PlayLogEntry {
+	if limit <= 0 || limit > maxPlayLogs {
+		limit = 200
+	}
+	cp.logMu.Lock()
+	defer cp.logMu.Unlock()
+	out := make([]PlayLogEntry, 0, limit)
+	for _, e := range cp.playLogs {
+		if e.ID > afterID {
+			out = append(out, e)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
+func (cp *ClientProxy) ClearPlayLogs() {
+	cp.logMu.Lock()
+	cp.playLogs = nil
+	cp.logMu.Unlock()
+}
+
+func redactPlayQuery(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	vals, err := url.ParseQuery(raw)
+	if err != nil {
+		return raw
+	}
+	for k := range vals {
+		low := strings.ToLower(k)
+		if strings.Contains(low, "token") || strings.Contains(low, "api_key") || strings.Contains(low, "apikey") || strings.Contains(low, "password") {
+			vals.Set(k, "***")
+		}
+	}
+	return vals.Encode()
+}
+
+func playbackErrorStatus(err error) int {
+	var pe *PlaybackError
+	if errors.As(err, &pe) {
+		return pe.Status
+	}
+	return http.StatusBadGateway
+}
+
+func writeStrictBlock(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = w.Write([]byte("189pic: " + msg))
+}
+
+func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request, itemID string) (string, playbackResolveInfo, error) {
+	info := playbackResolveInfo{}
 	if token := cp.cachedItemToken(itemID); token != "" {
-		return token, nil
+		info.MatchedBy = "cache"
+		return token, info, nil
 	}
 	cp.mu.Lock()
 	if f := cp.itemFlights[itemID]; f != nil {
@@ -239,31 +375,46 @@ func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", info, ctx.Err()
 		}
-		return f.token, f.err
+		return f.token, f.info, f.err
 	}
 	flight := &itemFlight{done: make(chan struct{})}
 	cp.itemFlights[itemID] = flight
 	cp.mu.Unlock()
 	cfg := cp.st.Config()
-	path, err := cp.playback.lookupEmbyItemPath(ctx, cfg, itemID, clientEmbyToken(r))
+	paths, tokenSource, err := cp.playback.lookupEmbyItemPaths(ctx, cfg, itemID, clientEmbyToken(r))
+	info.TokenSource = tokenSource
+	info.Paths = paths
 	token := ""
 	if err == nil {
-		res, rerr := cp.st.ResolveResourceByEmbyPathInDirs(path, cfg.STRMDir, cfg.OrganizedDir, cfg.EmbyPathMap)
-		if rerr != nil || res == nil {
+		for _, path := range paths {
+			if t := playTokenFromLocation(path); t != "" {
+				token = t
+				info.MatchedBy = "play-url"
+				info.MatchedPath = path
+				break
+			}
+			res, rerr := cp.st.ResolveResourceByEmbyPathInDirs(path, cfg.STRMDir, cfg.OrganizedDir, cfg.EmbyPathMap)
+			if rerr == nil && res != nil {
+				token = res.Token
+				info.MatchedBy = "path"
+				info.MatchedPath = path
+				break
+			}
+		}
+		if token == "" {
 			err = errors.New("未匹配到 CAS 资源")
 		} else {
-			token = res.Token
 			cp.cacheItemToken(itemID, token)
 		}
 	}
 	cp.mu.Lock()
-	flight.token, flight.err = token, err
+	flight.token, flight.info, flight.err = token, info, err
 	delete(cp.itemFlights, itemID)
 	close(flight.done)
 	cp.mu.Unlock()
-	return token, err
+	return token, info, err
 }
 
 func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -276,19 +427,67 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cp.playback.ServePlayback(w, r)
 		return
 	}
-	if itemID, ok := embyPlaybackItemID(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		token, err := cp.resolvePlaybackToken(r.Context(), r, itemID)
-		if err == nil && token != "" {
-			u, perr := cp.playback.Play(r.Context(), token)
-			if perr != nil {
-				writePlaybackError(w, perr)
+	cfg := cp.st.Config()
+	strict := cfg.EmbyStrictStream
+	if itemID, kind, ok := embyPlaybackRequest(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		entry := PlayLogEntry{
+			Time: time.Now().Unix(), Method: r.Method, Host: r.Host, Path: r.URL.Path,
+			Query: redactPlayQuery(r.URL.RawQuery), ItemID: itemID, Kind: kind, Strict: strict,
+		}
+		if kind == "hls" {
+			if strict {
+				writeStrictBlock(w, "检测到转码/HLS 播放请求，已禁止回退 Emby 流式代理，请在 Emby/播放器中切换为直接播放")
+				entry.Event = "hls_blocked"
+				entry.Status = http.StatusBadGateway
+				entry.Reason = "转码/HLS 播放请求，严格模式已阻止回退 Emby"
+				cp.addPlayLog(entry)
 				return
 			}
-			writeRedirect(w, r, u)
-			return
+			entry.Event = "hls_proxy"
+			entry.Reason = "严格模式已关闭，转码/HLS 请求回退 Emby 代理"
+			cp.addPlayLog(entry)
+		} else {
+			token, info, err := cp.resolvePlaybackToken(r.Context(), r, itemID)
+			entry.TokenSource = info.TokenSource
+			entry.MatchedBy = info.MatchedBy
+			entry.Paths = info.Paths
+			entry.EmbyPath = strings.Join(info.Paths, " | ")
+			if err == nil && token != "" {
+				u, perr := cp.playback.Play(r.Context(), token)
+				if perr != nil {
+					writePlaybackError(w, perr)
+					entry.Event = "play_error"
+					entry.Status = playbackErrorStatus(perr)
+					entry.Reason = perr.Error()
+					cp.addPlayLog(entry)
+					return
+				}
+				writeRedirect(w, r, u)
+				entry.Event = "redirect"
+				entry.Status = http.StatusFound
+				if pu, uerr := url.Parse(u); uerr == nil {
+					entry.LocationHost = pu.Host
+				}
+				cp.addPlayLog(entry)
+				return
+			}
+			reason := "未匹配到 CAS 资源"
+			if err != nil {
+				reason = err.Error()
+			}
+			entry.Reason = reason
+			if strict {
+				writeStrictBlock(w, reason+"，已禁止回退 Emby 流式代理")
+				entry.Event = "fallback_blocked"
+				entry.Status = http.StatusBadGateway
+				cp.addPlayLog(entry)
+				return
+			}
+			entry.Event = "proxy_fallback"
+			entry.Reason = reason + "；严格模式关闭，回退 Emby 代理"
+			cp.addPlayLog(entry)
+			// Fall through to Emby reverse proxy when strict mode is disabled.
 		}
-		// Unmatched/unknown item falls through to the Emby backend so normal
-		// non-CAS media and transcode flows are unaffected.
 	}
 	rp, err := cp.ensureProxy()
 	if err != nil {

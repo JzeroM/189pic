@@ -15,6 +15,7 @@ type fakeEmbyBackend struct {
 	mu sync.Mutex
 
 	items        map[string]string
+	mediaSources map[string][]string
 	itemTokens   map[string][]string
 	streamCalls  map[string]int
 	lastHost     string
@@ -26,9 +27,10 @@ type fakeEmbyBackend struct {
 
 func newFakeEmbyBackend() *fakeEmbyBackend {
 	return &fakeEmbyBackend{
-		items:       map[string]string{},
-		itemTokens:  map[string][]string{},
-		streamCalls: map[string]int{},
+		items:        map[string]string{},
+		mediaSources: map[string][]string{},
+		itemTokens:   map[string][]string{},
+		streamCalls:  map[string]int{},
 	}
 }
 
@@ -76,8 +78,19 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		b.mu.Lock()
+		ms := append([]string(nil), b.mediaSources[id]...)
+		b.mu.Unlock()
+		payload := map[string]any{"Path": path}
+		if len(ms) > 0 {
+			sources := make([]map[string]any, 0, len(ms))
+			for _, p := range ms {
+				sources = append(sources, map[string]any{"Path": p})
+			}
+			payload["MediaSources"] = sources
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"Path": path})
+		_ = json.NewEncoder(w).Encode(payload)
 	})
 	mux.HandleFunc("/Videos/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -195,6 +208,19 @@ func TestClientProxyOrdinaryRequestsAndHealthz(t *testing.T) {
 	if gotHost != "emby.example.com:6666" || fwdHost != "emby.example.com:6666" || fwdProto != "http" {
 		t.Fatalf("forwarded headers host=%q fwd=%q proto=%q", gotHost, fwdHost, fwdProto)
 	}
+	// Preserve HTTPS tunnel forwarded headers instead of overwriting them.
+	rec = clientRequest(h, http.MethodGet, "/Users", map[string]string{
+		"X-Test": "abc", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "ceshi.seraphine.eu.org",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tunnel proxied /Users = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	fwdHost, fwdProto = f.backend.lastFwdHost, f.backend.lastFwdProto
+	f.backend.mu.Unlock()
+	if fwdHost != "ceshi.seraphine.eu.org" || fwdProto != "https" {
+		t.Fatalf("tunnel forwarded headers fwd=%q proto=%q", fwdHost, fwdProto)
+	}
 	rec = clientRequest(h, http.MethodGet, "/System/Info", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TestEmby") {
 		t.Fatalf("proxied /System/Info = %d %q", rec.Code, rec.Body.String())
@@ -267,6 +293,10 @@ func TestClientProxyPlaybackInterceptAndFallback(t *testing.T) {
 	}
 	f.backend.mu.Unlock()
 
+	// Explicitly disable strict mode to verify legacy fallback behavior remains available.
+	if err := f.st.SaveConfig(func(c *Config) { c.EmbyStrictStream = false }); err != nil {
+		t.Fatal(err)
+	}
 	// Unmatched item path falls back to normal backend proxy (206 Range preserved).
 	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-2/stream", map[string]string{"X-Emby-Token": "client-token"})
 	if rec.Code != http.StatusPartialContent || rec.Body.String() != "BACKEND-STREAM" {
@@ -358,6 +388,100 @@ func TestClientProxyOrganizedPathReturns302(t *testing.T) {
 	}
 }
 
+func TestClientProxyStrictModeBlocksFallbackAndHLS(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	if !f.st.Config().EmbyStrictStream {
+		t.Fatal("strict stream mode should default to enabled")
+	}
+	// Unmatched stream request is blocked with 502 instead of hitting Emby.
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-2/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "禁止回退 Emby") {
+		t.Fatalf("strict unmatched = %d %q", rec.Code, rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	if f.backend.streamCalls["ITEM-2"] != 0 {
+		f.backend.mu.Unlock()
+		t.Fatalf("strict mode must not proxy unmatched stream: %v", f.backend.streamCalls)
+	}
+	f.backend.mu.Unlock()
+	// HLS/transcode requests are blocked even for known CAS items.
+	for _, p := range []string{"/Videos/ITEM-1/master.m3u8", "/Videos/ITEM-1/hls1/main/0.ts"} {
+		rec = clientRequest(h, http.MethodGet, p, map[string]string{"X-Emby-Token": "client-token"})
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "转码/HLS") {
+			t.Fatalf("strict hls %s = %d %q", p, rec.Code, rec.Body.String())
+		}
+	}
+	f.backend.mu.Lock()
+	if f.backend.streamCalls["ITEM-1"] != 0 {
+		f.backend.mu.Unlock()
+		t.Fatalf("strict mode must not proxy HLS: %v", f.backend.streamCalls)
+	}
+	f.backend.mu.Unlock()
+	// Ordinary non-playback APIs still proxy normally.
+	rec = clientRequest(h, http.MethodGet, "/Users", map[string]string{"X-Test": "abc"})
+	if rec.Code != http.StatusOK || rec.Body.String() != "users-ok" {
+		t.Fatalf("ordinary proxy in strict mode = %d %q", rec.Code, rec.Body.String())
+	}
+	// Logs record blocked fallback and HLS decisions.
+	logs := f.proxy.PlayLogs(0, 50)
+	events := map[string]int{}
+	for _, e := range logs {
+		events[e.Event]++
+	}
+	if events["fallback_blocked"] < 1 || events["hls_blocked"] < 2 {
+		t.Fatalf("strict logs = %+v", logs)
+	}
+}
+
+func TestClientProxyPlayPlayURLFromMediaSourcesAndLogs(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	f.backend.mu.Lock()
+	f.backend.items["ITEM-PLAYURL"] = "/unrelated/not-found.strm"
+	f.backend.mediaSources["ITEM-PLAYURL"] = []string{"http://192.168.0.93:9999/play/tok1"}
+	f.backend.mu.Unlock()
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-PLAYURL/stream?static=true&api_key=super-secret", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("play-url media source = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	if f.backend.streamCalls["ITEM-PLAYURL"] != 0 {
+		f.backend.mu.Unlock()
+		t.Fatalf("play-url resolution must not hit backend stream: %v", f.backend.streamCalls)
+	}
+	f.backend.mu.Unlock()
+	logs := f.proxy.PlayLogs(0, 20)
+	if len(logs) != 1 {
+		t.Fatalf("logs = %+v", logs)
+	}
+	e := logs[0]
+	if e.Event != "redirect" || e.Status != http.StatusFound || e.MatchedBy != "play-url" || e.TokenSource != "client-token" ||
+		e.LocationHost == "" || !strings.Contains(e.EmbyPath, "/play/tok1") {
+		t.Fatalf("redirect log = %+v", e)
+	}
+	if strings.Contains(e.Query, "super-secret") || !strings.Contains(e.Query, "api_key=%2A%2A%2A") {
+		t.Fatalf("query not redacted: %q", e.Query)
+	}
+	// Incremental fetch and clear.
+	last := e.ID
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-404/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("unmatched strict = %d", rec.Code)
+	}
+	more := f.proxy.PlayLogs(last, 20)
+	if len(more) != 1 || more[0].Event != "fallback_blocked" {
+		t.Fatalf("incremental logs = %+v", more)
+	}
+	if got := f.proxy.PlayLogs(0, 50); len(got) != 2 {
+		t.Fatalf("logs count = %d", len(got))
+	}
+	f.proxy.ClearPlayLogs()
+	if got := f.proxy.PlayLogs(0, 50); len(got) != 0 {
+		t.Fatalf("logs not cleared: %+v", got)
+	}
+}
+
 func TestClientProxyAPIKeyFallback(t *testing.T) {
 	f := newProxyFixture(t)
 	h := f.svc.ClientHandler()
@@ -443,6 +567,12 @@ func TestEmbyPlaybackPathDetection(t *testing.T) {
 	for _, p := range no[:3] {
 		if id, matched := embyPlaybackItemID(p); matched {
 			t.Fatalf("embyPlaybackItemID(%q) = %q,true want false", p, id)
+		}
+	}
+	for _, p := range []string{"/Videos/abc/master.m3u8", "/emby/Videos/abc/hls1/main/0.ts", "/Videos/abc/stream.m3u8"} {
+		id, kind, matched := embyPlaybackRequest(p)
+		if !matched || id != "abc" || kind != "hls" {
+			t.Fatalf("embyPlaybackRequest(%q) = %q,%q,%v want abc,hls,true", p, id, kind, matched)
 		}
 	}
 }

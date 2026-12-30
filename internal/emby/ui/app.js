@@ -5,6 +5,7 @@
   const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0,
     res: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0 },
     org: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
+    playLogs: { after: 0, items: [], loading: false },
     tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0 } };
   const DEFAULT_CATEGORIES = ['华语电影','欧美电影','日韩电影','动画电影','其他电影','国产剧','港台剧','欧美剧','日韩剧','动漫','儿童','综艺','纪录片','其他剧集'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -42,6 +43,7 @@
     if (btn.dataset.tab === 'resources') loadResources();
     if (btn.dataset.tab === 'organize') loadOrganizerRecords();
     if (btn.dataset.tab === 'blocked') loadBlocked();
+    if (btn.dataset.tab === 'playlogs') loadPlayLogs(true);
   }));
 
   // login
@@ -113,6 +115,7 @@
         kvRow('Emby API Key', s.hasEmbyApiKey ? '已配置' : '未配置'),
         kvRow('TMDB API Key', s.hasTmdbApiKey ? '已配置' : '未配置'),
         kvRow('自动刷新 Emby 媒体库', s.embyAutoRefresh ? '已开启' : '已关闭'),
+        kvRow('6666 严格 302 模式', s.embyStrictStream !== false ? '已开启（禁止回退 Emby 流式代理）' : '已关闭（允许回退 Emby）', s.embyStrictStream !== false ? '' : 'warn'),
         kvRow('内置整理', s.organizeEnabled ? '已启用' : '已关闭'),
       ].join('');
       $('#scanNowBtn').disabled = !!sc.running;
@@ -372,7 +375,7 @@
       $('#setScanInterval').value = s.scanIntervalMinutes || 60; $('#setReqInterval').value = s.requestIntervalMs ?? 500;
       $('#setMaxDirs').value = s.maxDirsPerScan || 500; $('#setMaxReqs').value = s.maxRequestsPerScan || 500; $('#setMaxSeconds').value = s.maxScanSeconds || 300;
       $('#setTianyiHosts').value = s.tianyiExtraHosts || ''; $('#setEmbyPathMap').value = s.embyPathMap || '';
-      $('#setAutoRefresh').checked = !!s.embyAutoRefresh; $('#setStrictHost').checked = !!s.strictDirectHost;
+      $('#setAutoRefresh').checked = !!s.embyAutoRefresh; $('#setEmbyStrictStream').checked = s.embyStrictStream !== false; $('#setStrictHost').checked = !!s.strictDirectHost;
       $('#setDirectCache').value = s.directUrlCacheSeconds ?? 60;
       $('#setTmdbKey').value = ''; $('#setClearTmdbKey').checked = false;
       $('#setTmdbProxy').value = s.tmdbProxy || ''; $('#setTmdbLang').value = s.tmdbLanguage || 'zh-CN';
@@ -399,7 +402,7 @@
     e.preventDefault();
     const payload = {
       playBaseUrl: $('#setPlayBase').value.trim(), backendUrl: $('#setBackend').value.trim(),
-      embyAutoRefresh: $('#setAutoRefresh').checked, tempDir: $('#setTempDir').value.trim(),
+      embyAutoRefresh: $('#setAutoRefresh').checked, embyStrictStream: $('#setEmbyStrictStream').checked, tempDir: $('#setTempDir').value.trim(),
       strmDir: $('#setStrmDir').value.trim(), scanIntervalMinutes: Number($('#setScanInterval').value),
       requestIntervalMs: Number($('#setReqInterval').value), maxDirsPerScan: Number($('#setMaxDirs').value),
       maxRequestsPerScan: Number($('#setMaxReqs').value), maxScanSeconds: Number($('#setMaxSeconds').value),
@@ -600,6 +603,62 @@
     finally { btn.disabled = false; }
   });
 
+  // ---------- playback interception logs ----------
+  function playLogEventBadge(ev) {
+    const map = {
+      redirect: ['ok', '302 成功'],
+      play_error: ['bad', '还原失败'],
+      fallback_blocked: ['bad', '禁止回退'],
+      hls_blocked: ['bad', '转码拦截'],
+      hls_proxy: ['warn', '转码回退'],
+      proxy_fallback: ['warn', '回退代理'],
+    };
+    const [cls, text] = map[ev] || ['warn', ev || '未知'];
+    return `<span class="badge ${cls}">${esc(text)}</span>`;
+  }
+  async function loadPlayLogs(reset = false) {
+    if (state.playLogs.loading) return;
+    if (reset) { state.playLogs.after = 0; state.playLogs.items = []; }
+    state.playLogs.loading = true;
+    try {
+      const q = new URLSearchParams({ after: String(state.playLogs.after || 0), limit: '200' });
+      const r = await api('/api/playback/logs?' + q.toString()) || {};
+      const items = r.items || [];
+      if (items.length) {
+        const seen = new Set(state.playLogs.items.map(x => x.id));
+        items.forEach(x => { if (!seen.has(x.id)) state.playLogs.items.push(x); });
+        state.playLogs.items.sort((a, b) => a.id - b.id);
+        if (state.playLogs.items.length > 500) state.playLogs.items = state.playLogs.items.slice(-500);
+      }
+      state.playLogs.after = Math.max(Number(r.last) || 0, state.playLogs.after || 0);
+      renderPlayLogs();
+    } catch (err) { toast(err.message, true); }
+    finally { state.playLogs.loading = false; }
+  }
+  function renderPlayLogs() {
+    const body = $('#playLogsTable tbody'); if (!body) return;
+    const items = state.playLogs.items.slice().reverse();
+    if (!items.length) {
+      body.innerHTML = '<tr><td colspan="6" class="muted">暂无播放拦截日志，播放一次媒体后会自动出现</td></tr>';
+      return;
+    }
+    body.innerHTML = items.map(e => `<tr>
+      <td class="small">${esc(fmtTime(e.time))}</td>
+      <td class="mono small">${esc(e.method || '')} ${esc(e.host || '')}${esc(e.path || '')}${e.query ? '?' + esc(e.query) : ''}</td>
+      <td class="small">${esc(e.itemId || '—')}<div class="muted small">${esc(e.kind || '')}${e.strict ? ' · 严格模式' : ''}</div></td>
+      <td>${playLogEventBadge(e.event)}${e.status ? ` <span class="muted small">HTTP ${esc(e.status)}</span>` : ''}${e.reason ? `<div class="cell-meta error-text">${esc(e.reason)}</div>` : ''}</td>
+      <td class="mono small">${esc(e.embyPath || '—')}</td>
+      <td class="small">${e.tokenSource ? `<span class="badge info">${esc(e.tokenSource)}</span>` : ''}${e.matchedBy ? `<div class="cell-meta">匹配：${esc(e.matchedBy)}</div>` : ''}${e.locationHost ? `<div class="cell-meta muted">→ ${esc(e.locationHost)}</div>` : ''}</td>
+    </tr>`).join('');
+  }
+  $('#playLogRefreshBtn').addEventListener('click', () => loadPlayLogs(true));
+  $('#playLogAuto').addEventListener('change', () => { if ($('#playLogAuto').checked) loadPlayLogs(false); });
+  $('#playLogClearBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/playback/logs/clear', { method: 'POST' });
+      state.playLogs.after = 0; state.playLogs.items = []; renderPlayLogs(); toast('播放日志已清空');
+    } catch (err) { toast(err.message, true); }
+  });
 
   // ---------- organizer records & TMDB manual match ----------
   const ORG_CATEGORIES = DEFAULT_CATEGORIES;
@@ -972,4 +1031,8 @@
     try { await api('/api/me'); showApp(); } catch (_) { showLogin(); }
   })();
   setInterval(() => { const active = $('#tab-status').classList.contains('active'); if (active && !document.hidden) loadStatus(); }, 5000);
+  setInterval(() => {
+    const active = $('#tab-playlogs').classList.contains('active');
+    if (active && !document.hidden && $('#playLogAuto').checked) loadPlayLogs(false);
+  }, 1500);
 })();

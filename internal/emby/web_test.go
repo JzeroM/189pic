@@ -140,7 +140,7 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 	if rw.Code != http.StatusOK || !strings.Contains(rw.Header().Get("Content-Type"), "text/html") || !strings.Contains(indexHTML, "189pic emby 模块") {
 		t.Fatalf("index = %d %q", rw.Code, rw.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空", "tab-resources", "resourcesTable", "resSearch", "resPath", "resStatus", "resCategory", "resSort", "resPager", "tab-organize", "organizeTable", "organizeModal", "tmSearch", "setTmdbKey", "setOrganizedDir"} {
+	for _, want := range []string{"运行诊断", "当前配置摘要", "statusDiagnosticsGrid", "statusConfigGrid", "dirPickerModal", "rootRemotePickBtn", "tempDirPickBtn", "高级选项，一般留空", "tab-resources", "resourcesTable", "resSearch", "resPath", "resStatus", "resCategory", "resSort", "resPager", "tab-organize", "organizeTable", "organizeModal", "tmSearch", "setTmdbKey", "setOrganizedDir", "setEmbyStrictStream", "tab-playlogs", "playLogsTable", "playLogAuto"} {
 		if !strings.Contains(indexHTML, want) {
 			t.Fatalf("index missing %q", want)
 		}
@@ -160,7 +160,7 @@ func TestAdminAuthAndStaticUI(t *testing.T) {
 			if strings.Contains(body, "statusJson") || strings.Contains(body, "JSON.stringify({ scan") {
 				t.Fatal("app.js still renders raw status JSON")
 			}
-			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid", "/api/resources", "data-res-del-strm", "resPager", "resSearch", "/api/organize/records", "/api/tmdb/search", "manual-match", "selectAll", "data-org-reorganize", "/api/blocked/", "data-block-del", "删除 CAS"} {
+			for _, want := range []string{"/api/tianyi/browse", "/api/tianyi/mkdir", "dirPickerModal", "statusDiagnosticsGrid", "statusConfigGrid", "/api/resources", "data-res-del-strm", "resPager", "resSearch", "/api/organize/records", "/api/tmdb/search", "manual-match", "selectAll", "data-org-reorganize", "/api/blocked/", "data-block-del", "删除 CAS", "loadPlayLogs", "/api/playback/logs", "playLogsTable", "setEmbyStrictStream"} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("app.js missing %q", want)
 				}
@@ -384,7 +384,7 @@ func TestAdminSettingsValidationAndRebuild(t *testing.T) {
 		t.Fatalf("get settings = %d", rec.Code)
 	}
 	settings := decodeJSON(t, rec)
-	if settings["playBaseUrl"] != "http://192.168.1.10:9999" || settings["adminPort"].(float64) != 9999 || settings["clientPort"].(float64) != 6666 {
+	if settings["playBaseUrl"] != "http://192.168.1.10:9999" || settings["adminPort"].(float64) != 9999 || settings["clientPort"].(float64) != 6666 || settings["embyStrictStream"] != true {
 		t.Fatalf("settings = %v", settings)
 	}
 	// Invalid base URL must be rejected without changing config.
@@ -403,7 +403,7 @@ func TestAdminSettingsValidationAndRebuild(t *testing.T) {
 		"embyApiKey": "secret-key", "tempDir": "/custom_temp", "scanIntervalMinutes": 30,
 		"requestIntervalMs": 100, "maxDirsPerScan": 100, "maxRequestsPerScan": 200, "maxScanSeconds": 120,
 		"tianyiExtraHosts": "extra.example.com", "strictDirectHost": true,
-		"embyPathMap": "/emby=媒体", "embyAutoRefresh": true,
+		"embyPathMap": "/emby=媒体", "embyAutoRefresh": true, "embyStrictStream": false,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put settings = %d %q", rec.Code, rec.Body.String())
@@ -422,7 +422,7 @@ func TestAdminSettingsValidationAndRebuild(t *testing.T) {
 	cfg := f.st.Config()
 	if cfg.PlayBaseURL != "https://emby.example.com/prefix" || cfg.EmbyAPIKey != "secret-key" || cfg.TempDir != "/custom_temp" ||
 		cfg.ScanIntervalMin != 30 || cfg.RequestIntervalMS != 100 || cfg.MaxDirsPerScan != 100 || cfg.MaxRequestsScan != 200 ||
-		cfg.MaxScanSeconds != 120 || !cfg.StrictDirectHost || cfg.EmbyPathMap != "/emby=媒体" || !cfg.EmbyAutoRefresh {
+		cfg.MaxScanSeconds != 120 || !cfg.StrictDirectHost || cfg.EmbyPathMap != "/emby=媒体" || !cfg.EmbyAutoRefresh || cfg.EmbyStrictStream {
 		t.Fatalf("saved config = %+v", cfg)
 	}
 	// Clear API key.
@@ -823,6 +823,45 @@ func TestAdminResourcesPaginationSearchFilterSort(t *testing.T) {
 func fmtJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestAdminPlaybackLogsAPI(t *testing.T) {
+	f := newAdminFixture(t)
+	if rec := adminJSON(t, f.handler, http.MethodGet, "/api/playback/logs", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("logs without login = %d", rec.Code)
+	}
+	rec := adminJSON(t, f.handler, http.MethodGet, "/api/playback/logs", f.cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty logs = %d %q", rec.Code, rec.Body.String())
+	}
+	out := decodeJSON(t, rec)
+	if out["strict"] != true || len(out["items"].([]any)) != 0 {
+		t.Fatalf("initial logs payload = %v", out)
+	}
+	f.svc.proxy.addPlayLog(PlayLogEntry{Method: "GET", Host: "emby.test", Path: "/Videos/1/stream", ItemID: "1", Event: "fallback_blocked", Status: 502, Reason: "未匹配到 CAS 资源"})
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/playback/logs?after=0", f.cookie, nil)
+	out = decodeJSON(t, rec)
+	items := out["items"].([]any)
+	if len(items) != 1 || out["last"].(float64) <= 0 {
+		t.Fatalf("logs after add = %v", out)
+	}
+	entry := items[0].(map[string]any)
+	if entry["event"] != "fallback_blocked" || entry["reason"] != "未匹配到 CAS 资源" {
+		t.Fatalf("log entry = %v", entry)
+	}
+	last := int64(out["last"].(float64))
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/playback/logs?after="+itoa64(last), f.cookie, nil)
+	if out = decodeJSON(t, rec); len(out["items"].([]any)) != 0 {
+		t.Fatalf("incremental logs should be empty: %v", out)
+	}
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/playback/logs/clear", f.cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear logs = %d %q", rec.Code, rec.Body.String())
+	}
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/playback/logs", f.cookie, nil)
+	if out = decodeJSON(t, rec); len(out["items"].([]any)) != 0 {
+		t.Fatalf("logs after clear = %v", out)
+	}
 }
 
 func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {

@@ -486,28 +486,39 @@ func (p *PlaybackService) ServePlayback(w http.ResponseWriter, r *http.Request) 
 // --- Emby item path lookup (for 6666 stream interception) ---
 
 func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, itemID, clientToken string) (string, error) {
+	paths, _, err := p.lookupEmbyItemPaths(ctx, cfg, itemID, clientToken)
+	if len(paths) > 0 {
+		return paths[0], nil
+	}
+	return "", err
+}
+
+// lookupEmbyItemPaths returns all candidate item paths (Item.Path plus
+// MediaSources[].Path) and the token source that succeeded.
+func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, itemID, clientToken string) ([]string, string, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BackendURL), "/")
 	if base == "" {
-		return "", fmt.Errorf("未配置 Emby 后端地址")
+		return nil, "", fmt.Errorf("未配置 Emby 后端地址")
 	}
-	var tokens []string
-	addToken := func(t string) {
+	type tokenEntry struct{ token, source string }
+	var tokens []tokenEntry
+	addToken := func(t, source string) {
 		t = strings.TrimSpace(t)
 		if t == "" {
 			return
 		}
 		for _, old := range tokens {
-			if old == t {
+			if old.token == t {
 				return
 			}
 		}
-		tokens = append(tokens, t)
+		tokens = append(tokens, tokenEntry{token: t, source: source})
 	}
 	// Prefer the client token, then fall back to the configured API key.
-	addToken(clientToken)
-	addToken(cfg.EmbyAPIKey)
+	addToken(clientToken, "client-token")
+	addToken(cfg.EmbyAPIKey, "api-key")
 	if len(tokens) == 0 {
-		return "", fmt.Errorf("缺少 Emby 访问 Token")
+		return nil, "", fmt.Errorf("缺少 Emby 访问 Token")
 	}
 	paths := []string{base + "/emby/Items/" + url.PathEscape(itemID) + "?Fields=Path,MediaSources"}
 	if strings.HasSuffix(base, "/emby") {
@@ -517,14 +528,14 @@ func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, it
 	}
 	client := &http.Client{Timeout: 6 * time.Second}
 	var lastErr error
-	for _, token := range tokens {
+	for _, te := range tokens {
 		for _, u := range paths {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 			if err != nil {
 				lastErr = err
 				continue
 			}
-			req.Header.Set("X-Emby-Token", token)
+			req.Header.Set("X-Emby-Token", te.token)
 			res, err := client.Do(req)
 			if err != nil {
 				lastErr = err
@@ -549,13 +560,21 @@ func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, it
 				lastErr = err
 				continue
 			}
-			if strings.TrimSpace(info.Path) != "" {
-				return info.Path, nil
-			}
-			for _, ms := range info.MediaSources {
-				if strings.TrimSpace(ms.Path) != "" {
-					return ms.Path, nil
+			seen := map[string]bool{}
+			out := []string{}
+			addPath := func(v string) {
+				v = strings.TrimSpace(v)
+				if v != "" && !seen[v] {
+					seen[v] = true
+					out = append(out, v)
 				}
+			}
+			addPath(info.Path)
+			for _, ms := range info.MediaSources {
+				addPath(ms.Path)
+			}
+			if len(out) > 0 {
+				return out, te.source, nil
 			}
 			lastErr = fmt.Errorf("Emby 媒体项没有 Path")
 		}
@@ -563,7 +582,7 @@ func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, it
 	if lastErr == nil {
 		lastErr = fmt.Errorf("无法获取 Emby 媒体项路径")
 	}
-	return "", lastErr
+	return nil, "", lastErr
 }
 
 // DeleteBlockedResource deletes the cloud CAS, original STRM, organized

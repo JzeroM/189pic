@@ -19,7 +19,7 @@ func TestOpenDefaultsAndConfigPersistence(t *testing.T) {
 	if cfg.STRMDir != strmDir {
 		t.Fatalf("STRMDir = %q, want %q", cfg.STRMDir, strmDir)
 	}
-	if cfg.TempDir != "/189pic_emby_temp" || cfg.BackendURL != "http://127.0.0.1:8096" {
+	if cfg.TempDir != "/189pic_emby_temp" || cfg.BackendURL != "http://127.0.0.1:8096" || !cfg.EmbyStrictStream {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg.ScanIntervalMin != 60 || cfg.MaxDirsPerScan != 500 || cfg.MaxRequestsScan != 500 || cfg.MaxScanSeconds != 300 {

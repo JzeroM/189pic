@@ -23,6 +23,7 @@ type Config struct {
 	BackendURL            string `json:"backendUrl"`
 	EmbyAPIKey            string `json:"embyApiKey"`
 	EmbyAutoRefresh       bool   `json:"embyAutoRefresh"`
+	EmbyStrictStream      bool   `json:"embyStrictStream"`
 	TempDir               string `json:"tempDir"`
 	STRMDir               string `json:"strmDir"`
 	ScanIntervalMin       int    `json:"scanIntervalMinutes"`
@@ -136,6 +137,7 @@ func DefaultConfig(strmDir string) Config {
 	}
 	return Config{
 		BackendURL:            "http://127.0.0.1:8096",
+		EmbyStrictStream:      true,
 		TempDir:               "/189pic_emby_temp",
 		STRMDir:               strmDir,
 		ScanIntervalMin:       60,
