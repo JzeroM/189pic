@@ -181,7 +181,7 @@ func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
 	if recTV.Category != "国产剧" || recTV.TMDBID != 20 || recTV.Season != 2 || recTV.Episode != 3 || recTV.Year != 2024 {
 		t.Fatalf("tv metadata = %+v", recTV)
 	}
-	wantTV := "国产剧/某剧 (2024) - tmdb-20/Season 02/某剧 (2024) - S02E03 - tmdb-20.strm"
+	wantTV := "国产剧/某剧 (2024) {tmdb=20}/Season 02/某剧 (2024) - S02E03 {tmdb=20}.strm"
 	if recTV.TargetRel != wantTV {
 		t.Fatalf("tv target = %q, want %q", recTV.TargetRel, wantTV)
 	}
@@ -197,7 +197,7 @@ func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
 	if recMovie == nil || recMovie.Status != "organized" || recMovie.Category != "欧美电影" || recMovie.MatchSource != "auto" {
 		t.Fatalf("movie record = %+v", recMovie)
 	}
-	wantMovie := "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm"
+	wantMovie := "欧美电影/Dune (2021) {tmdb=10}/Dune (2021) {tmdb=10}.strm"
 	if recMovie.TargetRel != wantMovie {
 		t.Fatalf("movie target = %q, want %q", recMovie.TargetRel, wantMovie)
 	}
@@ -206,7 +206,7 @@ func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
 	if recEmbed == nil || recEmbed.Status != "organized" || recEmbed.MatchSource != "embedded" || recEmbed.TMDBID != 30 || recEmbed.Year != 2020 {
 		t.Fatalf("embedded record = %+v", recEmbed)
 	}
-	if recEmbed.TargetRel != "国产剧/带ID剧 (2020) - tmdb-30/Season 01/带ID剧 (2020) - S01E01 - tmdb-30.strm" {
+	if recEmbed.TargetRel != "国产剧/带ID剧 (2020) {tmdb=30}/Season 01/带ID剧 (2020) - S01E01 {tmdb=30}.strm" {
 		t.Fatalf("embedded target = %q", recEmbed.TargetRel)
 	}
 
@@ -359,19 +359,27 @@ func TestTemplatesNamingAndEmbyValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "华语电影/流浪地球 - 测试 (2019) - tmdb-535167/流浪地球 - 测试 (2019) - tmdb-535167.strm"
+	want := "华语电影/流浪地球 - 测试 (2019) {tmdb=535167}/流浪地球 - 测试 (2019) {tmdb=535167}.strm"
 	if rel != want {
 		t.Fatalf("movie template = %q, want %q", rel, want)
 	}
 	if err := validateEmbyPath("movie", rel, false); err != nil {
 		t.Fatal(err)
 	}
+	kungfu := mediaInfoForTest("movie", "功夫", 2026, 0, 0)
+	kungfuRel, err := renderOrganizePath(DefaultMovieTemplate, "功夫.mkv", kungfu, 1272405, "movie", "华语电影", "动作", "CN", "zh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "华语电影/功夫 (2026) {tmdb=1272405}/功夫 (2026) {tmdb=1272405}.strm"; kungfuRel != want {
+		t.Fatalf("TMDB braces template = %q, want %q", kungfuRel, want)
+	}
 	tvInfo := mediaInfoForTest("tv", "庆余年", 2019, 2, 1)
 	tvRel, err := renderOrganizePath(DefaultTVTemplate, "第01集.mkv", tvInfo, 93741, "tv", "国产剧", "剧情", "CN", "zh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTV := "国产剧/庆余年 (2019) - tmdb-93741/Season 02/庆余年 (2019) - S02E01 - tmdb-93741.strm"
+	wantTV := "国产剧/庆余年 (2019) {tmdb=93741}/Season 02/庆余年 (2019) - S02E01 {tmdb=93741}.strm"
 	if tvRel != wantTV {
 		t.Fatalf("tv template = %q, want %q", tvRel, wantTV)
 	}
@@ -398,13 +406,70 @@ func mediaInfoForTest(mt, title string, year, season, episode int) media.Info {
 
 var _ = cloud189.Token{}
 
+func TestLegacyDefaultTemplateAutoUpgradePreservesCustom(t *testing.T) {
+	st, dataDir, strmDir := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	res := Resource{
+		AccountID: accID, CASID: "CAS-TPL", RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/功夫.2026.mkv.cas", CASName: "功夫.2026.mkv.cas", TargetName: "功夫.2026.mkv",
+		RelPath: "功夫.2026.mkv", SliceSource: "pending", ModTime: 1700000000,
+		STRMPath: "媒体/功夫.2026.strm", Token: "tokTemplate", Status: "active",
+	}
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig(func(c *Config) {
+		c.OrganizeMovieTemplate = legacyMovieTemplate
+		c.OrganizeTVTemplate = legacyTVTemplate
+		c.OrganizeRulesVersion = 1
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := reopened.Config()
+	if cfg.OrganizeMovieTemplate != DefaultMovieTemplate || cfg.OrganizeTVTemplate != DefaultTVTemplate {
+		t.Fatalf("legacy templates not upgraded: %+v", cfg)
+	}
+	if cfg.OrganizeRulesVersion <= 1 {
+		t.Fatalf("template upgrade should bump rules version: %d", cfg.OrganizeRulesVersion)
+	}
+	if rec, _ := reopened.OrganizeRecordByToken("tokTemplate"); rec == nil {
+		var rn, on, qn int
+		_ = reopened.db.QueryRow(`SELECT COUNT(*) FROM resources`).Scan(&rn)
+		_ = reopened.db.QueryRow(`SELECT COUNT(*) FROM organize_records`).Scan(&on)
+		_ = reopened.db.QueryRow(`SELECT COUNT(*) FROM organize_queue`).Scan(&qn)
+		t.Fatalf("template upgrade should enqueue organize rebuild (resources=%d records=%d queue=%d)", rn, on, qn)
+	}
+	customMovie := `{tmdb_category}/{title} custom.strm`
+	if err := reopened.SaveConfig(func(c *Config) { c.OrganizeMovieTemplate = customMovie }); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened2, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened2.Close()
+	if got := reopened2.Config().OrganizeMovieTemplate; got != customMovie {
+		t.Fatalf("custom template must not be overwritten: %q", got)
+	}
+}
+
 func TestOrganizeRecordsStoreSearchPathSortPagination(t *testing.T) {
 	st, _, _ := newTestStore(t)
 	now := time.Now().Unix()
 	records := []OrganizeRecord{
-		{Token: "t1", SourceRel: "原目录/某剧/第 1 集.mkv.cas", SourceName: "第 1 集.mkv.cas", TargetRel: "国产剧/某剧 (2024) - tmdb-1/Season 01/某剧 (2024) - S01E01 - tmdb-1.strm", Title: "某剧", TMDBTitle: "某剧", MediaType: "tv", Year: 2024, Category: "国产剧", Status: "organized", UpdatedAt: now},
-		{Token: "t2", SourceRel: "动漫/另一部/02.mkv.cas", SourceName: "02.mkv.cas", TargetRel: "动漫/另一部 (2023) - tmdb-2/Season 01/另一部 (2023) - S01E02 - tmdb-2.strm", Title: "另一部", TMDBTitle: "另一部", MediaType: "tv", Year: 2023, Category: "动漫", Status: "needs_confirm", UpdatedAt: now - 10},
-		{Token: "t3", SourceRel: "电影/流浪地球.mkv.cas", SourceName: "流浪地球.mkv.cas", TargetRel: "华语电影/流浪地球 (2019) - tmdb-3/流浪地球 (2019) - tmdb-3.strm", Title: "流浪地球", TMDBTitle: "流浪地球", MediaType: "movie", Year: 2019, Category: "华语电影", Status: "organized", UpdatedAt: now - 20},
+		{Token: "t1", SourceRel: "原目录/某剧/第 1 集.mkv.cas", SourceName: "第 1 集.mkv.cas", TargetRel: "国产剧/某剧 (2024) {tmdb=1}/Season 01/某剧 (2024) - S01E01 {tmdb=1}.strm", Title: "某剧", TMDBTitle: "某剧", MediaType: "tv", Year: 2024, Category: "国产剧", Status: "organized", UpdatedAt: now},
+		{Token: "t2", SourceRel: "动漫/另一部/02.mkv.cas", SourceName: "02.mkv.cas", TargetRel: "动漫/另一部 (2023) {tmdb=2}/Season 01/另一部 (2023) - S01E02 {tmdb=2}.strm", Title: "另一部", TMDBTitle: "另一部", MediaType: "tv", Year: 2023, Category: "动漫", Status: "needs_confirm", UpdatedAt: now - 10},
+		{Token: "t3", SourceRel: "电影/流浪地球.mkv.cas", SourceName: "流浪地球.mkv.cas", TargetRel: "华语电影/流浪地球 (2019) {tmdb=3}/流浪地球 (2019) {tmdb=3}.strm", Title: "流浪地球", TMDBTitle: "流浪地球", MediaType: "movie", Year: 2019, Category: "华语电影", Status: "organized", UpdatedAt: now - 20},
 	}
 	for _, r := range records {
 		if err := st.SaveOrganizeRecord(r); err != nil {

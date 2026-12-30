@@ -282,7 +282,7 @@ func (s *Store) EnqueueAllOrganize(reason string) {
 	now := time.Now().Unix()
 	_, _ = s.db.Exec(`INSERT INTO organize_records(token,account_id,root_id,cas_id,cas_path,source_rel,source_name,status,created_at,updated_at)
 		SELECT token,account_id,root_id,cas_id,cas_path,COALESCE(NULLIF(rel_path,''),cas_name),cas_name,'waiting',?,?
-		FROM resources ON CONFLICT(token) DO NOTHING`, now, now)
+		FROM resources WHERE token<>'' ON CONFLICT(token) DO NOTHING`, now, now)
 	_, _ = s.db.Exec(`INSERT INTO organize_queue(token,reason,next_retry_at,created_at,updated_at)
 		SELECT token,?,0,?,? FROM resources WHERE status NOT IN ('cas_deleted')
 		ON CONFLICT(token) DO UPDATE SET reason=excluded.reason,next_retry_at=0,updated_at=excluded.updated_at`, reason, now, now)

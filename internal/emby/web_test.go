@@ -741,15 +741,15 @@ func TestAdminResourcesPaginationSearchFilterSort(t *testing.T) {
 		{Token: "alpha", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-alpha", CASPath: rA.CASPath,
 			SourceRel: "Alpha.2024.mkv", SourceName: "Alpha.2024.mkv.cas", MediaType: "movie", Title: "Dune",
 			TMDBTitle: "Dune", TMDBID: 10, Year: 2021, Category: "欧美电影", MatchSource: "auto", Status: "organized",
-			TargetRel: "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm", OrganizedAt: now - 30, UpdatedAt: now - 30},
+			TargetRel: "欧美电影/Dune (2021) {tmdb=10}/Dune (2021) {tmdb=10}.strm", OrganizedAt: now - 30, UpdatedAt: now - 30},
 		{Token: "beta", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-beta", CASPath: rB.CASPath,
 			SourceRel: "Beta.S01E01.mkv", SourceName: "Beta.S01E01.mkv.cas", MediaType: "tv", Title: "某剧",
 			TMDBTitle: "某剧", TMDBID: 20, Year: 2024, Season: 1, Episode: 1, Category: "国产剧", MatchSource: "auto", Status: "needs_confirm",
-			TargetRel: "国产剧/某剧 (2024) - tmdb-20/Season 01/某剧 (2024) - S01E01 - tmdb-20.strm", UpdatedAt: now - 20},
+			TargetRel: "国产剧/某剧 (2024) {tmdb=20}/Season 01/某剧 (2024) - S01E01 {tmdb=20}.strm", UpdatedAt: now - 20},
 		{Token: "delta", AccountID: f.accID, RootID: f.rootID, CASID: "CAS-delta", CASPath: rD.CASPath,
 			SourceRel: "Delta.mkv", SourceName: "Delta.mkv.cas", MediaType: "tv", Title: "另一部",
 			TMDBTitle: "另一部", TMDBID: 30, Year: 2023, Season: 1, Episode: 1, Category: "动漫", MatchSource: "auto", Status: "unavailable",
-			TargetRel: "动漫/另一部 (2023) - tmdb-30/Season 01/另一部 (2023) - S01E01 - tmdb-30.strm", UpdatedAt: now - 10},
+			TargetRel: "动漫/另一部 (2023) {tmdb=30}/Season 01/另一部 (2023) - S01E01 {tmdb=30}.strm", UpdatedAt: now - 10},
 	}
 	for _, rec := range records {
 		if err := f.st.SaveOrganizeRecord(rec); err != nil {
@@ -789,7 +789,7 @@ func TestAdminResourcesPaginationSearchFilterSort(t *testing.T) {
 	}
 	// Keyword fuzzy search across source/title/category/target fields, with multi-term AND.
 	qDune := get("q=Dune")
-	if qDune["total"].(float64) != 1 || !strings.Contains(fmtJSON(qDune), `"category":"欧美电影"`) || !strings.Contains(fmtJSON(qDune), `"year":2021`) || !strings.Contains(fmtJSON(qDune), "tmdb-10.strm") {
+	if qDune["total"].(float64) != 1 || !strings.Contains(fmtJSON(qDune), `"category":"欧美电影"`) || !strings.Contains(fmtJSON(qDune), `"year":2021`) || !strings.Contains(fmtJSON(qDune), "tmdb=10}.strm") {
 		t.Fatalf("q Dune = %v", qDune)
 	}
 	qMulti := get("q=" + url.QueryEscape("Season 01 某剧"))
@@ -862,7 +862,7 @@ func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {
 	}
 	f.svc.Organizer().ProcessOnce(context.Background())
 	recMovie, _ := f.st.OrganizeRecordByToken(rMovie.Token)
-	if recMovie == nil || recMovie.Status != "organized" || recMovie.TargetRel != "欧美电影/Dune (2021) - tmdb-10/Dune (2021) - tmdb-10.strm" {
+	if recMovie == nil || recMovie.Status != "organized" || recMovie.TargetRel != "欧美电影/Dune (2021) {tmdb=10}/Dune (2021) {tmdb=10}.strm" {
 		t.Fatalf("movie organize record = %+v", recMovie)
 	}
 	// Search, path search and sorting on records endpoint.
@@ -898,14 +898,14 @@ func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {
 	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/preview", f.cookie, map[string]any{
 		"token": rTV.Token, "tmdbId": 101, "mediaType": "tv", "season": 2, "episode": 5,
 	})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "同名剧 (2021) - tmdb-101/Season 02/同名剧 (2021) - S02E05 - tmdb-101.strm") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "同名剧 (2021) {tmdb=101}/Season 02/同名剧 (2021) - S02E05 {tmdb=101}.strm") {
 		t.Fatalf("preview = %d %q", rec.Code, rec.Body.String())
 	}
 	// Confirm manual match, process and verify organized hardlink + target path.
 	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/"+rTV.Token+"/manual-match", f.cookie, map[string]any{
 		"tmdbId": 101, "mediaType": "tv", "season": 2, "episode": 5,
 	})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "S02E05 - tmdb-101.strm") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "S02E05 {tmdb=101}.strm") {
 		t.Fatalf("manual match = %d %q", rec.Code, rec.Body.String())
 	}
 	f.svc.Organizer().ProcessOnce(context.Background())

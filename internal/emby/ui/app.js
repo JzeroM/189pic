@@ -437,8 +437,8 @@
     } catch (err) { toast(err.message, true); }
   });
   $('#resetTemplatesBtn').addEventListener('click', () => {
-    $('#setMovieTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`;
-    $('#setTvTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`;
+    $('#setMovieTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}.strm`;
+    $('#setTvTemplate').value = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} {tmdb={tmdbid}}{/if}.strm`;
     $('#setRulesJson').value = '';
     toast('已填入默认模板，保存设置后生效');
   });

@@ -219,9 +219,24 @@ func Open(dataDir, strmDir string) (*Store, error) {
 	if cfg.OrganizeRulesVersion <= 0 {
 		cfg.OrganizeRulesVersion = 1
 	}
+	templatesUpgraded := false
+	if cfg.OrganizeMovieTemplate == legacyMovieTemplate {
+		cfg.OrganizeMovieTemplate = DefaultMovieTemplate
+		templatesUpgraded = true
+	}
+	if cfg.OrganizeTVTemplate == legacyTVTemplate {
+		cfg.OrganizeTVTemplate = DefaultTVTemplate
+		templatesUpgraded = true
+	}
+	if templatesUpgraded {
+		cfg.OrganizeRulesVersion++
+	}
 	if err := s.SaveConfig(func(c *Config) { *c = cfg }); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if templatesUpgraded {
+		s.EnqueueAllOrganize("default_template_upgrade")
 	}
 	return s, nil
 }

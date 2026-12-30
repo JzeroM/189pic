@@ -15,8 +15,13 @@ import (
 )
 
 const (
-	DefaultMovieTemplate = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`
-	DefaultTVTemplate    = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`
+	DefaultMovieTemplate = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}.strm`
+	DefaultTVTemplate    = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} {tmdb={tmdbid}}{/if}.strm`
+
+	// Legacy defaults are only used to migrate existing databases whose
+	// template still equals the old built-in value. Custom templates are kept.
+	legacyMovieTemplate = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`
+	legacyTVTemplate    = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} - tmdb-{tmdbid}{/if}/Season {season:02}/{title}{if:year} ({year}){/if} - {season_episode}{if:tmdbid} - tmdb-{tmdbid}{/if}.strm`
 )
 
 type OrganizeRule struct {
