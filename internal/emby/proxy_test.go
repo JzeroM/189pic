@@ -284,6 +284,80 @@ func TestClientProxyPlaybackInterceptAndFallback(t *testing.T) {
 	}
 }
 
+func TestResolveResourceByEmbyPathOrganizedDir(t *testing.T) {
+	st, _, strmDir := newTestStore(t)
+	accID, rootID := addScanRoot(t, st)
+	cfg := st.Config()
+	orgDir := cfg.OrganizedDir
+	r := Resource{
+		AccountID: accID, CASID: "CAS-ORG", RootID: rootID, ParentDirID: "ROOT",
+		CASPath: "/媒体/CAS/沿路而下 (2021)/沿路而下.2021.mkv.cas", CASName: "沿路而下.2021.mkv.cas",
+		TargetName: "沿路而下.2021.mkv", RelPath: "CAS/沿路而下 (2021)/沿路而下.2021.mkv",
+		STRMPath: "未整理/CAS/沿路而下 (2021)/沿路而下.2021.strm", Token: "tokOrg", Status: "active",
+	}
+	if err := st.SaveResource(r); err != nil {
+		t.Fatal(err)
+	}
+	targetRel := "欧美电影/沿路而下 (2021) {tmdb=630004}/沿路而下 (2021) {tmdb=630004}.strm"
+	if err := st.SaveOrganizeRecord(OrganizeRecord{Token: r.Token, TargetRel: targetRel, TargetName: "沿路而下 (2021) {tmdb=630004}.strm", Status: "organized"}); err != nil {
+		t.Fatal(err)
+	}
+	// Exact organized directory path.
+	exact := filepath.Join(orgDir, filepath.FromSlash(targetRel))
+	if res, err := st.ResolveResourceByEmbyPathInDirs(exact, strmDir, orgDir, ""); err != nil || res == nil || res.Token != "tokOrg" {
+		t.Fatalf("organized exact resolve = %+v err=%v", res, err)
+	}
+	// Emby container/host path with a different root prefix resolves by target_rel suffix.
+	hostPath := "/vol1/1000/libitv/server/strm/整理/" + targetRel
+	if res, err := st.ResolveResourceByEmbyPathInDirs(hostPath, strmDir, orgDir, ""); err != nil || res == nil || res.Token != "tokOrg" {
+		t.Fatalf("organized suffix resolve = %+v err=%v", res, err)
+	}
+	// Configured prefix map to the organized directory.
+	pathMap := "/media/整理=" + normalizeSlashPath(orgDir)
+	if res, err := st.ResolveResourceByEmbyPathInDirs("/media/整理/"+targetRel, strmDir, orgDir, pathMap); err != nil || res == nil || res.Token != "tokOrg" {
+		t.Fatalf("organized mapped resolve = %+v err=%v", res, err)
+	}
+	// Windows host path.
+	win := `Z:\strm\整理\` + strings.ReplaceAll(targetRel, "/", `\`)
+	if res, err := st.ResolveResourceByEmbyPathInDirs(win, strmDir, orgDir, ""); err != nil || res == nil || res.Token != "tokOrg" {
+		t.Fatalf("organized windows resolve = %+v err=%v", res, err)
+	}
+}
+
+func TestClientProxyOrganizedPathReturns302(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	cfg := f.st.Config()
+	targetRel := "欧美电影/沿路而下 (2021) {tmdb=630004}/沿路而下 (2021) {tmdb=630004}.strm"
+	if err := f.st.SaveOrganizeRecord(OrganizeRecord{Token: f.res1.Token, TargetRel: targetRel, Status: "organized"}); err != nil {
+		t.Fatal(err)
+	}
+	// Emby reports a host path under 整理, while the module sees /emby-organized.
+	f.backend.mu.Lock()
+	f.backend.items["ITEM-ORG"] = "/vol1/1000/libitv/server/strm/整理/" + targetRel
+	f.backend.mu.Unlock()
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-ORG/stream?static=true", map[string]string{
+		"X-Emby-Token": "client-token", "Range": "bytes=0-100",
+	})
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("organized stream intercept = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	calls := f.backend.streamCalls["ITEM-ORG"]
+	f.backend.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("organized playback must not hit Emby backend stream: %d", calls)
+	}
+	// Also match a path mapped directly to the container organized root.
+	f.backend.mu.Lock()
+	f.backend.items["ITEM-ORG2"] = filepath.Join(cfg.OrganizedDir, filepath.FromSlash(targetRel))
+	f.backend.mu.Unlock()
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-ORG2/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusFound {
+		t.Fatalf("organized direct path = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestClientProxyAPIKeyFallback(t *testing.T) {
 	f := newProxyFixture(t)
 	h := f.svc.ClientHandler()

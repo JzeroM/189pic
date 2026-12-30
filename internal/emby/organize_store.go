@@ -622,6 +622,26 @@ func (s *Store) EnqueueUnorganized(reason string) int {
 	return int(n)
 }
 
+// OrganizedTargetPaths maps resource token -> organized target relative path.
+func (s *Store) OrganizedTargetPaths() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT token,target_rel FROM organize_records WHERE target_rel<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var token, rel string
+		if err := rows.Scan(&token, &rel); err != nil {
+			return nil, err
+		}
+		if token != "" && rel != "" {
+			out[token] = rel
+		}
+	}
+	return out, rows.Err()
+}
+
 // SaveResourceOverride stores manual TMDB selection independently from the
 // organize record. It keeps both a token override and a stable CAS identity
 // override so deleting/re-scanning a STRM retains the user's TMDB choice.

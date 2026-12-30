@@ -250,7 +250,7 @@ func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request
 	path, err := cp.playback.lookupEmbyItemPath(ctx, cfg, itemID, clientEmbyToken(r))
 	token := ""
 	if err == nil {
-		res, rerr := cp.st.ResolveResourceByEmbyPath(path, cfg.STRMDir, cfg.EmbyPathMap)
+		res, rerr := cp.st.ResolveResourceByEmbyPathInDirs(path, cfg.STRMDir, cfg.OrganizedDir, cfg.EmbyPathMap)
 		if rerr != nil || res == nil {
 			err = errors.New("未匹配到 CAS 资源")
 		} else {

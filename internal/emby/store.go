@@ -769,16 +769,32 @@ func normalizeSlashPath(raw string) string {
 }
 
 func (s *Store) ResolveResourceByEmbyPath(embyPath, strmDir, pathMap string) (*Resource, error) {
+	return s.ResolveResourceByEmbyPathInDirs(embyPath, strmDir, "", pathMap)
+}
+
+// ResolveResourceByEmbyPathInDirs resolves an Emby media path against both
+// the original STRM directory and the organized hardlink directory.
+func (s *Store) ResolveResourceByEmbyPathInDirs(embyPath, strmDir, organizedDir, pathMap string) (*Resource, error) {
 	p := normalizeSlashPath(embyPath)
 	if p == "" || p == "." {
 		return nil, nil
 	}
 	cleanLocal := normalizeSlashPath(strmDir)
+	cleanOrg := normalizeSlashPath(organizedDir)
 	all, err := s.Resources()
 	if err != nil {
 		return nil, err
 	}
+	byToken := make(map[string]Resource, len(all))
+	for i := range all {
+		byToken[all[i].Token] = all[i]
+	}
+	targets := map[string]string{}
+	if cleanOrg != "" {
+		targets, _ = s.OrganizedTargetPaths()
+	}
 	// Apply configured prefix maps: "embyPrefix=localPrefix" per line.
+	candidates := []string{p}
 	for _, line := range strings.Split(pathMap, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -791,42 +807,71 @@ func (s *Store) ResolveResourceByEmbyPath(embyPath, strmDir, pathMap string) (*R
 		ep := strings.TrimRight(normalizeSlashPath(parts[0]), "/")
 		localPrefix := normalizeSlashPath(parts[1])
 		if ep != "" && strings.HasPrefix(p, ep+"/") {
-			mapped := path.Join(localPrefix, strings.TrimPrefix(p, ep+"/"))
+			candidates = append(candidates, path.Join(localPrefix, strings.TrimPrefix(p, ep+"/")))
+		}
+	}
+	matchExact := func(candidate string) *Resource {
+		if cleanLocal != "" {
 			for i := range all {
-				if path.Join(cleanLocal, normalizeSlashPath(all[i].STRMPath)) == mapped {
-					return &all[i], nil
+				rel := normalizeSlashPath(all[i].STRMPath)
+				if rel != "" && path.Join(cleanLocal, rel) == candidate {
+					r := all[i]
+					return &r
 				}
 			}
 		}
+		if cleanOrg != "" {
+			for token, targetRel := range targets {
+				rel := normalizeSlashPath(targetRel)
+				if rel != "" && path.Join(cleanOrg, rel) == candidate {
+					if r, ok := byToken[token]; ok {
+						rr := r
+						return &rr
+					}
+				}
+			}
+		}
+		return nil
 	}
-	for i := range all {
-		full := path.Join(cleanLocal, normalizeSlashPath(all[i].STRMPath))
-		if full == p {
-			return &all[i], nil
+	for _, candidate := range candidates {
+		if r := matchExact(candidate); r != nil {
+			return r, nil
 		}
 	}
-	var relMatches, baseMatches []Resource
-	for i := range all {
-		rel := strings.TrimPrefix(normalizeSlashPath(all[i].STRMPath), "/")
-		if rel == "" {
-			continue
+	relMatches := map[string]Resource{}
+	baseMatches := map[string]Resource{}
+	addRelMatch := func(r Resource, rel string) {
+		rel = strings.TrimPrefix(normalizeSlashPath(rel), "/")
+		if rel == "" || rel == "." {
+			return
 		}
 		if strings.HasSuffix(p, "/"+rel) {
-			relMatches = append(relMatches, all[i])
-			continue
+			relMatches[r.Token] = r
+			return
 		}
-		if strings.HasSuffix(p, "/"+path.Base(rel)) {
-			baseMatches = append(baseMatches, all[i])
+		base := path.Base(rel)
+		if base != "" && base != "." && strings.HasSuffix(p, "/"+base) {
+			baseMatches[r.Token] = r
+		}
+	}
+	for i := range all {
+		addRelMatch(all[i], all[i].STRMPath)
+		if rel := targets[all[i].Token]; rel != "" {
+			addRelMatch(all[i], rel)
 		}
 	}
 	if len(relMatches) == 1 {
-		return &relMatches[0], nil
+		for _, r := range relMatches {
+			return &r, nil
+		}
 	}
 	if len(relMatches) > 1 {
 		return nil, nil
 	}
 	if len(baseMatches) == 1 {
-		return &baseMatches[0], nil
+		for _, r := range baseMatches {
+			return &r, nil
+		}
 	}
 	return nil, nil
 }

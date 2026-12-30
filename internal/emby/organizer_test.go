@@ -18,13 +18,14 @@ import (
 )
 
 type fakeTMDB struct {
-	mu       sync2Mutex
-	searchTV map[string][]map[string]any
-	searchMV map[string][]map[string]any
-	movies   map[string]map[string]any
-	tvs      map[string]map[string]any
-	status   int32
-	calls    int32
+	mu          sync2Mutex
+	searchTV    map[string][]map[string]any
+	searchMV    map[string][]map[string]any
+	movies      map[string]map[string]any
+	tvs         map[string]map[string]any
+	status      int32
+	calls       int32
+	yearFilters int32
 }
 
 type sync2Mutex struct{ ch chan struct{} }
@@ -48,9 +49,15 @@ func (f *fakeTMDB) handler() http.Handler {
 		switch {
 		case p == "/search/tv":
 			q := r.URL.Query().Get("query")
+			if r.URL.Query().Get("first_air_date_year") != "" {
+				atomic.AddInt32(&f.yearFilters, 1)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": f.searchTV[q]})
 		case p == "/search/movie":
 			q := r.URL.Query().Get("query")
+			if r.URL.Query().Get("year") != "" {
+				atomic.AddInt32(&f.yearFilters, 1)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": f.searchMV[q]})
 		case strings.HasPrefix(p, "/movie/"):
 			id := strings.TrimPrefix(p, "/movie/")
@@ -234,8 +241,13 @@ func TestOrganizerSameNameAmbiguityNeedsConfirm(t *testing.T) {
 	r1 := addOrganizeResource(t, st, 1, 1, "tokNoYear", "01.mkv.cas", "同名剧/Season 01/01.mkv", "媒体/同名剧/Season 01/01.strm")
 	// Year in folder disambiguates candidate 101 (2021); candidate 102 is extra search noise.
 	r2 := addOrganizeResource(t, st, 1, 1, "tokWithYear", "01.mkv.cas", "同名剧 (2021)/Season 01/01.mkv", "媒体/同名剧 (2021)/Season 01/01.strm")
+	// Year only in filename also disambiguates candidate 101.
+	r3 := addOrganizeResource(t, st, 1, 1, "tokFileYear", "同名剧.2021.S01E01.mkv.cas", "同名剧/Season 01/同名剧.2021.S01E01.mkv", "媒体/同名剧/Season 01/同名剧.2021.S01E01.strm")
 
 	svc.Organizer().ProcessOnce(context.Background())
+	if atomic.LoadInt32(&ft.yearFilters) != 0 {
+		t.Fatalf("organizer TMDB search must not send server-side year filter: %d", ft.yearFilters)
+	}
 	rec1, _ := st.OrganizeRecordByToken(r1.Token)
 	if rec1 == nil || rec1.Status != "needs_confirm" || !strings.Contains(rec1.Error, "同名作品") || rec1.TargetRel != "" {
 		t.Fatalf("ambiguous record = %+v", rec1)
@@ -247,6 +259,102 @@ func TestOrganizerSameNameAmbiguityNeedsConfirm(t *testing.T) {
 	rec2, _ := st.OrganizeRecordByToken(r2.Token)
 	if rec2 == nil || rec2.Status != "organized" || rec2.TMDBID != 101 {
 		t.Fatalf("year-disambiguated record = %+v", rec2)
+	}
+	rec3, _ := st.OrganizeRecordByToken(r3.Token)
+	if rec3 == nil || rec3.Status != "organized" || rec3.TMDBID != 101 {
+		t.Fatalf("filename year-disambiguated record = %+v", rec3)
+	}
+}
+
+func TestOrganizerRootFolderYearDisambiguatesTMDB(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	ft.addTVResult("同名剧", 100, "同名剧", "2020-01-01", 10)
+	ft.addTVResult("同名剧", 101, "同名剧", "2021-01-01", 9)
+	ft.addTV(100, "同名剧", "2020-01-01", "zh", []string{"CN"}, []int{18})
+	ft.addTV(101, "同名剧", "2021-01-01", "zh", []string{"CN"}, []int{18})
+	root, _ := st.Root(1)
+	if root == nil {
+		t.Fatal("root missing")
+	}
+	root.RemotePath = "/媒体/同名剧 (2021)"
+	root.LocalSubdir = ""
+	if _, err := st.SaveRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	// The year only exists in the monitored root folder, not RelPath/file name.
+	r := addOrganizeResource(t, st, 1, 1, "tokRootYear", "01.mkv.cas", "Season 01/01.mkv", "媒体/Season 01/01.strm")
+	svc.Organizer().ProcessOnce(context.Background())
+	rec, _ := st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" || rec.TMDBID != 101 || rec.Year != 2021 {
+		t.Fatalf("root folder year recognition = %+v", rec)
+	}
+}
+
+func TestChooseTMDBCandidateYearMessages(t *testing.T) {
+	results := []meta.SearchResult{
+		{ID: 100, MediaType: "tv", Title: "同名剧", Year: 2020},
+		{ID: 101, MediaType: "tv", Title: "同名剧", Year: 2021},
+	}
+	chosen, found, err := chooseTMDBCandidate(results, "tv", 2021)
+	if err != nil || !found || chosen.ID != 101 {
+		t.Fatalf("year select = %+v found=%v err=%v", chosen, found, err)
+	}
+	_, _, err = chooseTMDBCandidate(results, "tv", 2026)
+	if err == nil || !strings.Contains(err.Error(), "文件年份 2026") || !strings.Contains(err.Error(), "2020、2021") {
+		t.Fatalf("year mismatch message = %v", err)
+	}
+	dup := []meta.SearchResult{
+		{ID: 1, MediaType: "tv", Title: "同名剧", Year: 2021},
+		{ID: 2, MediaType: "tv", Title: "同名剧", Year: 2021},
+	}
+	_, _, err = chooseTMDBCandidate(dup, "tv", 2021)
+	if err == nil || !strings.Contains(err.Error(), "同一年份") {
+		t.Fatalf("same-year ambiguity message = %v", err)
+	}
+}
+
+func TestOrganizerAutoRefreshEmbyAfterPathChanges(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	var refreshCalls int32
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/Library/Refresh") {
+			atomic.AddInt32(&refreshCalls, 1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer embySrv.Close()
+	if err := st.SaveConfig(func(c *Config) {
+		c.EmbyAutoRefresh = true
+		c.BackendURL = embySrv.URL
+		c.EmbyAPIKey = "api-key"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ft.addMovieResult("刷新电影", 70, "刷新电影", "2024-01-01", 10)
+	ft.addMovie(70, "刷新电影", "2024-01-01", "zh", []string{"CN"}, []int{18})
+	r := addOrganizeResource(t, st, 1, 1, "tokRefresh", "刷新电影.2024.mkv.cas", "刷新电影.2024.mkv", "媒体/刷新电影.strm")
+	svc.Organizer().ProcessOnce(context.Background())
+	if got := atomic.LoadInt32(&refreshCalls); got != 1 {
+		t.Fatalf("refresh calls after first organize = %d, want 1", got)
+	}
+	// Re-running with the same target path must not refresh Emby again.
+	st.EnqueueOrganize(r.Token, "verify_same")
+	svc.Organizer().ProcessOnce(context.Background())
+	if got := atomic.LoadInt32(&refreshCalls); got != 1 {
+		t.Fatalf("refresh calls after unchanged reorganize = %d, want 1", got)
+	}
+	// Changing template moves the target path and triggers another refresh.
+	if err := st.SaveConfig(func(c *Config) {
+		c.OrganizeMovieTemplate = `{tmdb_category}/{title}{if:year} ({year}){/if}{if:tmdbid} {tmdb={tmdbid}}{/if}/renamed/{title}.strm`
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.EnqueueOrganize(r.Token, "template_move")
+	svc.Organizer().ProcessOnce(context.Background())
+	if got := atomic.LoadInt32(&refreshCalls); got != 2 {
+		t.Fatalf("refresh calls after target move = %d, want 2", got)
 	}
 }
 

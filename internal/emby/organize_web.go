@@ -236,7 +236,7 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 	if err != nil {
 		return nil, "", err
 	}
-	rc := recognizeResource(res, "")
+	rc := recognizeResourceForStore(s.st, res)
 	now := time.Now().Unix()
 	rec, _ := s.st.OrganizeRecordByToken(token)
 	if rec == nil {

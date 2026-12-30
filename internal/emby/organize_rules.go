@@ -232,7 +232,83 @@ func recognizeResource(res *Resource, rootName string) recognizeContext {
 		relPath = path.Join(relDir, mediaName)
 	}
 	info := media.Recognize(mediaName, relPath, rootName, "")
+	if info.Year == 0 {
+		if y := fallbackYearFromPath(res.CASPath); y > 0 {
+			info.Year = y
+		}
+	}
 	return recognizeContext{Info: info, MediaName: mediaName, RelPath: relPath, RelDir: relDir}
+}
+
+// meaningfulRootName returns a show/movie folder name from the monitored root
+// while ignoring generic library folders such as 媒体/CAS/剧集.
+func meaningfulRootName(root *Root) string {
+	if root == nil {
+		return ""
+	}
+	var candidates []string
+	add := func(v string) {
+		v = strings.TrimSpace(strings.ReplaceAll(v, "\\", "/"))
+		v = strings.Trim(v, "/")
+		if v == "" {
+			return
+		}
+		base := path.Base(v)
+		if base != "" && base != "." && base != "/" {
+			candidates = append(candidates, base)
+		}
+	}
+	add(root.LocalSubdir)
+	add(root.RemotePath)
+	if name := strings.TrimSpace(root.Name); name != "" {
+		candidates = append(candidates, name)
+	}
+	generic := map[string]bool{
+		"媒体": true, "影视": true, "视频": true, "电影": true, "剧集": true, "电视剧": true,
+		"动漫": true, "综艺": true, "纪录片": true, "未整理": true, "整理": true, "下载": true,
+		"cas": true, "emby": true, "strm": true, "downloads": true, "media": true, "movies": true,
+		"tv": true, "shows": true, "video": true, "videos": true,
+	}
+	pureYear := regexp.MustCompile(`^(19|20)\d{2}$`)
+	seasonDir := regexp.MustCompile(`(?i)^(season\s*\d+|s\d{1,2})$`)
+	for _, c := range candidates {
+		low := strings.ToLower(strings.TrimSpace(c))
+		if low == "" || generic[low] || pureYear.MatchString(low) || seasonDir.MatchString(low) {
+			continue
+		}
+		return strings.TrimSpace(c)
+	}
+	return ""
+}
+
+func recognizeResourceForStore(st *Store, res *Resource) recognizeContext {
+	rootName := ""
+	if st != nil && res != nil && res.RootID > 0 {
+		if root, err := st.Root(res.RootID); err == nil && root != nil {
+			rootName = meaningfulRootName(root)
+		}
+	}
+	return recognizeResource(res, rootName)
+}
+
+var fallbackYearRE = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+
+func fallbackYearFromPath(p string) int {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	segs := strings.Split(p, "/")
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		if m := fallbackYearRE.FindStringSubmatch(seg); m != nil {
+			y := 0
+			for _, r := range m[1] {
+				y = y*10 + int(r-'0')
+			}
+			if y >= 1900 && y <= 2099 {
+				return y
+			}
+		}
+	}
+	return 0
 }
 
 func sanitizeSegment(s string) string {

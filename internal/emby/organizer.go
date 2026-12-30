@@ -41,6 +41,7 @@ type Organizer struct {
 	runMu   sync.Mutex
 	mu      sync.Mutex
 	status  OrganizeStatus
+	dirty   bool
 	trigger chan struct{}
 }
 
@@ -67,6 +68,20 @@ func (o *Organizer) update(fn func(*OrganizeStatus)) {
 	o.mu.Lock()
 	fn(&o.status)
 	o.mu.Unlock()
+}
+
+func (o *Organizer) markDirty() {
+	o.mu.Lock()
+	o.dirty = true
+	o.mu.Unlock()
+}
+
+func (o *Organizer) takeDirty() bool {
+	o.mu.Lock()
+	d := o.dirty
+	o.dirty = false
+	o.mu.Unlock()
+	return d
 }
 
 // Start runs the background organizer loop until ctx is canceled.
@@ -118,6 +133,7 @@ func (o *Organizer) ProcessOnce(ctx context.Context) {
 	if !cfg.OrganizeEnabled || strings.TrimSpace(cfg.OrganizedDir) == "" {
 		return
 	}
+	o.takeDirty()
 	o.update(func(s *OrganizeStatus) {
 		s.Running = true
 		s.Phase = "organizing"
@@ -127,6 +143,7 @@ func (o *Organizer) ProcessOnce(ctx context.Context) {
 	})
 	defer func() {
 		now := time.Now().Unix()
+		changed := o.takeDirty()
 		next, _ := o.st.NextOrganizeQueueAt()
 		o.update(func(s *OrganizeStatus) {
 			s.Running = false
@@ -135,6 +152,18 @@ func (o *Organizer) ProcessOnce(ctx context.Context) {
 			s.NextRetryAt = next
 			s.Pending = o.st.PendingOrganizeCount()
 		})
+		if changed && cfg.EmbyAutoRefresh && strings.TrimSpace(cfg.BackendURL) != "" && strings.TrimSpace(cfg.EmbyAPIKey) != "" {
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			err := refreshEmby(rctx, cfg)
+			cancel()
+			if err != nil {
+				o.update(func(s *OrganizeStatus) {
+					if s.LastError == "" {
+						s.LastError = "刷新 Emby 媒体库失败: " + err.Error()
+					}
+				})
+			}
+		}
 	}()
 	for {
 		if ctx.Err() != nil {
@@ -209,9 +238,15 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 		return
 	}
 	rec, _ := o.st.OrganizeRecordByToken(token)
+	oldTargetRel := ""
+	if rec != nil {
+		oldTargetRel = rec.TargetRel
+	}
 	if res == nil {
 		if rec != nil {
-			_ = o.removeOrganizedLink(rec)
+			if err := o.removeOrganizedLink(rec); err == nil && rec.TargetRel != "" {
+				o.markDirty()
+			}
 			_ = o.st.DeleteOrganizeRecord(token)
 			o.update(func(s *OrganizeStatus) { s.Removed++ })
 		}
@@ -257,6 +292,10 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 			o.markStatus(rec, "failed", err.Error(), false)
 			return
 		}
+		if oldTargetRel != "" {
+			o.markDirty()
+		}
+		rec.TargetDir, rec.TargetName, rec.TargetRel = "", "", ""
 		rec.TargetDev, rec.TargetIno = 0, 0
 		o.markStatus(rec, "blocked", "资源已在和谐资源留档", false)
 		return
@@ -266,6 +305,10 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 			o.markStatus(rec, "failed", err.Error(), false)
 			return
 		}
+		if oldTargetRel != "" {
+			o.markDirty()
+		}
+		rec.TargetDir, rec.TargetName, rec.TargetRel = "", "", ""
 		rec.TargetDev, rec.TargetIno = 0, 0
 		reason := "资源当前不可整理"
 		switch {
@@ -288,9 +331,9 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 		o.markStatus(rec, "failed", err.Error(), false)
 		return
 	}
-	// Use the folder hierarchy relative to the monitored root; generic root
-	// names such as "媒体" must not replace the real show folder title.
-	rc := recognizeResource(res, "")
+	// Use the monitored root folder (when meaningful) plus the relative folder
+	// hierarchy so year/title in a show root folder is not lost.
+	rc := recognizeResourceForStore(o.st, res)
 
 	tmdbType := rec.MediaType
 	title, origTitle := rec.Title, rec.OriginalTitle
@@ -335,7 +378,9 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 				return
 			}
 			hintType := tmdbHintType(rc.Info.MediaType)
-			results, serr := o.svc.TMDBSearch(ctx, titleHint, rc.Info.Year, hintType)
+			// Search without a server-side year filter; choose locally from
+			// the full candidate list using the parsed filename/folder year.
+			results, serr := o.svc.TMDBSearch(ctx, titleHint, 0, hintType)
 			if serr != nil {
 				o.handleIdentifyError(rec, serr)
 				return
@@ -444,6 +489,9 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 				o.markStatus(rec, "failed", lerr.Error(), false)
 				return
 			}
+			if oldTargetRel != "" {
+				o.markDirty()
+			}
 			rec.TargetDir, rec.TargetName, rec.TargetRel = "", "", ""
 			rec.SourceDev, rec.SourceIno, rec.TargetDev, rec.TargetIno = 0, 0, 0, 0
 			rec.Status = "waiting"
@@ -534,6 +582,9 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 		o.markStatus(rec, "failed", "保存整理记录失败: "+err.Error(), false)
 		return
 	}
+	if oldTargetRel != targetRel || !existingOwned {
+		o.markDirty()
+	}
 	o.st.DeleteOrganizeQueue(token)
 	o.update(func(s *OrganizeStatus) {
 		s.Organized++
@@ -609,18 +660,11 @@ func chooseTMDBCandidate(results []meta.SearchResult, hintType string, year int)
 		if hintType != "" && r.MediaType != hintType {
 			continue
 		}
-		if year > 0 && r.Year > 0 && r.Year != year {
-			continue
-		}
 		filtered = append(filtered, r)
 	}
 	if len(filtered) == 0 {
 		return meta.SearchResult{}, false, nil
 	}
-	if len(filtered) == 1 {
-		return filtered[0], true, nil
-	}
-	// Same-name ambiguity: only allow if a year uniquely identifies one.
 	if year > 0 {
 		exact := make([]meta.SearchResult, 0, len(filtered))
 		for _, r := range filtered {
@@ -631,8 +675,34 @@ func chooseTMDBCandidate(results []meta.SearchResult, hintType string, year int)
 		if len(exact) == 1 {
 			return exact[0], true, nil
 		}
+		if len(exact) > 1 {
+			return meta.SearchResult{}, false, fmt.Errorf("同名作品存在多个同一年份（%d）的 TMDB 候选，请手动选择", year)
+		}
+		if len(filtered) == 1 && filtered[0].Year == 0 {
+			return filtered[0], true, nil
+		}
+		return meta.SearchResult{}, false, fmt.Errorf("文件年份 %d 未匹配到 TMDB 候选年份（%s），请手动选择", year, tmdbCandidateYears(filtered))
 	}
-	return meta.SearchResult{}, false, errors.New("同名作品存在多个 TMDB 候选，缺少年份无法唯一确定，请手动匹配")
+	if len(filtered) == 1 {
+		return filtered[0], true, nil
+	}
+	return meta.SearchResult{}, false, errors.New("同名作品存在多个 TMDB 候选，请结合年份或手动选择")
+}
+
+func tmdbCandidateYears(results []meta.SearchResult) string {
+	seen := map[int]bool{}
+	var years []string
+	for _, r := range results {
+		if r.Year <= 0 || seen[r.Year] {
+			continue
+		}
+		seen[r.Year] = true
+		years = append(years, strconv.Itoa(r.Year))
+	}
+	if len(years) == 0 {
+		return "未知"
+	}
+	return strings.Join(years, "、")
 }
 
 func formatTMDBDetails(d meta.Details) (genresStr, genreIDsStr, countriesStr, lang string) {
