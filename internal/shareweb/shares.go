@@ -196,6 +196,9 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 	out := make([]shareTaskView, 0, len(tasks))
 	for i := range tasks {
 		t := tasks[i]
+		if t.ArchivedAt > 0 {
+			continue
+		}
 		saved, _ := s.st.ShareSavedList(t.ID)
 		prog := share.ComputeProgress(&t, saved)
 		out = append(out, s.localShareView(&t, saved, prog))
@@ -212,18 +215,24 @@ func (s *Server) listShareGateStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if len(tasks) == 0 {
+	activeTasks := make([]store.ShareTask, 0, len(tasks))
+	for i := range tasks {
+		if tasks[i].ArchivedAt == 0 {
+			activeTasks = append(activeTasks, tasks[i])
+		}
+	}
+	if len(activeTasks) == 0 {
 		writeJSON(w, []shareGateStatus{})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	jobs := s.loadGateJobs(ctx)
-	out := make([]shareGateStatus, len(tasks))
+	out := make([]shareGateStatus, len(activeTasks))
 	var wg sync.WaitGroup
-	for i := range tasks {
+	for i := range activeTasks {
 		i := i
-		t := tasks[i]
+		t := activeTasks[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

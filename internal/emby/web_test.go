@@ -542,20 +542,23 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	}
 	strm1 := filepath.Join(f.strmDir, filepath.FromSlash(r1.STRMPath))
 
-	// Delete STRM removes the generated file and marks the resource pending rebuild.
+	// Delete STRM removes the generated file, its folder and resource row.
 	if rec := adminJSON(t, f.handler, http.MethodPost, "/api/resources/"+r1.Token+"/delete-strm", f.cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("delete strm = %d %q", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(strm1); !os.IsNotExist(err) {
 		t.Fatalf("strm still exists: %v", err)
 	}
+	if _, err := os.Stat(filepath.Dir(strm1)); !os.IsNotExist(err) {
+		t.Fatalf("empty strm folder still exists: %v", err)
+	}
 	gotR1, _ := f.st.ResourceByToken(r1.Token)
-	if gotR1 == nil || gotR1.Status != "strm_missing" || gotR1.STRMManualDeleted {
-		t.Fatalf("resource after delete strm = %+v", gotR1)
+	if gotR1 != nil {
+		t.Fatalf("resource row still exists after delete strm = %+v", gotR1)
 	}
 	rec = adminJSON(t, f.handler, http.MethodGet, "/api/resources", f.cookie, nil)
 	pageOut := decodeJSON(t, rec)
-	if rec.Code != http.StatusOK || pageOut["total"] == nil || pageOut["items"] == nil || !strings.Contains(rec.Body.String(), `"status":"strm_missing"`) || !strings.Contains(rec.Body.String(), `"strmManualDeleted":false`) {
+	if rec.Code != http.StatusOK || pageOut["total"].(float64) != 0 || len(pageOut["items"].([]any)) != 0 || strings.Contains(rec.Body.String(), r1.Token) {
 		t.Fatalf("resources list = %d %q", rec.Code, rec.Body.String())
 	}
 
@@ -651,6 +654,9 @@ func TestAdminResourcesBlockedAndEmbyTestEndpoints(t *testing.T) {
 	}
 	if ov, _ := f.st.ResourceOverride(rC.Token); ov != nil {
 		t.Fatalf("resource override still exists: %+v", ov)
+	}
+	if ov, _ := f.st.ResourceIdentityOverride(rC.AccountID, rC.CASID); ov != nil {
+		t.Fatalf("resource CAS identity override still exists: %+v", ov)
 	}
 	var queuedC int
 	_ = f.st.db.QueryRow(`SELECT COUNT(*) FROM organize_queue WHERE token=?`, rC.Token).Scan(&queuedC)

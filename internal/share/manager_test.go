@@ -1144,6 +1144,50 @@ func TestSharePathTemplateUsesTMDBAndTechnicalTags(t *testing.T) {
 	}
 }
 
+func TestRenameTMDBYearPriority(t *testing.T) {
+	rule := rename.Rule{Template: `{title}{if:year}.{year}{/if}.S{season:02}E{episode:02}.{ext}`}
+	info := media.Info{Title: "Dune", Year: 2020, Season: 1, Episode: 1}
+	cases := []struct {
+		name string
+		task *store.ShareTask
+		want string
+	}{
+		{"TMDB year wins over parsed year", &store.ShareTask{Name: "沙丘", TmdbID: 438631, TmdbYear: 2021}, "沙丘.2021.S01E01.mkv"},
+		{"parsed year fallback when no TMDB year", &store.ShareTask{Name: "沙丘"}, "沙丘.2020.S01E01.mkv"},
+		{"ignore year suppresses TMDB and parsed year", &store.ShareTask{Name: "沙丘", TmdbYear: 2021, IgnoreYear: true}, "沙丘.S01E01.mkv"},
+	}
+	for _, c := range cases {
+		ctx := rename.Context{Task: c.task.Name, Seq: 1, Info: renameInfoForTask(c.task, info), TMDBID: c.task.TmdbID, TMDBYear: renameTMDBYearForTask(c.task)}
+		out, _, err := rule.ApplyWithContext("orig.mkv", ctx)
+		if err != nil || out != c.want {
+			t.Fatalf("%s: out=%q err=%v want=%q", c.name, out, err, c.want)
+		}
+	}
+}
+
+func TestShareRenameTMDBYearOverridesFilenameYear(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.children["SF"] = nil
+	fq.addShareFile("SF", "A1", "Dune.2020.1080p.mkv", 100)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "沙丘任务", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/归档",
+		Extensions: "mkv", IntervalMinutes: 30, Enabled: false,
+		TmdbID: 438631, TmdbMediaType: "movie", TmdbTitle: "沙丘", TmdbYear: 2021,
+		RenameTemplate: `{title}{if:year} ({year}){/if}/{title}{if:year} ({year}){/if}{file_ext}`,
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil || res.Saved != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 1 {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if saved[0].SavedName != "沙丘 (2021).mkv" || saved[0].DstPath != "/归档/沙丘 (2021)/沙丘 (2021).mkv" {
+		t.Fatalf("TMDB year not prioritized: %+v", saved[0])
+	}
+}
+
 func TestIgnoreYearRenameRules(t *testing.T) {
 	rule := rename.Rule{Template: `{title}{if:year}.{year}{/if}.S{season:02}E{episode:02}.{ext}`}
 	info := media.Info{Title: "Dune", Year: 2021, Season: 1, Episode: 1}

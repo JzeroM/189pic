@@ -236,8 +236,16 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	// Restore a manual TMDB choice saved at resource level even when the
 	// organize record was deleted together with the STRM.
 	ov, _ := o.st.ResourceOverride(token)
+	fromIdentity := false
+	if ov == nil {
+		ov, _ = o.st.ResourceIdentityOverride(res.AccountID, res.CASID)
+		fromIdentity = ov != nil
+	}
 	if ov != nil && !rec.ManualOverride {
 		applyManualOverride(rec, ov)
+		if fromIdentity {
+			_ = o.st.SaveResourceOverride(*rec)
+		}
 	} else if rec.ManualOverride && ov == nil {
 		_ = o.st.SaveResourceOverride(*rec)
 	}

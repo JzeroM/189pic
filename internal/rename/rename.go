@@ -130,11 +130,11 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 	case "tmdb_language":
 		return ctx.TMDBLanguage, nil
 	case "year":
-		if info.Year > 0 {
-			return strconv.Itoa(info.Year), nil
-		}
 		if ctx.TMDBYear > 0 {
 			return strconv.Itoa(ctx.TMDBYear), nil
+		}
+		if info.Year > 0 {
+			return strconv.Itoa(info.Year), nil
 		}
 		return "", nil
 	case "season":

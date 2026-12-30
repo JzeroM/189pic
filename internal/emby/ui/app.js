@@ -552,11 +552,11 @@
   $('#resourcesTable').addEventListener('click', async e => {
     const btn = e.target.closest('[data-res-del-strm]'); if (!btn) return;
     const token = btn.dataset.resDelStrm; const name = btn.dataset.resName || '该资源';
-    if (!confirm(`确定删除「${name}」的 STRM？将同步删除整理记录、整理硬链接和空的整理目录；不会删除天翼 CAS、资源记录、元数据和手动 TMDB 匹配，下次扫描会自动重建 STRM 并重新整理。`)) return;
+    if (!confirm(`确定删除「${name}」的 STRM？将同步删除资源 / STRM 记录、该 STRM 对应的空文件夹、整理记录、整理硬链接和空的整理目录；不会删除天翼 CAS 和手动 TMDB 匹配，下次扫描会自动重建 STRM、资源记录并重新整理。`)) return;
     btn.disabled = true;
     try {
       await api(`/api/resources/${encodeURIComponent(token)}/delete-strm`, { method: 'POST' });
-      toast('STRM 已删除，下次扫描将自动重建');
+      toast('STRM、资源记录及对应空文件夹已删除，下次扫描将自动重建');
       await Promise.all([loadResources(), loadOrganizerRecords(), loadStatus()]);
     } catch (err) { toast(err.message, true); }
     finally { btn.disabled = false; }

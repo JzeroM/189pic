@@ -304,7 +304,21 @@
     return `<div class="link-invalid-warning">⚠ 分享链接已失效：${esc(t.linkInvalidReason || '请更换链接')} <button type="button" class="btn small danger" data-share-action="edit" data-id="${t.id}">编辑更换链接</button></div>`;
   }
   function cleanupLabel(s) {
-    return ({ pending: '待清理', running: '清理中', success: '已清理', blocked: '校验阻塞', failed: '清理失败', cancelled: '已取消' }[s] || s || '');
+    return ({ pending: '待清理', running: '清理中', success: '已清理', blocked: '校验阻塞', failed: '清理失败', cancelled: '已取消', reported: '已上报', not_linked: '未关联传输任务' }[s] || s || '');
+  }
+  function archiveCleanupText(d) {
+    const status = d && d.cleanupStatus;
+    if (!status) return '—';
+    let text = cleanupLabel(status);
+    if (status === 'success') {
+      const parts = [];
+      if (d.cleanupDeletedFiles) parts.push(`${d.cleanupDeletedFiles} 个文件`);
+      if (d.cleanupDeletedDirs) parts.push(`${d.cleanupDeletedDirs} 个目录`);
+      if (parts.length) text += `（删除 ${parts.join(' / ')}）`;
+    } else if (d.cleanupError) {
+      text += `：${d.cleanupError}`;
+    }
+    return text;
   }
   function cleanupSummary(t) {
     if (!t.gateMatched) return '';
@@ -414,7 +428,7 @@
           <td>${s.completionType === 'manual' ? '手动标记' : '自动完成'}</td>
           <td>${esc(p.label || '')}</td>
           <td>${(d.files || []).length}</td>
-          <td>${esc(d.cleanupStatus || '')}</td>
+          <td>${esc(archiveCleanupText(d))}</td>
           <td><button class="btn small ghost" data-snapshot-open="${s.id}">查看 / 导出</button></td>
         </tr>`; }).join('')}</tbody></table></div>`;
       return;
@@ -429,7 +443,7 @@
           <div class="muted small share-ellipsis">${esc(tm.title || '')}${tm.year ? ' (' + tm.year + ')' : ''} · ${s.completionType === 'manual' ? '手动完成' : '自动完成'}</div>
           <div class="progress-label ${cls}">${esc(p.label || '')}</div>
           ${p.total ? `<div class="progress season complete"><i style="width:100%"></i></div>` : ''}
-          <div class="muted small share-ellipsis">完成时间：${fmtTime(s.completedAt)} · 已转存 ${(d.files || []).length} 个文件 · 清理状态：${esc(d.cleanupStatus || '—')}</div>
+          <div class="muted small share-ellipsis">完成时间：${fmtTime(s.completedAt)} · 已转存 ${(d.files || []).length} 个文件 · 清理状态：${esc(archiveCleanupText(d))}</div>
         </div>
       </div>`; }).join('')}</div>`;
   }
@@ -1627,7 +1641,7 @@
       const files = (d.files || []).map(f => `<tr><td>S${String(f.season || 0).padStart(2, '0')}E${String(f.episode || 0).padStart(2, '0')}</td><td>${esc(f.fileName || '')}</td><td>${esc(f.savedName || '')}</td><td>${esc(f.targetPath || '')}</td><td class="num">${fmtBytes(f.size || 0)}</td><td>${fmtTime(f.savedAt)}</td></tr>`).join('');
       $('#snapshotBody').innerHTML = `
         <div class="card" style="margin-bottom:10px">
-          <div class="muted small">完成时间：${fmtTime(snap.completedAt)} · ${snap.completionType === 'manual' ? '手动完成' : '自动完成'} · 清理状态：${esc(d.cleanupStatus || '—')}</div>
+          <div class="muted small">完成时间：${fmtTime(snap.completedAt)} · ${snap.completionType === 'manual' ? '手动完成' : '自动完成'} · 清理状态：${esc(archiveCleanupText(d))}</div>
           <div style="margin-top:6px"><b>${esc(tm.title || snap.taskName || '')}</b> ${tm.year ? '(' + tm.year + ')' : ''} · ${tm.mediaType === 'tv' ? '剧集' : (tm.mediaType === 'movie' ? '电影' : '未匹配 TMDB')} ${seasons ? '· ' + esc(seasons) : ''}</div>
           <div class="muted small">保存目录：${esc(d.savePath || '')} · 分享：${esc(d.shareUrl || '')}</div>
           <div style="margin-top:6px"><b>${esc(p.label || '')}</b></div>

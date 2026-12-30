@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=5">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -104,7 +104,7 @@
     </section>
 
     <section id="tab-resources" class="tab-panel">
-      <div class="section-head"><div><h2>资源 / STRM</h2><p class="muted">仅支持删除 STRM（不删除天翼 CAS）；删除后同步清理整理记录、硬链接和空目录，下次扫描会自动重建 STRM 并重新整理</p></div><button id="reloadResourcesBtn" class="btn ghost" type="button">刷新</button></div>
+      <div class="section-head"><div><h2>资源 / STRM</h2><p class="muted">仅支持删除 STRM（不删除天翼 CAS）；删除后同步清理资源记录、对应空文件夹、整理记录、硬链接和空整理目录，下次扫描会自动重建 STRM 并重新整理</p></div><button id="reloadResourcesBtn" class="btn ghost" type="button">刷新</button></div>
       <div class="card">
         <div class="organize-toolbar">
           <input id="resSearch" placeholder="搜索资源名/原文件名/整理后文件名/分类">
@@ -286,6 +286,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=4"></script>
+<script src="/app.js?v=5"></script>
 </body>
 </html>

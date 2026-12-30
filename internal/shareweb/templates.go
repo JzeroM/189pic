@@ -285,22 +285,26 @@ func parseSnapshot(snap store.FollowSnapshot) snapshotView {
 // shareSnapshotData mirrors share.SnapshotData for JSON responses without
 // importing share's internal types into the store layer.
 type shareSnapshotData struct {
-	TaskID         int64            `json:"taskId"`
-	TaskName       string           `json:"taskName"`
-	CompletedAt    int64            `json:"completedAt"`
-	CompletionType string           `json:"completionType"`
-	ShareURL       string           `json:"shareUrl"`
-	SavePath       string           `json:"savePath"`
-	Extensions     string           `json:"extensions"`
-	TemplateID     int64            `json:"templateId,omitempty"`
-	RenamePattern  string           `json:"renamePattern,omitempty"`
-	RenameTemplate string           `json:"renameTemplate,omitempty"`
-	SelectedItems  []map[string]any `json:"selectedItems,omitempty"`
-	TMDB           map[string]any   `json:"tmdb,omitempty"`
-	Progress       map[string]any   `json:"progress"`
-	Files          []map[string]any `json:"files"`
-	CleanupStatus  string           `json:"cleanupStatus"`
-	TransferJobID  int64            `json:"transferJobId,omitempty"`
+	TaskID              int64            `json:"taskId"`
+	TaskName            string           `json:"taskName"`
+	CompletedAt         int64            `json:"completedAt"`
+	CompletionType      string           `json:"completionType"`
+	ShareURL            string           `json:"shareUrl"`
+	SavePath            string           `json:"savePath"`
+	Extensions          string           `json:"extensions"`
+	TemplateID          int64            `json:"templateId,omitempty"`
+	RenamePattern       string           `json:"renamePattern,omitempty"`
+	RenameTemplate      string           `json:"renameTemplate,omitempty"`
+	SelectedItems       []map[string]any `json:"selectedItems,omitempty"`
+	TMDB                map[string]any   `json:"tmdb,omitempty"`
+	Progress            map[string]any   `json:"progress"`
+	Files               []map[string]any `json:"files"`
+	CleanupStatus       string           `json:"cleanupStatus"`
+	CleanupDeletedFiles int              `json:"cleanupDeletedFiles,omitempty"`
+	CleanupDeletedDirs  int              `json:"cleanupDeletedDirs,omitempty"`
+	CleanupError        string           `json:"cleanupError,omitempty"`
+	ArchivedAt          int64            `json:"archivedAt,omitempty"`
+	TransferJobID       int64            `json:"transferJobId,omitempty"`
 }
 
 func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) {

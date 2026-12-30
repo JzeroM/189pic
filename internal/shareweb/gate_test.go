@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/JzeroM/189pic/internal/logx"
 	"github.com/JzeroM/189pic/internal/store"
 )
 
@@ -18,6 +20,7 @@ type fakeGateNode struct {
 	mu           sync.Mutex
 	jobs         []map[string]any
 	casByPath    map[string]int
+	videosByPath map[string]int
 	cleanupBody  map[string]any
 	cleanupCalls int
 	block        bool
@@ -25,7 +28,7 @@ type fakeGateNode struct {
 
 func newFakeGateNode(t *testing.T, jobs []map[string]any) (*fakeGateNode, *httptest.Server) {
 	t.Helper()
-	f := &fakeGateNode{jobs: jobs, casByPath: map[string]int{}}
+	f := &fakeGateNode{jobs: jobs, casByPath: map[string]int{}, videosByPath: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/integration/v1/jobs", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
@@ -46,8 +49,16 @@ func newFakeGateNode(t *testing.T, jobs []map[string]any) (*fakeGateNode, *httpt
 			_, _ = fmt.Sscan(r.URL.Query().Get("expectedEpisodes"), &exp)
 			f.mu.Lock()
 			done := f.casByPath[sp]
+			videos := exp
+			if v := f.videosByPath[sp]; v > 0 {
+				videos = v
+			}
 			f.mu.Unlock()
-			out := map[string]any{"exists": true, "videos": exp, "casDone": done, "casMissing": exp - done, "ready": exp > 0 && done == exp}
+			missing := videos - done
+			if missing < 0 {
+				missing = 0
+			}
+			out := map[string]any{"exists": true, "videos": videos, "casDone": done, "casMissing": missing, "ready": videos > 0 && done >= videos}
 			_ = json.NewEncoder(w).Encode(out)
 		case strings.HasSuffix(r.URL.Path, "/cleanup-source"):
 			var body map[string]any
@@ -156,6 +167,7 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 	}
 	// Complete season and reconcile -> cleanup task created and executed.
 	ctrl.casByPath["/cas/怪奇物语/season 1"] = 2
+	_, _ = st.AddFollowSnapshot(shareID, "追更任务", "auto", fmt.Sprintf(`{"taskId":%d,"taskName":"追更任务","cleanupStatus":"reported"}`, shareID))
 	srv.reconcileShareCleanups(shareID, false)
 	tasks, _ := st.SourceCleanupTasksForShare(shareID)
 	if len(tasks) != 1 {
@@ -171,20 +183,41 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 	if body["force"] != false || body["expectedEpisodes"].(float64) != 2 || body["sourcePath"] != "/cas/怪奇物语/season 1" {
 		t.Fatalf("cleanup request = %+v", body)
 	}
-	// After success the CAS progress remains complete (full total).
+	// After success the gate-matched follow task is auto-archived and hidden
+	// from the active list, while its snapshot and cleanup logs are preserved.
 	req = httptest.NewRequest("GET", "/api/shares", nil)
 	req.AddCookie(ck)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
-	if list[0]["cleanupStatus"] != "success" {
-		t.Fatalf("after cleanup local view = %v", list[0])
+	if len(list) != 0 {
+		t.Fatalf("archived task should leave active share list: %v", list)
 	}
-	status = fetchGateStatus(t, handler, ck, shareID)
-	if status["casComplete"] != true || status["casHave"].(float64) != 2 {
-		t.Fatalf("after cleanup gate status = %v", status)
+	archivedTask, _ := st.ShareTask(shareID)
+	if archivedTask == nil || archivedTask.ArchivedAt == 0 {
+		t.Fatalf("task not archived: %+v", archivedTask)
 	}
-	// New saved files after a successful cleanup reschedule the season task.
+	req = httptest.NewRequest("GET", "/api/snapshots", nil)
+	req.AddCookie(ck)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshots = %d %s", rec.Code, rec.Body.String())
+	}
+	var snaps []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &snaps); err != nil || len(snaps) != 1 {
+		t.Fatalf("archive snapshots = %v err=%v", snaps, err)
+	}
+	snapData, _ := snaps[0]["data"].(map[string]any)
+	if int64(snaps[0]["taskId"].(float64)) != shareID || snapData["cleanupStatus"] != "success" ||
+		snapData["cleanupDeletedFiles"].(float64) != 2 || snapData["cleanupDeletedDirs"].(float64) != 1 {
+		t.Fatalf("archive snapshot data = %v", snaps[0])
+	}
+	tasks, _ = st.SourceCleanupTasksForShare(shareID)
+	if len(tasks) != 1 || tasks[0].Status != "success" {
+		t.Fatalf("cleanup logs must be retained after archive: %+v", tasks)
+	}
+	// Archived tasks are no longer reconciled even if new saved records exist.
 	if err := st.AddShareSaved(store.ShareSaved{
 		TaskID: shareID, SrcFID: "F3", SrcPath: "/E03.mkv", DstPath: "/cas/怪奇物语/season 1/E03.mkv",
 		FileName: "E03.mkv", SavedName: "E03.mkv", Size: 10, Season: 1, Episode: 3, SavedAt: time.Now().Unix() + 100,
@@ -195,8 +228,267 @@ func TestGateAutoMatchCASProgressAndPerSeasonCleanup(t *testing.T) {
 	ctrl.mu.Lock()
 	calls := ctrl.cleanupCalls
 	ctrl.mu.Unlock()
-	if calls != 2 {
-		t.Fatalf("cleanup calls after new saved content = %d, want 2", calls)
+	if calls != 1 {
+		t.Fatalf("archived task should not trigger more cleanup: calls=%d", calls)
+	}
+}
+
+func TestGateCASCompleteCleanupIgnoresSavedProgressAndArchives(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 10, "name": "门控任务", "kind": "quark", "sourcePath": "/cas", "externalGate": true, "deleteSource": true},
+	})
+	ctrl.casByPath["/cas/show/Season 01"] = 2
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Only episode 1 is saved locally (progress 1/2), but gate CAS progress is 100%.
+	shareID := seedGateShare(t, st, "/cas/show/Season 01", 7,
+		[]store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 2}},
+		[]store.ShareSaved{{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/show/Season 01/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1}})
+	srv.reconcileShareCleanups(shareID, false)
+	tasks, _ := st.SourceCleanupTasksForShare(shareID)
+	if len(tasks) != 1 {
+		t.Fatalf("cleanup tasks = %+v", tasks)
+	}
+	tk := tasks[0]
+	if tk.Status != "success" || tk.ExpectedEpisodes != 2 || tk.Force || tk.DeletedFiles != 2 || tk.DeletedDirs != 1 {
+		t.Fatalf("cleanup task = %+v", tk)
+	}
+	ctrl.mu.Lock()
+	body := ctrl.cleanupBody
+	ctrl.mu.Unlock()
+	if body["force"] != false || body["expectedEpisodes"].(float64) != 2 {
+		t.Fatalf("cleanup body = %+v", body)
+	}
+	archived, _ := st.ShareTask(shareID)
+	if archived == nil || archived.ArchivedAt == 0 {
+		t.Fatalf("task should be auto-archived after cleanup success: %+v", archived)
+	}
+	req := httptest.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var active []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &active)
+	if len(active) != 0 {
+		t.Fatalf("archived task still in active list: %v", active)
+	}
+	req = httptest.NewRequest("GET", "/api/snapshots", nil)
+	req.AddCookie(ck)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var snaps []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &snaps); err != nil || len(snaps) != 1 {
+		t.Fatalf("snapshots = %v err=%v", snaps, err)
+	}
+	data, _ := snaps[0]["data"].(map[string]any)
+	prog, _ := data["progress"].(map[string]any)
+	if data["cleanupStatus"] != "success" || data["cleanupDeletedFiles"].(float64) != 2 || data["cleanupDeletedDirs"].(float64) != 1 || prog["complete"] != false {
+		t.Fatalf("archive snapshot = %v", snaps[0])
+	}
+}
+
+func TestGateMovieAndFilesAutoCleanupArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mediaType string
+		savePath  string
+		srcPath   string
+		dstPath   string
+		videos    int
+		casDone   int
+		expected  int
+	}{
+		{name: "movie", mediaType: "movie", savePath: "/movies/Test (2024)", srcPath: "/Test.mkv", dstPath: "/movies/Test (2024)/Test.mkv", videos: 1, casDone: 1, expected: 1},
+		{name: "files", mediaType: "", savePath: "/files/show", srcPath: "/E01.mkv", dstPath: "/files/show/E01.mkv", videos: 2, casDone: 2, expected: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, _, _ := newTestShareServer(t)
+			ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+				{"id": 21, "name": "门控任务", "kind": "quark", "sourcePath": "/" + strings.Split(strings.TrimPrefix(tc.savePath, "/"), "/")[0], "externalGate": true, "deleteSource": true},
+			})
+			ctrl.casByPath[tc.savePath] = tc.casDone
+			ctrl.videosByPath[tc.savePath] = tc.videos
+			if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			shareID, err := st.SaveShareTask(&store.ShareTask{
+				Name: "追更任务", ShareURL: "https://pan.quark.cn/s/abc", SavePath: tc.savePath,
+				Extensions: "mkv", IntervalMinutes: 30, Enabled: false, MaxUpdateDays: 7,
+				TmdbID: 100, TmdbMediaType: tc.mediaType, TmdbTitle: "测试",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AddShareSaved(store.ShareSaved{
+				TaskID: shareID, SrcFID: "F1", SrcPath: tc.srcPath, DstPath: tc.dstPath,
+				FileName: "Test.mkv", SavedName: "Test.mkv", Size: 10,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			srv.reconcileShareCleanups(shareID, false)
+			tasks, _ := st.SourceCleanupTasksForShare(shareID)
+			if len(tasks) != 1 || tasks[0].Status != "success" || tasks[0].ExpectedEpisodes != tc.expected || tasks[0].Season != 0 {
+				t.Fatalf("cleanup tasks = %+v", tasks)
+			}
+			task, _ := st.ShareTask(shareID)
+			if task == nil || task.ArchivedAt == 0 {
+				t.Fatalf("task not archived: %+v", task)
+			}
+		})
+	}
+}
+
+func TestGateBlockedCleanupDoesNotArchive(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 31, "name": "门控任务", "kind": "quark", "sourcePath": "/cas", "externalGate": true, "deleteSource": true},
+	})
+	ctrl.block = true
+	ctrl.casByPath["/cas/show"] = 1
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	shareID := seedGateShare(t, st, "/cas/show", 7,
+		[]store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 1}},
+		[]store.ShareSaved{{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/show/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1}})
+	srv.reconcileShareCleanups(shareID, false)
+	tasks, _ := st.SourceCleanupTasksForShare(shareID)
+	if len(tasks) != 1 || tasks[0].Status != "blocked" {
+		t.Fatalf("cleanup tasks = %+v", tasks)
+	}
+	task, _ := st.ShareTask(shareID)
+	if task == nil || task.ArchivedAt != 0 {
+		t.Fatalf("blocked cleanup must not archive task: %+v", task)
+	}
+	req := httptest.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) != 1 || list[0]["cleanupStatus"] != "blocked" || list[0]["cleanupError"] == "" {
+		t.Fatalf("active card after blocked cleanup = %v", list)
+	}
+}
+
+func TestGateRunningCleanupRecoveryRetriesAndArchives(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 41, "name": "门控任务", "kind": "quark", "sourcePath": "/cas", "externalGate": true, "deleteSource": true},
+	})
+	ctrl.casByPath["/cas/show"] = 1
+	nodeID, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareID := seedGateShare(t, st, "/cas/show", 7,
+		[]store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 1}},
+		[]store.ShareSaved{{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/show/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1}})
+	taskID, err := st.EnsureSourceCleanupTask(&store.SourceCleanupTask{
+		ShareTaskID: shareID, NodeID: nodeID, JobID: 41, JobName: "门控任务", Season: 1,
+		SourcePath: "/cas/show", ExpectedEpisodes: 1,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkSourceCleanupTaskRunning(taskID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate workbench restart: startup recovery turns running back to pending.
+	recovered, err := st.RecoverStaleSourceCleanupTasks(0, "上次清理中断，已自动恢复重试")
+	if err != nil || recovered != 1 {
+		t.Fatalf("recovered = %d err=%v", recovered, err)
+	}
+	cur, _ := st.SourceCleanupTask(taskID)
+	if cur == nil || cur.Status != "pending" || !strings.Contains(cur.Error, "恢复重试") {
+		t.Fatalf("recovered task = %+v", cur)
+	}
+	srv.reconcileShareCleanups(shareID, false)
+	tasks, _ := st.SourceCleanupTasksForShare(shareID)
+	if len(tasks) != 1 || tasks[0].Status != "success" || tasks[0].DeletedFiles != 2 {
+		t.Fatalf("retried cleanup task = %+v", tasks)
+	}
+	task, _ := st.ShareTask(shareID)
+	if task == nil || task.ArchivedAt == 0 {
+		t.Fatalf("task should archive after recovered cleanup success: %+v", task)
+	}
+	req := httptest.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) != 0 {
+		t.Fatalf("archived recovered task still active: %v", list)
+	}
+}
+
+func TestNewServerRecoversInterruptedRunningCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	shareID, err := st.SaveShareTask(&store.ShareTask{Name: "追更", ShareURL: "https://pan.quark.cn/s/x", SavePath: "/cas/show", IntervalMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, err := st.EnsureSourceCleanupTask(&store.SourceCleanupTask{
+		ShareTaskID: shareID, NodeID: 1, JobID: 2, JobName: "j", Season: 1, SourcePath: "/cas/show", ExpectedEpisodes: 2,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkSourceCleanupTaskRunning(taskID); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := logx.New(filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(logs.Close)
+	srv := New(st, logs)
+	if srv == nil {
+		t.Fatal("server not created")
+	}
+	task, _ := st.SourceCleanupTask(taskID)
+	if task == nil || task.Status != "pending" || !strings.Contains(task.Error, "恢复重试") {
+		t.Fatalf("startup did not recover running cleanup: %+v", task)
+	}
+}
+
+func TestGateOrdinaryFollowTaskNotAutoArchived(t *testing.T) {
+	srv, st, handler, ck := newTestShareServer(t)
+	ctrl, ctrlSrv := newFakeGateNode(t, []map[string]any{
+		{"id": 51, "name": "普通任务", "kind": "quark", "sourcePath": "/cas", "externalGate": false, "deleteSource": true},
+	})
+	ctrl.casByPath["/cas/show"] = 1
+	if _, err := st.SaveTransferNode(&store.TransferNode{Name: "节点A", URL: ctrlSrv.URL, Token: "tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	shareID := seedGateShare(t, st, "/cas/show", 7,
+		[]store.TmdbSeason{{SeasonNumber: 1, EpisodeCount: 1}},
+		[]store.ShareSaved{{SrcFID: "F1", SrcPath: "/E01.mkv", DstPath: "/cas/show/E01.mkv", FileName: "E01.mkv", SavedName: "E01.mkv", Size: 10, Season: 1, Episode: 1}})
+	srv.reconcileShareCleanups(shareID, false)
+	tasks, _ := st.SourceCleanupTasksForShare(shareID)
+	if len(tasks) != 0 {
+		t.Fatalf("non-gate task should not create cleanup tasks: %+v", tasks)
+	}
+	task, _ := st.ShareTask(shareID)
+	if task == nil || task.ArchivedAt != 0 {
+		t.Fatalf("ordinary follow task must stay active: %+v", task)
+	}
+	req := httptest.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) != 1 || int64(list[0]["id"].(float64)) != shareID {
+		t.Fatalf("ordinary follow card should remain: %v", list)
 	}
 }
 

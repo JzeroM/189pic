@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -365,10 +366,10 @@ func (p *PlaybackService) RecheckBlocked(ctx context.Context, token string) erro
 	return nil
 }
 
-// DeleteSTRM removes the original STRM, its organize record/queue entry and
-// its organized hardlink (plus empty organize directories). CAS data,
-// resource metadata, blocked archive rows and manual TMDB overrides remain;
-// the resource is marked strm_missing so the next scan rebuilds and re-organizes.
+// DeleteSTRM removes the original STRM, its STRM folder chain (when empty),
+// the resource/STRM row, organize record/queue and organized hardlink. CAS
+// data and the CAS-keyed manual TMDB override remain so the next scan treats
+// the CAS as new, rebuilds the STRM and re-organizes with the manual match.
 func (p *PlaybackService) DeleteSTRM(token string) error {
 	token = strings.TrimSpace(token)
 	res, err := p.st.ResourceByToken(token)
@@ -386,6 +387,19 @@ func (p *PlaybackService) DeleteSTRM(token string) error {
 	if err != nil {
 		return err
 	}
+	// Preserve legacy token-only manual match in the stable CAS identity table
+	// before removing the resource row.
+	if ov, _ := p.st.ResourceOverride(token); ov != nil {
+		if ov.AccountID == 0 {
+			ov.AccountID = res.AccountID
+		}
+		if ov.CASID == "" {
+			ov.CASID = res.CASID
+		}
+		if err := p.st.SaveResourceOverride(*ov); err != nil {
+			return fmt.Errorf("保存手动 TMDB 匹配失败: %w", err)
+		}
+	}
 	org := p.organizer
 	if org == nil {
 		org = NewOrganizer(p.st, nil)
@@ -396,8 +410,9 @@ func (p *PlaybackService) DeleteSTRM(token string) error {
 	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("删除 STRM 失败: %w", err)
 	}
-	if err := p.st.DeleteOrganizeForSTRM(token); err != nil {
-		return fmt.Errorf("清理整理记录失败: %w", err)
+	cleanupEmptyDirs(cfg.STRMDir, filepath.Dir(full))
+	if err := p.st.DeleteResourceForSTRM(token); err != nil {
+		return fmt.Errorf("清理资源记录失败: %w", err)
 	}
 	p.clearURL(token)
 	return nil

@@ -137,7 +137,7 @@ func (m *Manager) ReloadScheduler() {
 	m.cron = c
 	m.mu.Unlock()
 	for _, t := range tasks {
-		if !t.Enabled {
+		if !t.Enabled || t.ArchivedAt > 0 {
 			continue
 		}
 		id := t.ID
@@ -223,6 +223,9 @@ func (m *Manager) StartAsync(id int64) error {
 	if err != nil {
 		return errors.New("追更任务不存在")
 	}
+	if task.ArchivedAt > 0 {
+		return errors.New("追更任务已归档")
+	}
 	m.mu.Lock()
 	if _, ok := m.running[id]; ok {
 		m.mu.Unlock()
@@ -262,6 +265,9 @@ func (m *Manager) CheckNow(ctx context.Context, id int64) (Result, error) {
 	task, err := m.st.ShareTask(id)
 	if err != nil {
 		return Result{}, errors.New("追更任务不存在")
+	}
+	if task.ArchivedAt > 0 {
+		return Result{}, errors.New("追更任务已归档")
 	}
 	m.mu.Lock()
 	if _, ok := m.running[id]; ok {
@@ -400,8 +406,9 @@ type plannedFile struct {
 	relDir  string // target directory relative to task SavePath
 }
 
-// renameInfoForTask resolves {title}/{original_title}: TMDB title overrides
-// task name; task name overrides parsed title; parsed title is the fallback.
+// renameInfoForTask resolves {title}/{original_title}/{year}: TMDB title and
+// year override task name and filename/folder parsed values; task name and
+// parsed values are fallbacks. IgnoreYear suppresses all year outputs.
 func renameInfoForTask(t *store.ShareTask, info media.Info) media.Info {
 	out := info
 	if t == nil {
@@ -409,6 +416,8 @@ func renameInfoForTask(t *store.ShareTask, info media.Info) media.Info {
 	}
 	if t.IgnoreYear {
 		out.Year = 0
+	} else if t.TmdbYear > 0 {
+		out.Year = t.TmdbYear
 	}
 	if t.TmdbID > 0 && strings.TrimSpace(t.TmdbTitle) != "" {
 		out.Title = strings.TrimSpace(t.TmdbTitle)

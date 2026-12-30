@@ -140,6 +140,13 @@ CREATE TABLE IF NOT EXISTS resource_overrides (
   payload TEXT NOT NULL,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS resource_identity_overrides (
+  account_id INTEGER NOT NULL,
+  cas_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(account_id, cas_id)
+);
 CREATE INDEX IF NOT EXISTS idx_organize_records_status ON organize_records(status);
 CREATE INDEX IF NOT EXISTS idx_organize_records_category ON organize_records(category);
 CREATE INDEX IF NOT EXISTS idx_organize_records_updated ON organize_records(updated_at);
@@ -223,6 +230,12 @@ func (s *Store) DeleteResourceAndBlocked(token string) error {
 		return err
 	}
 	defer tx.Rollback()
+	var accountID int64
+	var casID string
+	_ = tx.QueryRow(`SELECT account_id,cas_id FROM resources WHERE token=?`, token).Scan(&accountID, &casID)
+	if casID == "" {
+		_ = tx.QueryRow(`SELECT account_id,cas_id FROM blocked WHERE token=?`, token).Scan(&accountID, &casID)
+	}
 	if _, err := tx.Exec(`DELETE FROM blocked WHERE token=?`, token); err != nil {
 		return err
 	}
@@ -237,6 +250,11 @@ func (s *Store) DeleteResourceAndBlocked(token string) error {
 	}
 	if _, err := tx.Exec(`DELETE FROM resource_overrides WHERE token=?`, token); err != nil {
 		return err
+	}
+	if accountID > 0 && casID != "" {
+		if _, err := tx.Exec(`DELETE FROM resource_identity_overrides WHERE account_id=? AND cas_id=?`, accountID, casID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -605,7 +623,8 @@ func (s *Store) EnqueueUnorganized(reason string) int {
 }
 
 // SaveResourceOverride stores manual TMDB selection independently from the
-// organize record so deleting a STRM retains the user's TMDB choice.
+// organize record. It keeps both a token override and a stable CAS identity
+// override so deleting/re-scanning a STRM retains the user's TMDB choice.
 func (s *Store) SaveResourceOverride(rec OrganizeRecord) error {
 	copy := rec
 	copy.TargetDir, copy.TargetName, copy.TargetRel = "", "", ""
@@ -615,10 +634,25 @@ func (s *Store) SaveResourceOverride(rec OrganizeRecord) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO resource_overrides(token,payload,updated_at) VALUES(?,?,?)
+	now := time.Now().Unix()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO resource_overrides(token,payload,updated_at) VALUES(?,?,?)
 		ON CONFLICT(token) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`,
-		rec.Token, string(b), time.Now().Unix())
-	return err
+		rec.Token, string(b), now); err != nil {
+		return err
+	}
+	if rec.AccountID > 0 && strings.TrimSpace(rec.CASID) != "" {
+		if _, err := tx.Exec(`INSERT INTO resource_identity_overrides(account_id,cas_id,payload,updated_at) VALUES(?,?,?,?)
+			ON CONFLICT(account_id,cas_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`,
+			rec.AccountID, rec.CASID, string(b), now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ResourceOverride(token string) (*OrganizeRecord, error) {
@@ -630,19 +664,42 @@ func (s *Store) ResourceOverride(token string) (*OrganizeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeResourceOverride(raw), nil
+}
+
+func (s *Store) ResourceIdentityOverride(accountID int64, casID string) (*OrganizeRecord, error) {
+	if accountID <= 0 || strings.TrimSpace(casID) == "" {
+		return nil, nil
+	}
+	var raw string
+	err := s.db.QueryRow(`SELECT payload FROM resource_identity_overrides WHERE account_id=? AND cas_id=?`, accountID, casID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeResourceOverride(raw), nil
+}
+
+func decodeResourceOverride(raw string) *OrganizeRecord {
 	var rec OrganizeRecord
 	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
-		return nil, nil
+		return nil
 	}
 	rec.ManualOverride = true
 	if rec.MatchSource == "" {
 		rec.MatchSource = "manual"
 	}
-	return &rec, nil
+	return &rec
 }
 
 func (s *Store) DeleteResourceOverride(token string) {
 	_, _ = s.db.Exec(`DELETE FROM resource_overrides WHERE token=?`, token)
+}
+
+func (s *Store) DeleteResourceIdentityOverride(accountID int64, casID string) {
+	_, _ = s.db.Exec(`DELETE FROM resource_identity_overrides WHERE account_id=? AND cas_id=?`, accountID, casID)
 }
 
 // ClearLegacySTRMDeleted clears the old permanent manual STRM deletion flag
@@ -670,10 +727,10 @@ func (s *Store) ClearLegacySTRMDeleted() []string {
 	return tokens
 }
 
-// DeleteOrganizeForSTRM removes organize records and queue entries and marks
-// the resource as waiting for scan rebuild. CAS, resource metadata, blocked
-// archive rows and resource-level manual TMDB overrides are preserved.
-func (s *Store) DeleteOrganizeForSTRM(token string) error {
+// DeleteResourceForSTRM removes the resource row together with its organize
+// state after the STRM and its empty folders were deleted. CAS data and the
+// stable CAS-keyed manual TMDB override remain so the next scan rebuilds it.
+func (s *Store) DeleteResourceForSTRM(token string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -685,8 +742,10 @@ func (s *Store) DeleteOrganizeForSTRM(token string) error {
 	if _, err := tx.Exec(`DELETE FROM organize_records WHERE token=?`, token); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE resources SET status=CASE WHEN status IN ('invalid','cas_deleted') THEN status ELSE 'strm_missing' END,
-		strm_manual_deleted=0, updated_at=? WHERE token=?`, time.Now().Unix(), token); err != nil {
+	if _, err := tx.Exec(`DELETE FROM resource_overrides WHERE token=?`, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM resources WHERE token=?`, token); err != nil {
 		return err
 	}
 	return tx.Commit()

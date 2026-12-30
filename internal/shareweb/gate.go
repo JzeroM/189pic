@@ -139,28 +139,11 @@ func matchGateJobs(t *store.ShareTask, jobs []gateJob) []gateJob {
 	return out
 }
 
-// seasonTargetPath derives the saved directory for a season from saved file
-// records (deepest unique/common directory). Falls back to SavePath only when
-// there is no saved record for the season.
-func seasonTargetPath(t *store.ShareTask, saved []store.ShareSaved, season int) (string, bool) {
+// targetPathFromSavedDirs derives the saved directory from a set of saved
+// file directories (deepest unique/common directory), falling back to SavePath.
+func targetPathFromSavedDirs(t *store.ShareTask, dirs map[string]bool) (string, bool) {
 	if t == nil {
 		return "", false
-	}
-	dirs := map[string]bool{}
-	for _, r := range saved {
-		sn := r.Season
-		if sn == 0 {
-			// Best effort filename parse for older records.
-			if ps, _ := seasonEpisodeName(r.FileName); ps != 0 {
-				sn = ps
-			}
-		}
-		if sn != season {
-			continue
-		}
-		if r.DstPath != "" {
-			dirs[cleanGatePath(path.Dir(r.DstPath))] = true
-		}
 	}
 	if len(dirs) == 1 {
 		for d := range dirs {
@@ -168,7 +151,7 @@ func seasonTargetPath(t *store.ShareTask, saved []store.ShareSaved, season int) 
 		}
 	}
 	if len(dirs) > 1 {
-		// Common ancestor of all saved dirs for this season.
+		// Common ancestor of all saved dirs.
 		var paths [][]string
 		for d := range dirs {
 			paths = append(paths, strings.Split(strings.Trim(d, "/"), "/"))
@@ -194,6 +177,46 @@ func seasonTargetPath(t *store.ShareTask, saved []store.ShareSaved, season int) 
 		return save, true
 	}
 	return "", false
+}
+
+// seasonTargetPath derives the saved directory for a season from saved file
+// records. Falls back to SavePath only when there is no saved record for the season.
+func seasonTargetPath(t *store.ShareTask, saved []store.ShareSaved, season int) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	dirs := map[string]bool{}
+	for _, r := range saved {
+		sn := r.Season
+		if sn == 0 {
+			// Best effort filename parse for older records.
+			if ps, _ := seasonEpisodeName(r.FileName); ps != 0 {
+				sn = ps
+			}
+		}
+		if sn != season {
+			continue
+		}
+		if r.DstPath != "" {
+			dirs[cleanGatePath(path.Dir(r.DstPath))] = true
+		}
+	}
+	return targetPathFromSavedDirs(t, dirs)
+}
+
+// allSavedTargetPath derives the saved directory across all saved records
+// (used for movie / files-mode gate cleanup).
+func allSavedTargetPath(t *store.ShareTask, saved []store.ShareSaved) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	dirs := map[string]bool{}
+	for _, r := range saved {
+		if r.DstPath != "" {
+			dirs[cleanGatePath(path.Dir(r.DstPath))] = true
+		}
+	}
+	return targetPathFromSavedDirs(t, dirs)
 }
 
 func seasonEpisodeName(name string) (int, int) {
@@ -357,6 +380,108 @@ func (s *Server) buildShareGateStatus(ctx context.Context, t *store.ShareTask, s
 	return st
 }
 
+const cleanupRunningStaleAfter = 15 * time.Minute
+
+type cleanupTarget struct {
+	Job        gateJob
+	Season     int
+	SourcePath string
+	Expected   int
+}
+
+func cleanupTargetKey(nodeID, jobID int64, season int, sourcePath string) string {
+	return fmt.Sprintf("%d|%d|%d|%s", nodeID, jobID, season, cleanGatePath(sourcePath))
+}
+
+func cleanupSeasonsForTask(t *store.ShareTask, prog share.Progress) []share.SeasonProgress {
+	if t == nil || prog.Mode != "tv" {
+		return nil
+	}
+	if len(prog.Seasons) > 0 {
+		return prog.Seasons
+	}
+	var out []share.SeasonProgress
+	for _, s := range t.TmdbSeasons {
+		if s.EpisodeCount > 0 {
+			out = append(out, share.SeasonProgress{Season: s.SeasonNumber, Total: s.EpisodeCount})
+		}
+	}
+	if len(out) == 0 && t.TmdbTotalEpisodes > 0 {
+		sn := t.TmdbSeason
+		if sn < 0 {
+			sn = 0
+		}
+		out = append(out, share.SeasonProgress{Season: sn, Total: t.TmdbTotalEpisodes})
+	}
+	return out
+}
+
+// expectedCleanupTargets describes every gate cleanup target required before a
+// follow task can be archived. For manual complete tasks one force target per
+// matched gate job covers the whole SavePath.
+func expectedCleanupTargets(t *store.ShareTask, saved []store.ShareSaved, prog share.Progress, matched []gateJob, manual bool) []cleanupTarget {
+	if t == nil || len(matched) == 0 {
+		return nil
+	}
+	var out []cleanupTarget
+	if manual {
+		src := cleanGatePath(t.SavePath)
+		for _, j := range matched {
+			if gatePathWithin(src, cleanGatePath(j.SourcePath)) {
+				out = append(out, cleanupTarget{Job: j, Season: 0, SourcePath: src, Expected: 0})
+			}
+		}
+		return out
+	}
+	switch prog.Mode {
+	case "tv":
+		seasons := cleanupSeasonsForTask(t, prog)
+		for _, j := range matched {
+			for _, sp := range seasons {
+				if sp.Total <= 0 {
+					continue
+				}
+				target, ok := seasonTargetPath(t, saved, sp.Season)
+				if !ok {
+					target = cleanGatePath(t.SavePath)
+				}
+				if !gatePathWithin(target, cleanGatePath(j.SourcePath)) {
+					continue
+				}
+				out = append(out, cleanupTarget{Job: j, Season: sp.Season, SourcePath: target, Expected: sp.Total})
+			}
+		}
+	case "movie":
+		target, ok := allSavedTargetPath(t, saved)
+		if !ok {
+			target = cleanGatePath(t.SavePath)
+		}
+		for _, j := range matched {
+			if gatePathWithin(target, cleanGatePath(j.SourcePath)) {
+				out = append(out, cleanupTarget{Job: j, Season: 0, SourcePath: target, Expected: 1})
+			}
+		}
+	default:
+		target, ok := allSavedTargetPath(t, saved)
+		if !ok {
+			target = cleanGatePath(t.SavePath)
+		}
+		for _, j := range matched {
+			if gatePathWithin(target, cleanGatePath(j.SourcePath)) {
+				out = append(out, cleanupTarget{Job: j, Season: 0, SourcePath: target, Expected: 0})
+			}
+		}
+	}
+	return out
+}
+
+func cleanupCASProgressComplete(target cleanupTarget, gp gateProgressResp) bool {
+	if target.Expected > 0 {
+		return gp.CASDone >= target.Expected
+	}
+	return gp.Videos > 0 && gp.CASDone >= gp.Videos
+}
+
 // reconcileShareCleanups matches share follow progress to gate jobs and
 // ensures per-season (or manual force) cleanup tasks exist.
 func (s *Server) reconcileShareCleanups(taskID int64, manual bool) {
@@ -367,7 +492,7 @@ func (s *Server) reconcileShareCleanupsEx(taskID int64, manual, reset bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	t, err := s.st.ShareTask(taskID)
-	if err != nil || t == nil {
+	if err != nil || t == nil || t.ArchivedAt > 0 {
 		return
 	}
 	saved, _ := s.st.ShareSavedList(t.ID)
@@ -377,53 +502,44 @@ func (s *Server) reconcileShareCleanupsEx(taskID int64, manual, reset bool) {
 	if len(matched) == 0 {
 		return
 	}
-	if manual {
-		for _, j := range matched {
-			task := &store.SourceCleanupTask{
-				ShareTaskID: t.ID, NodeID: j.Node.ID, JobID: j.ID, JobName: j.Name,
-				Season: 0, SourcePath: cleanGatePath(t.SavePath), ExpectedEpisodes: 0, Force: true,
+	targets := expectedCleanupTargets(t, saved, prog, matched, manual)
+	if len(targets) == 0 {
+		return
+	}
+	existing, _ := s.st.SourceCleanupTasksForShare(t.ID)
+	existingByKey := map[string]store.SourceCleanupTask{}
+	for _, tk := range existing {
+		existingByKey[cleanupTargetKey(tk.NodeID, tk.JobID, tk.Season, tk.SourcePath)] = tk
+	}
+	for _, target := range targets {
+		task := &store.SourceCleanupTask{
+			ShareTaskID: t.ID, NodeID: target.Job.Node.ID, JobID: target.Job.ID, JobName: target.Job.Name,
+			Season: target.Season, SourcePath: target.SourcePath, ExpectedEpisodes: target.Expected,
+		}
+		taskReset := false
+		if manual {
+			task.Force = true
+			task.ExpectedEpisodes = 0
+			task.SourcePath = cleanGatePath(t.SavePath)
+			taskReset = reset
+		} else {
+			gp, ok, _ := fetchGateProgress(ctx, target.Job, target.SourcePath, target.Expected)
+			if !ok || !cleanupCASProgressComplete(target, gp) {
+				continue
 			}
-			_, _ = s.st.EnsureSourceCleanupTask(task, reset)
-		}
-	} else {
-		if len(prog.Seasons) == 0 {
-			return
-		}
-		existing, _ := s.st.SourceCleanupTasksForShare(t.ID)
-		existingByKey := map[string]store.SourceCleanupTask{}
-		for _, tk := range existing {
-			existingByKey[fmt.Sprintf("%d|%d|%d|%s", tk.NodeID, tk.JobID, tk.Season, tk.SourcePath)] = tk
-		}
-		for _, j := range matched {
-			for _, sp := range prog.Seasons {
-				if sp.Total <= 0 || !sp.Complete {
-					continue
-				}
-				target, ok := seasonTargetPath(t, saved, sp.Season)
-				if !ok {
-					target = cleanGatePath(t.SavePath)
-				}
-				if !gatePathWithin(target, cleanGatePath(j.SourcePath)) {
-					continue
-				}
-				task := &store.SourceCleanupTask{
-					ShareTaskID: t.ID, NodeID: j.Node.ID, JobID: j.ID, JobName: j.Name,
-					Season: sp.Season, SourcePath: target, ExpectedEpisodes: sp.Total,
-				}
-				reset := false
-				if old, ok := existingByKey[fmt.Sprintf("%d|%d|%d|%s", j.Node.ID, j.ID, sp.Season, target)]; ok && old.Status == "success" {
-					for _, r := range saved {
-						if r.Season == sp.Season && r.SavedAt > old.UpdatedAt {
-							reset = true
-							break
-						}
+			if old, ok := existingByKey[cleanupTargetKey(target.Job.Node.ID, target.Job.ID, target.Season, target.SourcePath)]; ok && old.Status == "success" {
+				for _, r := range saved {
+					if r.SavedAt > old.UpdatedAt {
+						taskReset = true
+						break
 					}
 				}
-				_, _ = s.st.EnsureSourceCleanupTask(task, reset)
 			}
 		}
+		_, _ = s.st.EnsureSourceCleanupTask(task, taskReset)
 	}
 	s.processCleanupTasks(ctx, t.ID)
+	s.maybeArchiveShare(t.ID)
 }
 
 func (s *Server) processCleanupTasks(ctx context.Context, shareID int64) {
@@ -445,12 +561,80 @@ func (s *Server) processCleanupTasks(ctx context.Context, shareID int64) {
 	}
 }
 
-func (s *Server) executeCleanupTask(ctx context.Context, task *store.SourceCleanupTask) {
+// maybeArchiveShare marks a gate-cleaned follow task archived only after every
+// expected cleanup target has completed successfully.
+func (s *Server) maybeArchiveShare(shareID int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	t, err := s.st.ShareTask(shareID)
+	if err != nil || t == nil || t.ArchivedAt > 0 {
+		return
+	}
+	tasks, err := s.st.SourceCleanupTasksForShare(shareID)
+	if err != nil {
+		return
+	}
+	active := make([]store.SourceCleanupTask, 0, len(tasks))
+	successKeys := map[string]bool{}
+	totalFiles, totalDirs := 0, 0
+	for _, tk := range tasks {
+		if tk.Status == "cancelled" {
+			continue
+		}
+		active = append(active, tk)
+		if tk.Status != "success" {
+			return
+		}
+		successKeys[cleanupTargetKey(tk.NodeID, tk.JobID, tk.Season, tk.SourcePath)] = true
+		totalFiles += tk.DeletedFiles
+		totalDirs += tk.DeletedDirs
+	}
+	if len(active) == 0 {
+		return
+	}
+	saved, _ := s.st.ShareSavedList(shareID)
+	prog := share.ComputeProgress(t, saved)
+	jobs := s.loadGateJobs(ctx)
+	matched := matchGateJobs(t, jobs)
+	if len(matched) == 0 {
+		return
+	}
+	targets := expectedCleanupTargets(t, saved, prog, matched, t.ManualComplete)
+	if len(targets) == 0 {
+		return
+	}
+	for _, tg := range targets {
+		if !successKeys[cleanupTargetKey(tg.Job.Node.ID, tg.Job.ID, tg.Season, tg.SourcePath)] {
+			return
+		}
+	}
+	if _, err := s.manager.ArchiveGateCleanup(shareID, totalFiles, totalDirs); err != nil {
+		s.logs.Warn(0, "门控任务自动归档失败（追更任务 #%d）: %v", shareID, err)
+	}
+}
+
+func (s *Server) executeCleanupTask(_ context.Context, task *store.SourceCleanupTask) {
 	attempts := task.Attempts + 1
 	_ = s.st.MarkSourceCleanupTaskRunning(task.ID)
+	completed := false
+	finish := func(status string, deletedFiles, deletedDirs int, errMsg string) {
+		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, status, deletedFiles, deletedDirs, errMsg, attempts)
+		completed = true
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "pending", 0, 0, fmt.Sprintf("清理任务异常中断: %v", r), attempts)
+			return
+		}
+		if !completed {
+			if cur, _ := s.st.SourceCleanupTask(task.ID); cur != nil && cur.Status == "running" {
+				_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "pending", 0, 0, "清理中断，已自动恢复重试", attempts)
+			}
+		}
+	}()
 	n, err := s.st.TransferNode(task.NodeID)
 	if err != nil || n == nil || !n.Enabled {
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "pending", 0, 0, "节点离线或已禁用，等待重试", attempts)
+		finish("pending", 0, 0, "节点离线或已禁用，等待重试")
 		return
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -458,11 +642,11 @@ func (s *Server) executeCleanupTask(ctx context.Context, task *store.SourceClean
 		"expectedEpisodes": task.ExpectedEpisodes,
 		"force":            task.Force,
 	})
-	nctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	nctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	status, raw, err := callNodeRawTimeout(nctx, n, http.MethodPost, fmt.Sprintf("/api/integration/v1/jobs/%d/cleanup-source", task.JobID), body, 10*time.Minute)
 	if err != nil {
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "pending", 0, 0, "节点离线，等待重试: "+err.Error(), attempts)
+		finish("pending", 0, 0, "节点离线，等待重试: "+err.Error())
 		return
 	}
 	if status != http.StatusOK {
@@ -474,29 +658,31 @@ func (s *Server) executeCleanupTask(ctx context.Context, task *store.SourceClean
 		if msg == "" {
 			msg = fmt.Sprintf("节点返回 HTTP %d", status)
 		}
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "failed", 0, 0, msg, attempts)
+		finish("failed", 0, 0, msg)
 		return
 	}
 	var res cleanupNodeResp
 	if err := json.Unmarshal(raw, &res); err != nil {
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "failed", 0, 0, "解析节点清理结果失败: "+err.Error(), attempts)
+		finish("failed", 0, 0, "解析节点清理结果失败: "+err.Error())
 		return
 	}
 	if res.Blocked {
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "blocked", res.DeletedFiles, res.DeletedDirs, res.Error, attempts)
+		finish("blocked", res.DeletedFiles, res.DeletedDirs, res.Error)
 		return
 	}
 	if res.Error != "" && !res.OK {
-		_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "failed", res.DeletedFiles, res.DeletedDirs, res.Error, attempts)
+		finish("failed", res.DeletedFiles, res.DeletedDirs, res.Error)
 		return
 	}
-	_ = s.st.UpdateSourceCleanupTaskResult(task.ID, "success", res.DeletedFiles, res.DeletedDirs, "", attempts)
+	finish("success", res.DeletedFiles, res.DeletedDirs, "")
 }
 
 func (s *Server) cleanupLoop() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
+		staleBefore := time.Now().Add(-cleanupRunningStaleAfter).Unix()
+		_, _ = s.st.RecoverStaleSourceCleanupTasks(staleBefore, "清理执行超时中断，已自动恢复重试")
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		tasks, _ := s.st.SourceCleanupTasksRetryable()
 		for i := range tasks {

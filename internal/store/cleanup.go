@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -162,8 +163,30 @@ func (s *Store) CancelSourceCleanupTasks(shareID int64) error {
 	return err
 }
 
-// CancelAllPendingSourceCleanups cancels every pending/blocked/failed task
-// (used by the periodic reconcile before re-evaluating matches).
+// CancelPendingSourceCleanupsForShare cancels every pending/blocked/failed task
+// for a share task.
 func (s *Store) CancelPendingSourceCleanupsForShare(shareID int64) error {
 	return s.CancelSourceCleanupTasks(shareID)
+}
+
+// RecoverStaleSourceCleanupTasks resets interrupted running cleanup tasks back
+// to pending so the cleanup loop can retry them. staleBefore <= 0 resets all
+// running tasks (used on process startup).
+func (s *Store) RecoverStaleSourceCleanupTasks(staleBefore int64, reason string) (int64, error) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "上次清理中断，已自动恢复重试"
+	}
+	now := time.Now().Unix()
+	var res sql.Result
+	var err error
+	if staleBefore <= 0 {
+		res, err = s.db.Exec(`UPDATE source_cleanup_tasks SET status='pending', error=?, updated_at=? WHERE status='running'`, reason, now)
+	} else {
+		res, err = s.db.Exec(`UPDATE source_cleanup_tasks SET status='pending', error=?, updated_at=? WHERE status='running' AND updated_at<=?`, reason, now, staleBefore)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }

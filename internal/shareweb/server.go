@@ -83,6 +83,7 @@ func New(st *store.Store, logs *logx.Hub) *Server {
 	}
 	st.CleanupLegacyLocalPlaceholder()
 	_, _ = st.EnsureDefaultTransferNode()
+	_, _ = st.RecoverStaleSourceCleanupTasks(0, "上次清理中断，已自动恢复重试")
 	s.ReloadQuark()
 	_ = st.EnsureBuiltinTemplates()
 	s.backup = backup.NewService(st, logs, backup.ModuleBench)

@@ -365,23 +365,27 @@ func (m *Manager) reportProgress(ctx context.Context, taskID int64) error {
 
 // SnapshotData is the immutable JSON content of a completed follow archive.
 type SnapshotData struct {
-	SnapshotID     int64                `json:"snapshotId,omitempty"`
-	TaskID         int64                `json:"taskId"`
-	TaskName       string               `json:"taskName"`
-	CompletedAt    int64                `json:"completedAt"`
-	CompletionType string               `json:"completionType"`
-	ShareURL       string               `json:"shareUrl"`
-	SavePath       string               `json:"savePath"`
-	Extensions     string               `json:"extensions"`
-	TemplateID     int64                `json:"templateId,omitempty"`
-	RenamePattern  string               `json:"renamePattern,omitempty"`
-	RenameTemplate string               `json:"renameTemplate,omitempty"`
-	SelectedItems  []store.SelectedItem `json:"selectedItems,omitempty"`
-	TMDB           map[string]any       `json:"tmdb,omitempty"`
-	Progress       Progress             `json:"progress"`
-	Files          []SnapshotFile       `json:"files"`
-	CleanupStatus  string               `json:"cleanupStatus"`
-	TransferJobID  int64                `json:"transferJobId,omitempty"`
+	SnapshotID          int64                `json:"snapshotId,omitempty"`
+	TaskID              int64                `json:"taskId"`
+	TaskName            string               `json:"taskName"`
+	CompletedAt         int64                `json:"completedAt"`
+	CompletionType      string               `json:"completionType"`
+	ShareURL            string               `json:"shareUrl"`
+	SavePath            string               `json:"savePath"`
+	Extensions          string               `json:"extensions"`
+	TemplateID          int64                `json:"templateId,omitempty"`
+	RenamePattern       string               `json:"renamePattern,omitempty"`
+	RenameTemplate      string               `json:"renameTemplate,omitempty"`
+	SelectedItems       []store.SelectedItem `json:"selectedItems,omitempty"`
+	TMDB                map[string]any       `json:"tmdb,omitempty"`
+	Progress            Progress             `json:"progress"`
+	Files               []SnapshotFile       `json:"files"`
+	CleanupStatus       string               `json:"cleanupStatus"`
+	CleanupDeletedFiles int                  `json:"cleanupDeletedFiles,omitempty"`
+	CleanupDeletedDirs  int                  `json:"cleanupDeletedDirs,omitempty"`
+	CleanupError        string               `json:"cleanupError,omitempty"`
+	ArchivedAt          int64                `json:"archivedAt,omitempty"`
+	TransferJobID       int64                `json:"transferJobId,omitempty"`
 }
 
 // SnapshotFile is one saved file captured in a completion snapshot.
@@ -396,15 +400,7 @@ type SnapshotFile struct {
 	SavedAt    int64  `json:"savedAt"`
 }
 
-func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 {
-	if t == nil {
-		return 0
-	}
-	saved, err := m.st.ShareSavedList(t.ID)
-	if err != nil {
-		m.logs.Warn(0, "追更任务「%s」生成快照失败（读取文件记录）: %v", t.Name, err)
-		return 0
-	}
+func (m *Manager) buildSnapshot(t *store.ShareTask, saved []store.ShareSaved, completionType string) SnapshotData {
 	prog := ComputeProgress(t, saved)
 	now := time.Now().Unix()
 	snap := SnapshotData{
@@ -441,6 +437,19 @@ func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 
 	if t.TransferJobID <= 0 {
 		snap.CleanupStatus = "not_linked"
 	}
+	return snap
+}
+
+func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 {
+	if t == nil {
+		return 0
+	}
+	saved, err := m.st.ShareSavedList(t.ID)
+	if err != nil {
+		m.logs.Warn(0, "追更任务「%s」生成快照失败（读取文件记录）: %v", t.Name, err)
+		return 0
+	}
+	snap := m.buildSnapshot(t, saved, completionType)
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		m.logs.Warn(0, "追更任务「%s」快照序列化失败: %v", t.Name, err)
@@ -452,6 +461,75 @@ func (m *Manager) saveSnapshot(t *store.ShareTask, completionType string) int64 
 		return 0
 	}
 	return id
+}
+
+// ArchiveGateCleanup records the final gate cleanup result in the task's
+// archive snapshot, creates one when the task has no snapshot yet, and hides
+// the task from the active follow list while keeping snapshots/logs/config.
+func (m *Manager) ArchiveGateCleanup(taskID int64, deletedFiles, deletedDirs int) (int64, error) {
+	t, err := m.st.ShareTask(taskID)
+	if err != nil {
+		return 0, err
+	}
+	if t == nil {
+		return 0, nil
+	}
+	if t.ArchivedAt > 0 {
+		return 0, nil
+	}
+	now := time.Now().Unix()
+	latest, err := m.st.LatestFollowSnapshot(taskID)
+	if err != nil {
+		return 0, err
+	}
+	if latest != nil {
+		var snap SnapshotData
+		if err := json.Unmarshal([]byte(latest.SnapshotJSON), &snap); err != nil {
+			return 0, err
+		}
+		snap.CleanupStatus = "success"
+		snap.CleanupDeletedFiles = deletedFiles
+		snap.CleanupDeletedDirs = deletedDirs
+		snap.CleanupError = ""
+		snap.ArchivedAt = now
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			return 0, err
+		}
+		if err := m.st.UpdateFollowSnapshotJSON(latest.ID, string(raw)); err != nil {
+			return 0, err
+		}
+		if err := m.st.ArchiveShareTask(taskID); err != nil {
+			return 0, err
+		}
+		return latest.ID, nil
+	}
+	saved, err := m.st.ShareSavedList(taskID)
+	if err != nil {
+		return 0, err
+	}
+	completionType := "auto"
+	if t.ManualComplete {
+		completionType = "manual"
+	}
+	snap := m.buildSnapshot(t, saved, completionType)
+	snap.CleanupStatus = "success"
+	snap.CleanupDeletedFiles = deletedFiles
+	snap.CleanupDeletedDirs = deletedDirs
+	snap.CleanupError = ""
+	snap.ArchivedAt = now
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return 0, err
+	}
+	id, err := m.st.AddFollowSnapshot(t.ID, t.Name, completionType, string(raw))
+	if err != nil {
+		return 0, err
+	}
+	if err := m.st.ArchiveShareTask(taskID); err != nil {
+		return id, err
+	}
+	return id, nil
 }
 
 // ReopenResult reports what ReopenTask did while reconciling the target.

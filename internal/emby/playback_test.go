@@ -277,7 +277,7 @@ func TestPlaybackMissingAndInvalidStatuses(t *testing.T) {
 	}
 }
 
-func TestPlaybackDeleteSTRMKeepsCASAndMetadata(t *testing.T) {
+func TestPlaybackDeleteSTRMRemovesRecordAndFolder(t *testing.T) {
 	st, fake, pb, res, strmDir := playbackFixture(t)
 	if err := writeSTRM(strmDir, res.STRMPath, "http://192.168.1.10:9999", res.Token); err != nil {
 		t.Fatal(err)
@@ -335,15 +335,23 @@ func TestPlaybackDeleteSTRMKeepsCASAndMetadata(t *testing.T) {
 	if queued != 0 {
 		t.Fatalf("organize queue still has %d rows", queued)
 	}
-	got, _ := st.ResourceByToken(res.Token)
-	if got == nil || got.Status != "strm_missing" || got.STRMManualDeleted {
-		t.Fatalf("resource after STRM delete = %+v", got)
+	if got, _ := st.ResourceByToken(res.Token); got != nil {
+		t.Fatalf("resource row still exists after delete STRM: %+v", got)
 	}
-	if got.Size != res.Size || got.MD5 != res.MD5 || got.EffectiveSlice != res.EffectiveSlice || got.SliceSource != res.SliceSource {
-		t.Fatalf("CAS metadata changed after STRM delete: %+v", got)
+	if _, got := st.ResourceByCAS(res.AccountID, res.CASID); got != nil {
+		t.Fatalf("resource row still exists by CAS after delete STRM: %+v", got)
 	}
-	if ov, _ := st.ResourceOverride(res.Token); ov == nil || ov.TMDBID != 99 || !ov.ManualOverride {
-		t.Fatalf("manual TMDB override lost: %+v", ov)
+	if have, err := st.ResourceByToken("nope"); have != nil || err != nil {
+		t.Fatalf("unexpected resource for nope: %+v err=%v", have, err)
+	}
+	if ov, _ := st.ResourceOverride(res.Token); ov != nil {
+		t.Fatalf("token override should be removed with resource: %+v", ov)
+	}
+	if ov, _ := st.ResourceIdentityOverride(res.AccountID, res.CASID); ov == nil || ov.TMDBID != 99 || !ov.ManualOverride {
+		t.Fatalf("CAS-keyed manual TMDB override lost: %+v", ov)
+	}
+	if _, err := os.Stat(filepath.Dir(strmFull)); !os.IsNotExist(err) {
+		t.Fatalf("empty STRM folder not removed: %v", err)
 	}
 	if len(fake.deleteCalls) != 0 {
 		t.Fatalf("delete STRM must not delete cloud CAS: %+v", fake.deleteCalls)
@@ -354,12 +362,39 @@ func TestPlaybackDeleteSTRMKeepsCASAndMetadata(t *testing.T) {
 	if cached {
 		t.Fatal("direct URL cache entry not cleared")
 	}
-	// Idempotent when the STRM is already missing.
-	if err := pb.DeleteSTRM(res.Token); err != nil {
-		t.Fatalf("second delete STRM: %v", err)
+	if err := pb.DeleteSTRM(res.Token); err == nil {
+		t.Fatal("second delete STRM should report missing resource")
 	}
 	if err := pb.DeleteSTRM("nope"); err == nil {
 		t.Fatal("unknown token delete STRM should fail")
+	}
+}
+
+func TestPlaybackDeleteSTRMKeepsNonEmptyFolder(t *testing.T) {
+	st, _, pb, res, strmDir := playbackFixture(t)
+	res.STRMPath = "媒体/剧集/ep01.strm"
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	strmFull := filepath.Join(strmDir, filepath.FromSlash(res.STRMPath))
+	if err := writeSTRM(strmDir, res.STRMPath, "http://192.168.1.10:9999", res.Token); err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(filepath.Dir(strmFull), "ep02.strm")
+	if err := os.WriteFile(sibling, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.DeleteSTRM(res.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(strmFull); !os.IsNotExist(err) {
+		t.Fatalf("target STRM still exists: %v", err)
+	}
+	if data, err := os.ReadFile(sibling); err != nil || string(data) != "keep" {
+		t.Fatalf("sibling file should be preserved: %q err=%v", data, err)
+	}
+	if _, err := os.Stat(filepath.Dir(strmFull)); err != nil {
+		t.Fatalf("non-empty folder should be preserved: %v", err)
 	}
 }
 

@@ -128,6 +128,24 @@ func (f *fakeAPI) names(dirFID string) []string {
 	return out
 }
 
+func TestTemplateYearTMDBPriority(t *testing.T) {
+	info := media.Info{MediaType: "movie", Title: "Dune", Year: 2020}
+	rule := Rule{Template: `{title}{if:year}.{year}{/if}.{ext}`}
+	out, _, err := rule.ApplyWithContext("orig.mkv", Context{Task: "t", Seq: 1, Info: info, TMDBYear: 2021})
+	if err != nil || out != "Dune.2021.mkv" {
+		t.Fatalf("TMDB year should win over parsed year: out=%q err=%v", out, err)
+	}
+	out, _, err = rule.ApplyWithContext("orig.mkv", Context{Task: "t", Seq: 1, Info: info})
+	if err != nil || out != "Dune.2020.mkv" {
+		t.Fatalf("parsed year fallback: out=%q err=%v", out, err)
+	}
+	info.Year = 0
+	out, _, err = rule.ApplyWithContext("orig.mkv", Context{Task: "t", Seq: 1, Info: info, TMDBYear: 2021})
+	if err != nil || out != "Dune.2021.mkv" {
+		t.Fatalf("TMDB year with no parsed year: out=%q err=%v", out, err)
+	}
+}
+
 func TestTemplateNewSyntaxAndConditionals(t *testing.T) {
 	info := media.Info{MediaType: "tv", Title: "怪奇物语", OriginalTitle: "Stranger Things", Year: 2016, Season: 1, Episode: 8, EpisodeEnd: 9, Date: "2024-01-02", Quality: "1080p"}
 	ctx := Context{Task: "任务", Seq: 7, Info: info}

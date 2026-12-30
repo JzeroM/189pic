@@ -67,6 +67,7 @@ type ShareTask struct {
 	LastCheckAt       int64          `json:"lastCheckAt"`
 	LastStatus        string         `json:"lastStatus"`
 	LastMessage       string         `json:"lastMessage"`
+	ArchivedAt        int64          `json:"archivedAt,omitempty"`
 	CreatedAt         time.Time      `json:"createdAt"`
 	UpdatedAt         time.Time      `json:"updatedAt"`
 }
@@ -92,7 +93,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
 		max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
-		last_check_at, last_status, last_message, created_at, updated_at
+		last_check_at, last_status, last_message, created_at, updated_at, archived_at
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -103,13 +104,13 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		var t ShareTask
 		var enabled, ignoreExt, ignoreYear, manual, reopen, invalid int
 		var selRaw, seasonsRaw string
-		var created, updated int64
+		var created, updated, archived int64
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
 			&t.TriggerMode, &t.Cron, &ignoreExt, &ignoreYear, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
 			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.QuarkAccountID, &t.TransferJobID, &t.TransferNodeID, &manual, &reopen,
 			&t.MaxUpdateDays, &t.LastNewAt, &invalid, &t.LinkInvalidReason, &t.LinkInvalidAt,
-			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated); err != nil {
+			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated, &archived); err != nil {
 			return nil, err
 		}
 		if t.TriggerMode == "" {
@@ -132,6 +133,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		}
 		t.CreatedAt = time.Unix(created, 0)
 		t.UpdatedAt = time.Unix(updated, 0)
+		t.ArchivedAt = archived
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -241,6 +243,14 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 // records and cleanup logs are retained for auditing/recovery.
 func (s *Store) DeleteShareTask(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM share_tasks WHERE id=?`, id)
+	return err
+}
+
+// ArchiveShareTask hides a gate-cleaned follow task from the active list while
+// keeping its configuration, snapshots and cleanup logs for the archive view.
+func (s *Store) ArchiveShareTask(id int64) error {
+	now := time.Now().Unix()
+	_, err := s.db.Exec(`UPDATE share_tasks SET archived_at=?, enabled=0, updated_at=? WHERE id=? AND archived_at=0`, now, now, id)
 	return err
 }
 

@@ -314,6 +314,26 @@ func TestBuiltinSingleEpisodeAndCustomRangeCAS(t *testing.T) {
 	}
 }
 
+func TestTemplatePreviewTMDBYearPriority(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	rec, body := doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}{if:year} ({year}){/if}{file_ext}",
+		"sampleName":"Dune.2020.1080p.mkv","samplePath":"Dune/Dune.2020.1080p.mkv",
+		"taskName":"沙丘","tmdbId":438631,"tmdbYear":2021
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "沙丘 (2021).mkv" {
+		t.Fatalf("preview TMDB year priority = %d %v", rec.Code, body)
+	}
+	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
+		"template":"{title}{if:year} ({year}){/if}{file_ext}",
+		"sampleName":"Dune.2020.1080p.mkv","samplePath":"Dune/Dune.2020.1080p.mkv",
+		"taskName":"沙丘"
+	}`, ck)
+	if rec.Code != http.StatusOK || body["output"] != "沙丘 (2020).mkv" {
+		t.Fatalf("preview parsed year fallback = %d %v", rec.Code, body)
+	}
+}
+
 func TestWorkbenchTransferSnapshotBatchDeleteProxy(t *testing.T) {
 	_, _, handler, ck := newTestShareServer(t)
 	f1 := &fakeNode{name: "vps1", goodTok: "tok1"}

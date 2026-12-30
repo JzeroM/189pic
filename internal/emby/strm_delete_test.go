@@ -82,6 +82,12 @@ func TestDeleteSTRMScanRebuildAndManualOverride(t *testing.T) {
 	if _, err := os.Stat(strmFull); !os.IsNotExist(err) {
 		t.Fatalf("original STRM still exists: %v", err)
 	}
+	if _, err := os.Stat(filepath.Dir(strmFull)); !os.IsNotExist(err) {
+		t.Fatalf("empty STRM folder not removed: %v", err)
+	}
+	if _, err := os.Stat(strmDir); err != nil {
+		t.Fatalf("STRM root must be preserved: %v", err)
+	}
 	if _, err := os.Stat(linkFull); !os.IsNotExist(err) {
 		t.Fatalf("organized hardlink still exists: %v", err)
 	}
@@ -96,16 +102,18 @@ func TestDeleteSTRMScanRebuildAndManualOverride(t *testing.T) {
 	if queued != 0 {
 		t.Fatalf("organize queue still has %d rows", queued)
 	}
-	got, _ := st.ResourceByToken(token)
-	if got == nil || got.Status != "strm_missing" || got.STRMManualDeleted {
-		t.Fatalf("resource after delete STRM = %+v", got)
+	if got, _ := st.ResourceByToken(token); got != nil {
+		t.Fatalf("resource row still exists: %+v", got)
 	}
-	if got.MD5 != "AABB" || got.Size != 20<<20 || got.EffectiveSlice <= 0 {
-		t.Fatalf("CAS metadata not preserved: %+v", got)
+	if got, _ := st.ResourceByCAS(accID, "CAS-1"); got != nil {
+		t.Fatalf("resource lookup by CAS still returns row: %+v", got)
 	}
-	ov, _ := st.ResourceOverride(token)
+	if ov, _ := st.ResourceOverride(token); ov != nil {
+		t.Fatalf("token override should be removed with resource: %+v", ov)
+	}
+	ov, _ := st.ResourceIdentityOverride(accID, "CAS-1")
 	if ov == nil || ov.TMDBID != 11 || !ov.ManualOverride || ov.Category != "华语电影" {
-		t.Fatalf("resource manual override lost: %+v", ov)
+		t.Fatalf("CAS-keyed manual override lost: %+v", ov)
 	}
 	if _, ok := fake.files["CAS-1"]; !ok {
 		t.Fatal("cloud CAS data must not be deleted by delete STRM")
@@ -120,27 +128,28 @@ func TestDeleteSTRMScanRebuildAndManualOverride(t *testing.T) {
 		t.Fatal("direct URL cache not cleared by delete STRM")
 	}
 
-	// Next scan discovers unchanged CAS with missing STRM, rebuilds it and queues organize.
+	// Next scan discovers unchanged CAS as a brand-new resource, rebuilds it and queues organize.
 	if err := svc.ScanNow(ctx); err != nil {
 		t.Fatalf("rebuild scan: %v", err)
 	}
 	if _, err := os.Stat(strmFull); err != nil {
 		t.Fatalf("scan did not rebuild STRM: %v", err)
 	}
-	got, _ = st.ResourceByToken(token)
-	if got == nil || got.Status != "active" || got.STRMManualDeleted {
-		t.Fatalf("resource after rebuild scan = %+v", got)
+	if _, err := os.Stat(filepath.Dir(strmFull)); err != nil {
+		t.Fatalf("scan did not recreate STRM folder: %v", err)
 	}
-	if rec, _ := st.OrganizeRecordByToken(token); rec == nil {
+	rebuiltRes, _ := st.ResourceByCAS(accID, "CAS-1")
+	if rebuiltRes == nil || rebuiltRes.Token == token || rebuiltRes.Status != "active" || rebuiltRes.STRMManualDeleted {
+		t.Fatalf("resource after rebuild scan = %+v (old token %q)", rebuiltRes, token)
+	}
+	newToken := rebuiltRes.Token
+	if rec, _ := st.OrganizeRecordByToken(newToken); rec == nil {
 		t.Fatal("rebuild scan did not enqueue organize record")
 	}
-	if st.PendingOrganizeCount() == 0 {
-		t.Fatal("rebuild scan did not enqueue organize job")
-	}
 
-	// Organizer automatically rebuilds hardlink using preserved manual TMDB match.
+	// Organizer automatically rebuilds hardlink using CAS-keyed manual TMDB match.
 	svc.Organizer().ProcessOnce(ctx)
-	rebuilt, _ := st.OrganizeRecordByToken(token)
+	rebuilt, _ := st.OrganizeRecordByToken(newToken)
 	if rebuilt == nil || rebuilt.Status != "organized" || !rebuilt.ManualOverride || rebuilt.MatchSource != "manual" || rebuilt.TMDBID != 11 {
 		t.Fatalf("rebuilt organize record = %+v", rebuilt)
 	}

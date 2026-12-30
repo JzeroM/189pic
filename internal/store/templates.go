@@ -266,3 +266,25 @@ func (s *Store) DeleteFollowSnapshot(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM follow_snapshots WHERE id=?`, id)
 	return err
 }
+
+// LatestFollowSnapshot returns the newest snapshot for a follow task.
+func (s *Store) LatestFollowSnapshot(taskID int64) (*FollowSnapshot, error) {
+	var f FollowSnapshot
+	err := s.db.QueryRow(`SELECT id, task_id, task_name, completed_at, completion_type, snapshot_json
+		FROM follow_snapshots WHERE task_id=? ORDER BY id DESC LIMIT 1`, taskID).Scan(
+		&f.ID, &f.TaskID, &f.TaskName, &f.CompletedAt, &f.CompletionType, &f.SnapshotJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// UpdateFollowSnapshotJSON updates the snapshot payload in place (used to add
+// final gate cleanup results to the task's existing archive snapshot).
+func (s *Store) UpdateFollowSnapshotJSON(id int64, snapshotJSON string) error {
+	_, err := s.db.Exec(`UPDATE follow_snapshots SET snapshot_json=? WHERE id=?`, snapshotJSON, id)
+	return err
+}
