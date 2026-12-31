@@ -28,13 +28,25 @@ func (s *Service) tmdbClient() (*meta.TMDBClient, error) {
 	if key == "" {
 		return nil, errTMDBNotConfigured
 	}
-	c := meta.NewTMDBClient(key, strings.TrimSpace(cfg.TMDBProxy))
-	c.SetLanguage(cfg.TMDBLanguage)
-	if s.tmdbBase != "" {
-		c.SetBase(s.tmdbBase)
+	proxy := ""
+	if cfg.Proxy.UseForTMDB {
+		proxy = strings.TrimSpace(cfg.Proxy.URL)
 	}
-	if s.tmdbImageBase != "" {
-		c.SetImageBase(s.tmdbImageBase)
+	c := meta.NewTMDBClient(key, proxy)
+	c.SetLanguage(cfg.TMDBLanguage)
+	apiBase := strings.TrimSpace(cfg.TMDBAPIBase)
+	if apiBase == "" {
+		apiBase = s.tmdbBase
+	}
+	if apiBase != "" {
+		c.SetBase(apiBase)
+	}
+	imgBase := strings.TrimSpace(cfg.TMDBImageBase)
+	if imgBase == "" {
+		imgBase = s.tmdbImageBase
+	}
+	if imgBase != "" {
+		c.SetImageBase(imgBase)
 	}
 	return c, nil
 }

@@ -295,11 +295,11 @@ func TestChooseTMDBCandidateYearMessages(t *testing.T) {
 		{ID: 100, MediaType: "tv", Title: "同名剧", Year: 2020},
 		{ID: 101, MediaType: "tv", Title: "同名剧", Year: 2021},
 	}
-	chosen, found, err := chooseTMDBCandidate(results, "tv", 2021)
+	chosen, found, err := chooseTMDBCandidate(results, "tv", "同名剧", 2021)
 	if err != nil || !found || chosen.ID != 101 {
 		t.Fatalf("year select = %+v found=%v err=%v", chosen, found, err)
 	}
-	_, _, err = chooseTMDBCandidate(results, "tv", 2026)
+	_, _, err = chooseTMDBCandidate(results, "tv", "同名剧", 2026)
 	if err == nil || !strings.Contains(err.Error(), "文件年份 2026") || !strings.Contains(err.Error(), "2020、2021") {
 		t.Fatalf("year mismatch message = %v", err)
 	}
@@ -307,9 +307,37 @@ func TestChooseTMDBCandidateYearMessages(t *testing.T) {
 		{ID: 1, MediaType: "tv", Title: "同名剧", Year: 2021},
 		{ID: 2, MediaType: "tv", Title: "同名剧", Year: 2021},
 	}
-	_, _, err = chooseTMDBCandidate(dup, "tv", 2021)
+	_, _, err = chooseTMDBCandidate(dup, "tv", "同名剧", 2021)
 	if err == nil || !strings.Contains(err.Error(), "同一年份") {
 		t.Fatalf("same-year ambiguity message = %v", err)
+	}
+}
+
+func TestChooseTMDBCandidateExactTitleFilter(t *testing.T) {
+	// "功夫女足" shares a substring with "功夫" but must not be treated as the
+	// same title: the exact-title filter keeps only 功夫 candidates.
+	results := []meta.SearchResult{
+		{ID: 1, MediaType: "movie", Title: "功夫", Year: 2026},
+		{ID: 2, MediaType: "movie", Title: "功夫女足", Year: 2026},
+		{ID: 3, MediaType: "movie", Title: "功夫熊猫", Year: 2008},
+	}
+	chosen, found, err := chooseTMDBCandidate(results, "movie", "功夫", 2026)
+	if err != nil || !found || chosen.ID != 1 {
+		t.Fatalf("exact-title filter = %+v found=%v err=%v", chosen, found, err)
+	}
+	// Searching "功夫女足" selects the other movie, not 功夫.
+	chosen, found, err = chooseTMDBCandidate(results, "movie", "功夫女足", 2026)
+	if err != nil || !found || chosen.ID != 2 {
+		t.Fatalf("exact-title 功夫女足 = %+v found=%v err=%v", chosen, found, err)
+	}
+	// When TMDB returns titles in another language (no exact match), fall back
+	// to the year filter instead of dropping everything.
+	en := []meta.SearchResult{
+		{ID: 10, MediaType: "movie", Title: "Kung Fu", OriginalTitle: "Kung Fu", Year: 2026},
+	}
+	chosen, found, err = chooseTMDBCandidate(en, "movie", "功夫", 2026)
+	if err != nil || !found || chosen.ID != 10 {
+		t.Fatalf("title-language fallback = %+v found=%v err=%v", chosen, found, err)
 	}
 }
 

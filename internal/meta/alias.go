@@ -15,6 +15,10 @@ var (
 	reYearOnly  = regexp.MustCompile(`^[（(]?\s*(?:19|20)\d{2}\s*[）)]?$`)
 )
 
+// NormalizeTitle returns a canonical form for loose title comparison:
+// lowercased with punctuation and whitespace stripped.
+func NormalizeTitle(s string) string { return normalizeTitle(s) }
+
 // normalizeTitle lowercases and strips punctuation/separators so title
 // comparisons are insensitive to case, spacing and punctuation.
 func normalizeTitle(s string) string {

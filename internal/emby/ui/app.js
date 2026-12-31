@@ -35,6 +35,22 @@
   function showApp() { $('#loginPage').classList.add('hidden'); $('#app').classList.remove('hidden'); loadAll(); }
   async function loadAll() { await Promise.all([loadSettings(), loadAccounts(), loadRoots(), loadStatus(), loadResources(), loadOrganizerRecords(), loadBlocked()]); }
 
+  // theme (light/dark, persisted; follows system preference on first visit)
+  const THEME_KEY = '189pic-emby-theme';
+  function applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    const btn = $('#themeToggle');
+    if (btn) btn.textContent = t === 'dark' ? '☀️ 浅色' : '🌙 深色';
+  }
+  let currentTheme = localStorage.getItem(THEME_KEY) || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  applyTheme(currentTheme);
+  const themeToggleBtn = $('#themeToggle');
+  if (themeToggleBtn) themeToggleBtn.addEventListener('click', () => {
+    currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(THEME_KEY, currentTheme);
+    applyTheme(currentTheme);
+  });
+
   // tabs
   $$('#tabs .tab').forEach(btn => btn.addEventListener('click', () => {
     $$('#tabs .tab').forEach(b => b.classList.toggle('active', b === btn));
@@ -110,7 +126,7 @@
         kvRow('天翼账号数量', esc(String(st.accounts ?? 0))),
         kvRow('扫描间隔', esc(`每 ${s.scanIntervalMinutes || 1} 分钟`)),
         kvRow('请求最小间隔', esc(`${s.requestIntervalMs ?? 0} 毫秒`)),
-        kvRow('直链缓存', esc(`${s.directUrlCacheSeconds ?? 60} 秒`)),
+        kvRow('直链缓存', esc(`${s.directUrlCacheSeconds ?? 1800} 秒`)),
         kvRow('本轮扫描预算', esc(`目录 ${s.maxDirsPerScan || 0} / 请求 ${s.maxRequestsPerScan || 0} / 耗时 ${s.maxScanSeconds || 0} 秒`)),
         kvRow('Emby API Key', s.hasEmbyApiKey ? '已配置' : '未配置'),
         kvRow('TMDB API Key', s.hasTmdbApiKey ? '已配置' : '未配置'),
@@ -366,6 +382,24 @@
   });
 
   // settings
+  function parseProxy(raw) {
+    try {
+      const u = new URL(raw);
+      let user = '', pass = '';
+      if (u.username) { user = decodeURIComponent(u.username); pass = u.password ? decodeURIComponent(u.password) : ''; }
+      return { proto: u.protocol.replace(':', '').toUpperCase(), host: u.hostname, port: u.port, user, pass };
+    } catch (_) { return { proto: '', host: '', port: '', user: '', pass: '' }; }
+  }
+  function buildProxy() {
+    const proto = $('#proxyProto').value, host = $('#proxyHost').value.trim();
+    if (!proto || !host) return '';
+    const port = $('#proxyPort').value.trim(), user = $('#proxyUser').value, pass = $('#proxyPass').value;
+    const auth = user ? encodeURIComponent(user) + (pass ? ':' + encodeURIComponent(pass) : '') + '@' : '';
+    return `${proto.toLowerCase()}://${auth}${host}${port ? ':' + port : ''}`;
+  }
+  function proxyPayload() {
+    return { url: buildProxy(), useForTMDB: $('#proxyUseTmdb').checked };
+  }
   async function loadSettings() {
     try {
       const s = await api('/api/settings'); state.settings = s;
@@ -376,9 +410,14 @@
       $('#setMaxDirs').value = s.maxDirsPerScan || 500; $('#setMaxReqs').value = s.maxRequestsPerScan || 500; $('#setMaxSeconds').value = s.maxScanSeconds || 300;
       $('#setTianyiHosts').value = s.tianyiExtraHosts || ''; $('#setEmbyPathMap').value = s.embyPathMap || '';
       $('#setAutoRefresh').checked = !!s.embyAutoRefresh; $('#setEmbyStrictStream').checked = s.embyStrictStream !== false; $('#setStrictHost').checked = !!s.strictDirectHost;
-      $('#setDirectCache').value = s.directUrlCacheSeconds ?? 60;
+      $('#setDirectCache').value = s.directUrlCacheSeconds ?? 1800;
       $('#setTmdbKey').value = ''; $('#setClearTmdbKey').checked = false;
-      $('#setTmdbProxy').value = s.tmdbProxy || ''; $('#setTmdbLang').value = s.tmdbLanguage || 'zh-CN';
+      $('#setTmdbLang').value = s.tmdbLanguage || 'zh-CN';
+      $('#setTmdbApiBase').value = s.tmdbApiBase || ''; $('#setTmdbImageBase').value = s.tmdbImageBase || '';
+      const px = (s.proxy && s.proxy.url) ? parseProxy(s.proxy.url) : { proto: '', host: '', port: '', user: '', pass: '' };
+      $('#proxyProto').value = px.proto; $('#proxyHost').value = px.host; $('#proxyPort').value = px.port;
+      $('#proxyUser').value = px.user; $('#proxyPass').value = px.pass;
+      $('#proxyUseTmdb').checked = !!(s.proxy && s.proxy.useForTMDB);
       $('#setOrganizeEnabled').checked = s.organizeEnabled !== false;
       $('#setOrganizedDir').value = s.organizedDir || './emby-organized';
       $('#setMovieTemplate').value = s.organizeMovieTemplate || '';
@@ -410,7 +449,9 @@
       strictDirectHost: $('#setStrictHost').checked, clearEmbyApiKey: $('#setClearEmbyKey').checked,
       directUrlCacheSeconds: Number($('#setDirectCache').value),
       clearTmdbApiKey: $('#setClearTmdbKey').checked,
-      tmdbProxy: $('#setTmdbProxy').value.trim(), tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN',
+      tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN',
+      tmdbApiBase: $('#setTmdbApiBase').value.trim(), tmdbImageBase: $('#setTmdbImageBase').value.trim(),
+      proxy: proxyPayload(),
       organizeEnabled: $('#setOrganizeEnabled').checked,
       organizedDir: $('#setOrganizedDir').value.trim(),
       organizeMovieTemplate: $('#setMovieTemplate').value.trim(),
@@ -432,7 +473,7 @@
   $('#tmdbTestBtn').addEventListener('click', async () => {
     try {
       // Save key/proxy first so the test uses what is filled in the form.
-      const payload = { tmdbProxy: $('#setTmdbProxy').value.trim(), tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN' };
+      const payload = { tmdbLanguage: $('#setTmdbLang').value.trim() || 'zh-CN', tmdbApiBase: $('#setTmdbApiBase').value.trim(), tmdbImageBase: $('#setTmdbImageBase').value.trim(), proxy: proxyPayload() };
       const tk = $('#setTmdbKey').value.trim(); if (tk) payload.tmdbApiKey = tk;
       if ($('#setClearTmdbKey').checked) payload.clearTmdbApiKey = true;
       await api('/api/settings', { method: 'PUT', body: payload });
@@ -957,6 +998,19 @@
       state.tm.results = []; $('#tmResults').innerHTML = `<div class="browse-empty error-text">${esc(err.message)}</div>`;
     }
   }
+  // Strip CAS suffix, separators and quality/episode tags so the TMDB search
+  // keyword matches the clean title instead of the raw cloud file name.
+  function cleanSearchTitle(name) {
+    if (!name) return '';
+    let s = String(name).replace(/\.cas$/i, '');
+    s = s.replace(/\[[^\]]*\]|【[^】]*】/g, ' ');
+    s = s.replace(/[._]+/g, ' ');
+    s = s.replace(/\b(S\d{1,3}E\d{1,4}|E\d{1,4}|EP?\d{1,4})\b.*$/i, ' ');
+    s = s.replace(/第\s*\d{1,4}\s*[集话期].*$/, ' ');
+    s = s.replace(/\b(4K|2160p|1080p|720p|576p|480p|H\.?26[45]|HEVC|XviD|x26[45]|AAC|AC3|EAC3|DTS(?:-HD)?|TrueHD|Atmos|FLAC|WEB-?DL|WEBRip|BluRay|BDRip|BRRip|HDTV|REMUX|HDR(?:10)?|DoVi|DV|SDR|Proper|REPACK|Extended|Unrated|Remastered|IMAX)\b/gi, ' ');
+    s = s.replace(/\b(mkv|mp4|avi|mov|wmv|flv|ts)\b/gi, ' ');
+    return s.replace(/[\s\-–—]+/g, ' ').trim();
+  }
   function openOrganizeModal(token) {
     const rec = state.org.items.find(x => x.token === token);
     if (!rec) { toast('记录不存在', true); return; }
@@ -964,7 +1018,7 @@
     $('#organizeModalTitle').textContent = `重新整理 · ${rec.title || rec.sourceName || rec.token.slice(0, 8)}`;
     const src = recordSourceRel(rec);
     $('#orgCurrentInfo').innerHTML = `原始路径：${esc(src)}<br>当前整理路径：${esc(rec.targetRel || '尚未生成')}<br>当前分类：${esc(rec.category || '未分类')} · TMDB：${rec.tmdbId ? esc(rec.tmdbId) + '（' + esc(orgMatchLabel(rec.matchSource)) + '）' : '未匹配'}${rec.error ? '<br><span class="error-text">' + esc(rec.error) + '</span>' : ''}`;
-    $('#tmSearch').value = rec.title || rec.tmdbTitle || rec.sourceName || '';
+    $('#tmSearch').value = rec.title || rec.tmdbTitle || cleanSearchTitle(rec.sourceName) || rec.sourceName || '';
     $('#tmType').value = ''; $('#tmYear').value = '';
     state.tm.results = []; $('#tmResults').innerHTML = '<div class="browse-empty">输入关键词搜索 TMDB</div>';
     $('#tmError').textContent = ''; $('#tmPreview').textContent = '';

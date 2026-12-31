@@ -481,12 +481,15 @@ func TestAdminOrganizerSettingsValidation(t *testing.T) {
 	}
 	bad := []map[string]any{
 		{"directUrlCacheSeconds": -1},
-		{"directUrlCacheSeconds": 121},
+		{"directUrlCacheSeconds": 43201},
 		{"organizedDir": " "},
 		{"organizeMovieTemplate": "{tmdb_category}/{badvar}.strm"},
 		{"organizeTvTemplate": "{tmdb_category}/{title}/{title}.strm"}, // missing Season/SxxEyy
 		{"organizeRulesJson": "not json"},
 		{"tmdbProxy": "://bad"},
+		{"tmdbApiBase": "not-a-url"},
+		{"tmdbImageBase": "://bad"},
+		{"proxy": map[string]any{"url": "ftp://127.0.0.1:21"}},
 	}
 	for _, body := range bad {
 		if rec := adminJSON(t, f.handler, http.MethodPut, "/api/settings", f.cookie, body); rec.Code != http.StatusBadRequest {
@@ -508,8 +511,12 @@ func TestAdminOrganizerSettingsValidation(t *testing.T) {
 		t.Fatalf("settings leaked TMDB key: %q", rec.Body.String())
 	}
 	cfg := f.st.Config()
-	if cfg.DirectURLCacheSec != 30 || cfg.TMDBAPIKey != "secret-tmdb" || cfg.TMDBProxy != "http://127.0.0.1:7890" || cfg.TMDBLanguage != "en-US" || cfg.OrganizedDir != newOrgDir || cfg.OrganizeRulesVersion <= oldVersion {
+	if cfg.DirectURLCacheSec != 30 || cfg.TMDBAPIKey != "secret-tmdb" || cfg.TMDBLanguage != "en-US" || cfg.OrganizedDir != newOrgDir || cfg.OrganizeRulesVersion <= oldVersion {
 		t.Fatalf("saved organizer config = %+v", cfg)
+	}
+	// Legacy tmdbProxy input maps onto the structured proxy config.
+	if cfg.Proxy.URL != "http://127.0.0.1:7890" || !cfg.Proxy.UseForTMDB || cfg.TMDBProxy != "" {
+		t.Fatalf("legacy tmdbProxy migration = %+v", cfg.Proxy)
 	}
 	// Clearing TMDB key.
 	if rec := adminJSON(t, f.handler, http.MethodPut, "/api/settings", f.cookie, map[string]any{"clearTmdbApiKey": true}); rec.Code != http.StatusOK || f.st.Config().TMDBAPIKey != "" {

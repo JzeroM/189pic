@@ -594,6 +594,14 @@ func TestClientProxyStrmContentFallback(t *testing.T) {
 	if f.fake.restoreCalls != 1 {
 		t.Fatalf("restore calls = %d", f.fake.restoreCalls)
 	}
+	// Fast path: the STRM file content resolves playback directly, so the
+	// item detail API (404 on Emby 4.9+) must not be queried at all.
+	f.backend.mu.Lock()
+	detailCalls := len(f.backend.itemTokens["ITEM-STRM"])
+	f.backend.mu.Unlock()
+	if detailCalls != 0 {
+		t.Fatalf("STRM fast path must skip item detail lookup, detail calls = %d", detailCalls)
+	}
 	logs := f.proxy.PlayLogs(0, 10)
 	if len(logs) != 1 || logs[0].Event != "redirect" || logs[0].MatchedBy != "play-url" {
 		t.Fatalf("strm fallback log = %+v", logs)

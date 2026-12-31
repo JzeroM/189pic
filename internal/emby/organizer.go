@@ -385,7 +385,7 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 				o.handleIdentifyError(rec, serr)
 				return
 			}
-			chosen, found, cerr := chooseTMDBCandidate(results, hintType, rc.Info.Year)
+			chosen, found, cerr := chooseTMDBCandidate(results, hintType, titleHint, rc.Info.Year)
 			if cerr != nil {
 				o.markStatus(rec, "needs_confirm", cerr.Error(), false)
 				return
@@ -651,7 +651,7 @@ func (o *Organizer) resolveTMDBByID(ctx context.Context, id int, hintMediaType s
 	return meta.Details{}, fmt.Errorf("TMDB HTTP 404: TMDB ID %d 不存在", id)
 }
 
-func chooseTMDBCandidate(results []meta.SearchResult, hintType string, year int) (meta.SearchResult, bool, error) {
+func chooseTMDBCandidate(results []meta.SearchResult, hintType, titleHint string, year int) (meta.SearchResult, bool, error) {
 	if len(results) == 0 {
 		return meta.SearchResult{}, false, nil
 	}
@@ -664,6 +664,20 @@ func chooseTMDBCandidate(results []meta.SearchResult, hintType string, year int)
 	}
 	if len(filtered) == 0 {
 		return meta.SearchResult{}, false, nil
+	}
+	// Prefer exact-title matches so substring hits (e.g. "功夫女足" when the
+	// title is "功夫") are not treated as the same show/movie. Falls back to the
+	// full type-filtered list when TMDB returns titles in another language.
+	if th := meta.NormalizeTitle(titleHint); th != "" {
+		exact := make([]meta.SearchResult, 0, len(filtered))
+		for _, r := range filtered {
+			if meta.NormalizeTitle(r.Title) == th || meta.NormalizeTitle(r.OriginalTitle) == th {
+				exact = append(exact, r)
+			}
+		}
+		if len(exact) > 0 {
+			filtered = exact
+		}
 	}
 	if year > 0 {
 		exact := make([]meta.SearchResult, 0, len(filtered))

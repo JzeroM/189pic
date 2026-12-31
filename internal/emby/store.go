@@ -17,33 +17,43 @@ import (
 )
 
 type Config struct {
-	AdminPasswordHash     string `json:"adminPasswordHash"`
-	SessionSecret         string `json:"sessionSecret"`
-	PlayBaseURL           string `json:"playBaseUrl"`
-	BackendURL            string `json:"backendUrl"`
-	EmbyAPIKey            string `json:"embyApiKey"`
-	EmbyAutoRefresh       bool   `json:"embyAutoRefresh"`
-	EmbyStrictStream      bool   `json:"embyStrictStream"`
-	TempDir               string `json:"tempDir"`
-	STRMDir               string `json:"strmDir"`
-	ScanIntervalMin       int    `json:"scanIntervalMinutes"`
-	RequestIntervalMS     int    `json:"requestIntervalMs"`
-	MaxDirsPerScan        int    `json:"maxDirsPerScan"`
-	MaxRequestsScan       int    `json:"maxRequestsPerScan"`
-	MaxScanSeconds        int    `json:"maxScanSeconds"`
-	TianyiExtraHosts      string `json:"tianyiExtraHosts"`
-	StrictDirectHost      bool   `json:"strictDirectHost"`
-	EmbyPathMap           string `json:"embyPathMap"`
-	DirectURLCacheSec     int    `json:"directUrlCacheSeconds"`
-	TMDBAPIKey            string `json:"tmdbApiKey"`
-	TMDBProxy             string `json:"tmdbProxy"`
-	TMDBLanguage          string `json:"tmdbLanguage"`
-	OrganizeEnabled       bool   `json:"organizeEnabled"`
-	OrganizedDir          string `json:"organizedDir"`
-	OrganizeMovieTemplate string `json:"organizeMovieTemplate"`
-	OrganizeTVTemplate    string `json:"organizeTvTemplate"`
-	OrganizeRulesJSON     string `json:"organizeRulesJson"`
-	OrganizeRulesVersion  int64  `json:"organizeRulesVersion"`
+	AdminPasswordHash     string      `json:"adminPasswordHash"`
+	SessionSecret         string      `json:"sessionSecret"`
+	PlayBaseURL           string      `json:"playBaseUrl"`
+	BackendURL            string      `json:"backendUrl"`
+	EmbyAPIKey            string      `json:"embyApiKey"`
+	EmbyAutoRefresh       bool        `json:"embyAutoRefresh"`
+	EmbyStrictStream      bool        `json:"embyStrictStream"`
+	TempDir               string      `json:"tempDir"`
+	STRMDir               string      `json:"strmDir"`
+	ScanIntervalMin       int         `json:"scanIntervalMinutes"`
+	RequestIntervalMS     int         `json:"requestIntervalMs"`
+	MaxDirsPerScan        int         `json:"maxDirsPerScan"`
+	MaxRequestsScan       int         `json:"maxRequestsPerScan"`
+	MaxScanSeconds        int         `json:"maxScanSeconds"`
+	TianyiExtraHosts      string      `json:"tianyiExtraHosts"`
+	StrictDirectHost      bool        `json:"strictDirectHost"`
+	EmbyPathMap           string      `json:"embyPathMap"`
+	DirectURLCacheSec     int         `json:"directUrlCacheSeconds"`
+	TMDBAPIKey            string      `json:"tmdbApiKey"`
+	TMDBProxy             string      `json:"tmdbProxy"`
+	TMDBLanguage          string      `json:"tmdbLanguage"`
+	TMDBAPIBase           string      `json:"tmdbApiBase"`
+	TMDBImageBase         string      `json:"tmdbImageBase"`
+	Proxy                 ProxyConfig `json:"proxy"`
+	OrganizeEnabled       bool        `json:"organizeEnabled"`
+	OrganizedDir          string      `json:"organizedDir"`
+	OrganizeMovieTemplate string      `json:"organizeMovieTemplate"`
+	OrganizeTVTemplate    string      `json:"organizeTvTemplate"`
+	OrganizeRulesJSON     string      `json:"organizeRulesJson"`
+	OrganizeRulesVersion  int64       `json:"organizeRulesVersion"`
+}
+
+// ProxyConfig is the emby module global network proxy. Only TMDB metadata
+// requests may use it; everything else (cloud189, Emby) stays direct.
+type ProxyConfig struct {
+	URL        string `json:"url"`
+	UseForTMDB bool   `json:"useForTMDB"`
 }
 
 type Account struct {
@@ -145,7 +155,7 @@ func DefaultConfig(strmDir string) Config {
 		MaxDirsPerScan:        500,
 		MaxRequestsScan:       500,
 		MaxScanSeconds:        300,
-		DirectURLCacheSec:     60,
+		DirectURLCacheSec:     1800,
 		TMDBLanguage:          "zh-CN",
 		OrganizeEnabled:       true,
 		OrganizedDir:          "./emby-organized",
@@ -204,10 +214,16 @@ func Open(dataDir, strmDir string) (*Store, error) {
 		cfg.BackendURL = "http://127.0.0.1:8096"
 	}
 	if cfg.DirectURLCacheSec < 0 {
-		cfg.DirectURLCacheSec = 60
+		cfg.DirectURLCacheSec = 1800
 	}
 	if cfg.TMDBLanguage == "" {
 		cfg.TMDBLanguage = "zh-CN"
+	}
+	// Migrate the legacy single-field TMDB proxy to the structured proxy config.
+	if strings.TrimSpace(cfg.Proxy.URL) == "" && strings.TrimSpace(cfg.TMDBProxy) != "" {
+		cfg.Proxy.URL = strings.TrimSpace(cfg.TMDBProxy)
+		cfg.Proxy.UseForTMDB = true
+		cfg.TMDBProxy = ""
 	}
 	if cfg.OrganizedDir == "" {
 		cfg.OrganizedDir = "./emby-organized"

@@ -525,81 +525,95 @@ func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, i
 	if len(tokens) == 0 {
 		return nil, "", fmt.Errorf("缺少 Emby 访问 Token")
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
-	userIDs := map[string]string{}
+	// Short per-request timeout: this runs on the playback hot path and must
+	// not stall startup when Emby is slow to answer or a route is missing.
+	client := &http.Client{Timeout: 2 * time.Second}
 	var lastErr error
 	for _, te := range tokens {
-		uid, ok := userIDs[te.token]
-		if !ok {
-			uid = p.lookupEmbyUserID(ctx, base, te.token)
-			userIDs[te.token] = uid
+		// Token groups stay ordered (client token first, API key as fallback),
+		// while every candidate URL inside a group is probed concurrently so a
+		// batch of 404s costs one timeout instead of one per URL.
+		uid := p.lookupEmbyUserID(ctx, base, te.token)
+		urls := embyItemDetailURLs(base, itemID, uid)
+		results := make(chan itemProbeResult, len(urls))
+		for _, u := range urls {
+			go func(u string) { results <- probeEmbyItemDetail(ctx, client, u, te.token) }(u)
 		}
-		for _, u := range embyItemDetailURLs(base, itemID, uid) {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-			if err != nil {
-				lastErr = err
-				continue
+		for range urls {
+			r := <-results
+			if len(r.paths) > 0 {
+				return r.paths, te.source, nil
 			}
-			req.Header.Set("X-Emby-Token", te.token)
-			res, err := client.Do(req)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			body, _ := io.ReadAll(io.LimitReader(res.Body, 2<<20))
-			_ = res.Body.Close()
-			if res.StatusCode != http.StatusOK {
-				lastErr = fmt.Errorf("Emby Items API HTTP %d", res.StatusCode)
-				if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-					break // token rejected: try the fallback token
-				}
-				continue
-			}
-			var info struct {
-				Path  string `json:"Path"`
-				Items []struct {
-					Path         string `json:"Path"`
-					MediaSources []struct {
-						Path string `json:"Path"`
-					} `json:"MediaSources"`
-				} `json:"Items"`
-				MediaSources []struct {
-					Path string `json:"Path"`
-				} `json:"MediaSources"`
-			}
-			if err := json.Unmarshal(body, &info); err != nil {
-				lastErr = err
-				continue
-			}
-			seen := map[string]bool{}
-			out := []string{}
-			addPath := func(v string) {
-				v = strings.TrimSpace(v)
-				if v != "" && !seen[v] {
-					seen[v] = true
-					out = append(out, v)
-				}
-			}
-			addPath(info.Path)
-			for _, ms := range info.MediaSources {
-				addPath(ms.Path)
-			}
-			for _, it := range info.Items {
-				addPath(it.Path)
-				for _, ms := range it.MediaSources {
-					addPath(ms.Path)
-				}
-			}
-			if len(out) > 0 {
-				return out, te.source, nil
-			}
-			lastErr = fmt.Errorf("Emby 媒体项没有 Path")
+			lastErr = r.err
 		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("无法获取 Emby 媒体项路径")
 	}
 	return nil, "", lastErr
+}
+
+// itemProbeResult is the outcome of one item-detail URL probe.
+type itemProbeResult struct {
+	paths []string
+	err   error
+}
+
+// probeEmbyItemDetail fetches one item-detail URL and extracts all candidate
+// paths (Item.Path plus MediaSources[].Path, including list results).
+func probeEmbyItemDetail(ctx context.Context, client *http.Client, u, token string) itemProbeResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return itemProbeResult{err: err}
+	}
+	req.Header.Set("X-Emby-Token", token)
+	res, err := client.Do(req)
+	if err != nil {
+		return itemProbeResult{err: err}
+	}
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return itemProbeResult{err: fmt.Errorf("Emby Items API HTTP %d", res.StatusCode)}
+	}
+	var info struct {
+		Path  string `json:"Path"`
+		Items []struct {
+			Path         string `json:"Path"`
+			MediaSources []struct {
+				Path string `json:"Path"`
+			} `json:"MediaSources"`
+		} `json:"Items"`
+		MediaSources []struct {
+			Path string `json:"Path"`
+		} `json:"MediaSources"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return itemProbeResult{err: err}
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	addPath := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	addPath(info.Path)
+	for _, ms := range info.MediaSources {
+		addPath(ms.Path)
+	}
+	for _, it := range info.Items {
+		addPath(it.Path)
+		for _, ms := range it.MediaSources {
+			addPath(ms.Path)
+		}
+	}
+	if len(out) == 0 {
+		return itemProbeResult{err: fmt.Errorf("Emby 媒体项没有 Path")}
+	}
+	return itemProbeResult{paths: out}
 }
 
 // embyItemDetailURLs returns candidate item-detail URLs for a base URL. Emby
@@ -636,7 +650,7 @@ func (p *PlaybackService) lookupEmbyUserID(ctx context.Context, base, token stri
 	if base == "" || token == "" {
 		return ""
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second}
 	rels := []string{"/Users", "/Users/Public"}
 	for _, rel := range rels {
 		for _, u := range []string{base + rel, base + "/emby" + rel} {
@@ -696,6 +710,26 @@ func embyItemProbePaths(base, itemID string) []string {
 	return out
 }
 
+// embyItemFileURLs returns the item file endpoints that serve the raw file
+// content (the STRM text). Unlike embyItemProbePaths they never touch the
+// /Videos streaming endpoints, so a fast-path probe cannot be counted as a
+// backend stream fetch.
+func embyItemFileURLs(base, itemID string) []string {
+	id := url.PathEscape(itemID)
+	return []string{base + "/Items/" + id + "/File", base + "/emby/Items/" + id + "/File"}
+}
+
+// fetchEmbySTRMFile reads the item's STRM text from the item file endpoints
+// only. It is the fast path on the playback hot path: one cheap request that
+// works on Emby 4.9+ without resolving user ids or probing item detail routes.
+func (p *PlaybackService) fetchEmbySTRMFile(ctx context.Context, cfg Config, itemID, clientToken string, maxBytes int64) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BackendURL), "/")
+	if base == "" {
+		return "", fmt.Errorf("未配置 Emby 后端地址")
+	}
+	return fetchEmbySTRMFromURLs(ctx, embyProbeToken(cfg, clientToken), embyItemFileURLs(base, itemID), maxBytes)
+}
+
 // fetchEmbyItemFileContent reads a small slice of the item's raw content and
 // extracts the /play/{token} URL written inside our STRM files. Emby may either
 // return the STRM text directly (200) or 302 to the URL inside it; both are
@@ -705,22 +739,32 @@ func (p *PlaybackService) fetchEmbyItemFileContent(ctx context.Context, cfg Conf
 	if base == "" {
 		return "", fmt.Errorf("未配置 Emby 后端地址")
 	}
+	return fetchEmbySTRMFromURLs(ctx, embyProbeToken(cfg, clientToken), embyItemProbePaths(base, itemID), maxBytes)
+}
+
+func embyProbeToken(cfg Config, clientToken string) string {
+	if token := strings.TrimSpace(clientToken); token != "" {
+		return token
+	}
+	return strings.TrimSpace(cfg.EmbyAPIKey)
+}
+
+// fetchEmbySTRMFromURLs probes the given URLs for the STRM text and extracts
+// the embedded /play/{token} URL. Short timeouts keep the playback hot path
+// snappy even when a route is missing on the target Emby version.
+func fetchEmbySTRMFromURLs(ctx context.Context, token string, urls []string, maxBytes int64) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = 8 << 10
 	}
-	token := strings.TrimSpace(clientToken)
-	if token == "" {
-		token = strings.TrimSpace(cfg.EmbyAPIKey)
-	}
 	client := &http.Client{
-		Timeout: 8 * time.Second,
+		Timeout: 2 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 	tried, errs := []string{}, []string{}
-	for _, u := range embyItemProbePaths(base, itemID) {
-		reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	for _, u := range urls {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
 		if err != nil {
 			cancel()

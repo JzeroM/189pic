@@ -85,7 +85,8 @@ func main() {
 		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBAPIKey = v })
 	}
 	if v := strings.TrimSpace(os.Getenv("TMDB_PROXY")); v != "" {
-		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBProxy = v })
+		// Map the legacy env var onto the structured proxy config (TMDB scope).
+		_ = st.SaveConfig(func(c *emby.Config) { c.Proxy = emby.ProxyConfig{URL: v, UseForTMDB: true} })
 	}
 	if v := strings.TrimSpace(os.Getenv("TMDB_LANGUAGE")); v != "" {
 		_ = st.SaveConfig(func(c *emby.Config) { c.TMDBLanguage = v })

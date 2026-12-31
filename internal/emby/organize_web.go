@@ -240,8 +240,12 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 	now := time.Now().Unix()
 	rec, _ := s.st.OrganizeRecordByToken(token)
 	if rec == nil {
-		rec = &OrganizeRecord{Token: token, CreatedAt: now, AccountID: res.AccountID, RootID: res.RootID, CASID: res.CASID, CASPath: res.CASPath, SourceRel: rc.RelPath, SourceName: res.CASName}
+		rec = &OrganizeRecord{Token: token, CreatedAt: now, SourceRel: rc.RelPath, SourceName: res.CASName}
 	}
+	// Always refresh the stable CAS identity so the identity-level override is
+	// saved against the current account/cas even when the record pre-existed
+	// with stale or empty identity fields.
+	rec.AccountID, rec.RootID, rec.CASID, rec.CASPath = res.AccountID, res.RootID, res.CASID, res.CASPath
 	genresStr, genreIDsStr, countriesStr, lang := formatTMDBDetails(details)
 	category := classifyByTMDB(rules, mediaType, details.Genres, details.OriginCountries, details.OriginalLanguage)
 	rec.MediaType = mediaType

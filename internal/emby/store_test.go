@@ -22,6 +22,9 @@ func TestOpenDefaultsAndConfigPersistence(t *testing.T) {
 	if cfg.TempDir != "/189pic_emby_temp" || cfg.BackendURL != "http://127.0.0.1:8096" || !cfg.EmbyStrictStream {
 		t.Fatalf("defaults = %+v", cfg)
 	}
+	if cfg.DirectURLCacheSec != 1800 {
+		t.Fatalf("DirectURLCacheSec default = %d, want 1800", cfg.DirectURLCacheSec)
+	}
 	if cfg.ScanIntervalMin != 60 || cfg.MaxDirsPerScan != 500 || cfg.MaxRequestsScan != 500 || cfg.MaxScanSeconds != 300 {
 		t.Fatalf("scan defaults = %+v", cfg)
 	}
@@ -313,5 +316,50 @@ func TestResetScanDue(t *testing.T) {
 	d, _ := st.Dir(accID, "D1")
 	if d.NextScanAt != 0 {
 		t.Fatalf("NextScanAt = %d", d.NextScanAt)
+	}
+}
+
+func TestConfigProxyMigrationAndTmdbBases(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	strmDir := filepath.Join(t.TempDir(), "strm")
+	st, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Legacy single-field TMDB proxy + new base overrides.
+	if err := st.SaveConfig(func(c *Config) {
+		c.TMDBProxy = "http://legacy-proxy:7890"
+		c.TMDBAPIBase = "https://api.tmdb.example/3"
+		c.TMDBImageBase = "https://image.tmdb.example/t/p"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	// Reopen runs the migration: legacy tmdbProxy maps onto Proxy with TMDB scope.
+	st2, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	cfg := st2.Config()
+	if cfg.Proxy.URL != "http://legacy-proxy:7890" || !cfg.Proxy.UseForTMDB {
+		t.Fatalf("legacy proxy migration = %+v", cfg.Proxy)
+	}
+	if cfg.TMDBProxy != "" {
+		t.Fatalf("legacy tmdbProxy should be cleared, got %q", cfg.TMDBProxy)
+	}
+	if cfg.TMDBAPIBase != "https://api.tmdb.example/3" || cfg.TMDBImageBase != "https://image.tmdb.example/t/p" {
+		t.Fatalf("tmdb bases = %+v", cfg)
+	}
+	// Structured proxy survives further reopens and legacy field stays empty.
+	_ = st2.Close()
+	st3, err := Open(dataDir, strmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st3.Close()
+	cfg = st3.Config()
+	if cfg.Proxy.URL != "http://legacy-proxy:7890" || !cfg.Proxy.UseForTMDB || cfg.TMDBProxy != "" {
+		t.Fatalf("proxy persist = %+v", cfg.Proxy)
 	}
 }

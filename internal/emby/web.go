@@ -122,7 +122,9 @@ func (s *Service) settingsView(cfg Config) map[string]any {
 		"localIPs":              LocalIPs(),
 		"directUrlCacheSeconds": cfg.DirectURLCacheSec,
 		"tmdbApiKey":            "", "hasTmdbApiKey": strings.TrimSpace(cfg.TMDBAPIKey) != "",
-		"tmdbProxy": cfg.TMDBProxy, "tmdbLanguage": cfg.TMDBLanguage,
+		"tmdbProxy": cfg.Proxy.URL, "tmdbLanguage": cfg.TMDBLanguage,
+		"tmdbApiBase": cfg.TMDBAPIBase, "tmdbImageBase": cfg.TMDBImageBase,
+		"proxy":           map[string]any{"url": cfg.Proxy.URL, "useForTMDB": cfg.Proxy.UseForTMDB},
 		"organizeEnabled": cfg.OrganizeEnabled, "organizedDir": cfg.OrganizedDir,
 		"organizeMovieTemplate": cfg.OrganizeMovieTemplate, "organizeTvTemplate": cfg.OrganizeTVTemplate,
 		"organizeRulesJson": cfg.OrganizeRulesJSON, "organizeRulesVersion": cfg.OrganizeRulesVersion,
@@ -265,6 +267,25 @@ func (s *Service) handlePlaybackLogsClear(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// validateProxyURL checks a proxy URL from the settings form. Empty means
+// direct connection. Only http/https/socks5 schemes are supported.
+func validateProxyURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", errors.New("代理地址格式无效，应为 http://host:port 或 socks5://host:port")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5":
+	default:
+		return "", errors.New("代理协议仅支持 http、https、socks5")
+	}
+	return raw, nil
+}
+
 func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsView(s.st.Config()))
 }
@@ -292,6 +313,12 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		ClearTMDBAPIKey   bool    `json:"clearTmdbApiKey"`
 		TMDBProxy         *string `json:"tmdbProxy"`
 		TMDBLanguage      *string `json:"tmdbLanguage"`
+		TMDBAPIBase       *string `json:"tmdbApiBase"`
+		TMDBImageBase     *string `json:"tmdbImageBase"`
+		Proxy             *struct {
+			URL        string `json:"url"`
+			UseForTMDB bool   `json:"useForTMDB"`
+		} `json:"proxy"`
 		OrganizeEnabled   *bool   `json:"organizeEnabled"`
 		OrganizedDir      *string `json:"organizedDir"`
 		MovieTemplate     *string `json:"organizeMovieTemplate"`
@@ -387,8 +414,8 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		next.EmbyPathMap = strings.TrimSpace(*in.EmbyPathMap)
 	}
 	if in.DirectURLCacheSec != nil {
-		if *in.DirectURLCacheSec < 0 || *in.DirectURLCacheSec > 120 {
-			writeErr(w, http.StatusBadRequest, "直链缓存时间需在 0～120 秒之间")
+		if *in.DirectURLCacheSec < 0 || *in.DirectURLCacheSec > 43200 {
+			writeErr(w, http.StatusBadRequest, "直链缓存时间需在 0～43200 秒（12 小时）之间")
 			return
 		}
 		next.DirectURLCacheSec = *in.DirectURLCacheSec
@@ -400,14 +427,14 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		next.TMDBAPIKey = ""
 	}
 	if in.TMDBProxy != nil {
-		proc := strings.TrimSpace(*in.TMDBProxy)
-		if proc != "" {
-			if u, err := url.Parse(proc); err != nil || u.Scheme == "" || u.Host == "" {
-				writeErr(w, http.StatusBadRequest, "TMDB 代理地址无效")
-				return
-			}
+		// Legacy single-field TMDB proxy input: map it onto the structured
+		// proxy config so old clients keep working (empty clears the proxy).
+		u, err := validateProxyURL(*in.TMDBProxy)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
 		}
-		next.TMDBProxy = proc
+		next.Proxy = ProxyConfig{URL: u, UseForTMDB: u != ""}
 	}
 	if in.TMDBLanguage != nil {
 		lang := strings.TrimSpace(*in.TMDBLanguage)
@@ -415,6 +442,34 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			lang = "zh-CN"
 		}
 		next.TMDBLanguage = lang
+	}
+	if in.TMDBAPIBase != nil {
+		base := strings.TrimSpace(*in.TMDBAPIBase)
+		if base != "" {
+			if u, err := url.Parse(base); err != nil || u.Scheme == "" || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "TMDB API 替代地址无效，应为 http(s)://host[/3]")
+				return
+			}
+		}
+		next.TMDBAPIBase = base
+	}
+	if in.TMDBImageBase != nil {
+		base := strings.TrimSpace(*in.TMDBImageBase)
+		if base != "" {
+			if u, err := url.Parse(base); err != nil || u.Scheme == "" || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "TMDB 图片替代地址无效，应为 http(s)://host[/t/p]")
+				return
+			}
+		}
+		next.TMDBImageBase = base
+	}
+	if in.Proxy != nil {
+		u, err := validateProxyURL(in.Proxy.URL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		next.Proxy = ProxyConfig{URL: u, UseForTMDB: in.Proxy.UseForTMDB}
 	}
 	if in.OrganizeEnabled != nil {
 		next.OrganizeEnabled = *in.OrganizeEnabled
@@ -461,7 +516,9 @@ func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.OrganizeRulesVersion++
 	}
-	tmdbChanged := next.TMDBAPIKey != old.TMDBAPIKey || next.TMDBProxy != old.TMDBProxy
+	tmdbChanged := next.TMDBAPIKey != old.TMDBAPIKey || next.TMDBProxy != old.TMDBProxy ||
+		next.TMDBAPIBase != old.TMDBAPIBase || next.TMDBImageBase != old.TMDBImageBase ||
+		next.Proxy != old.Proxy
 	if err := s.st.SaveConfig(func(c *Config) { *c = next }); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

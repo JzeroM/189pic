@@ -73,35 +73,76 @@
     </section>
 
     <section id="tab-settings" class="tab-panel">
-      <div class="section-head"><div><h2>设置</h2><p class="muted">模块地址必须填写完整 http:// 或 https:// 地址，并用于生成 STRM</p></div><button id="embyTestBtn" class="btn ghost" type="button">测试 Emby 连接</button></div>
-      <form id="settingsForm" class="card form-grid">
-        <label class="field span2"><span>模块访问地址（STRM 内容基址，必须完整 http:// 或 https://）</span><input id="setPlayBase" required placeholder="http://192.168.1.10:9999"><span class="muted small" id="ipHints"></span></label>
-        <label class="field"><span>Emby 后端地址（6666 反代目标）</span><input id="setBackend" placeholder="http://127.0.0.1:8096"></label>
-        <label class="field"><span>Emby API Key（可选，自动刷新/媒体项查询兜底）</span><input id="setEmbyKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearEmbyKey" type="checkbox"><span>清除已有 API Key</span></label></label>
-        <label class="field"><span>天翼临时还原目录</span><div class="input-row"><input id="setTempDir" required placeholder="/189pic_emby_temp"><button id="tempDirPickBtn" class="btn ghost small" type="button">选择目录</button></div></label>
-        <label class="field"><span>本地 STRM 输出目录</span><input id="setStrmDir" readonly><span class="muted small" id="strmDirHint">Emby 媒体库根目录请指向整个 STRM 目录对应位置。</span></label>
-        <label class="field"><span>扫描间隔（分钟）</span><input id="setScanInterval" type="number" min="1"></label>
-        <label class="field"><span>请求最小间隔（毫秒）</span><input id="setReqInterval" type="number" min="0"></label>
-        <label class="field"><span>每轮最大目录数</span><input id="setMaxDirs" type="number" min="1"></label>
-        <label class="field"><span>每轮最大请求数</span><input id="setMaxReqs" type="number" min="1"></label>
-        <label class="field"><span>每轮最大耗时（秒）</span><input id="setMaxSeconds" type="number" min="10"></label>
-        <label class="field"><span>天翼额外直链域名（可选，逗号分隔）</span><input id="setTianyiHosts"></label>
-        <label class="field"><span>直链缓存时间（秒，0 表示每次重新获取，最大 120）</span><input id="setDirectCache" type="number" min="0" max="120"></label>
-        <label class="field"><span>TMDB API Key（可选，用于分类整理）</span><input id="setTmdbKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearTmdbKey" type="checkbox"><span>清除已有 TMDB Key</span></label></label>
-        <label class="field"><span>TMDB 代理地址（可选）</span><input id="setTmdbProxy" placeholder="http://127.0.0.1:7890"></label>
-        <label class="field"><span>TMDB 语言</span><input id="setTmdbLang" placeholder="zh-CN"></label>
-        <div class="field"><span>&nbsp;</span><div class="row"><button id="tmdbTestBtn" class="btn ghost" type="button">测试 TMDB 连接</button></div></div>
-        <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：Emby 媒体库根目录指向整个 STRM 或整理根目录时，模块会自动按相对路径/整理路径匹配。仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块挂载根目录，例如 /media=/strm 或 /media=/emby-strm。</span></label>
-        <label class="check"><input id="setOrganizeEnabled" type="checkbox"><span>启用内置整理（硬链接到整理目录，需与 STRM 目录同一文件系统）</span></label>
-        <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描/整理路径变化后自动刷新 Emby 媒体库</span></label>
-        <label class="check"><input id="setEmbyStrictStream" type="checkbox" checked><span>禁止播放流回退 Emby（只允许 302；转码/HLS 播放也会被拦截并报错）</span></label>
-        <label class="field"><span>整理输出目录（模块容器/本机路径，需与 STRM 目录同文件系统）</span><input id="setOrganizedDir" required placeholder="/emby-organized"></label>
-        <label class="field span2"><span>电影目录/文件模板</span><textarea id="setMovieTemplate" rows="2"></textarea></label>
-        <label class="field span2"><span>剧集目录/文件模板</span><textarea id="setTvTemplate" rows="2"></textarea></label>
-        <label class="field span2"><span>分类规则 JSON（高级，留空使用内置默认规则）</span><textarea id="setRulesJson" rows="2" placeholder="留空使用内置默认分类规则"></textarea><span class="muted small">默认规则：动画电影/动漫/儿童/综艺/纪录片/华语电影/港台剧/国产剧/日韩电影/日韩剧/欧美电影/欧美剧/其他剧集/其他电影。可留空；修改后自动增量重建整理链接。</span></label>
-        <div class="row span2"><button id="resetTemplatesBtn" class="btn ghost" type="button">恢复默认模板</button></div>
-        <label class="check"><input id="setStrictHost" type="checkbox"><span>严格限制天翼直链域名</span></label>
-        <div class="row span2"><button class="btn primary" type="submit">保存设置</button></div>
+      <div class="section-head"><div><h2>设置</h2><p class="muted">模块地址必须填写完整 http:// 或 https:// 地址，并用于生成 STRM</p></div><div class="row"><button id="embyTestBtn" class="btn ghost" type="button">测试 Emby 连接</button><button class="btn primary" type="submit" form="settingsForm">保存设置</button></div></div>
+      <form id="settingsForm" class="settings-form">
+        <div class="card">
+          <div class="card-head">🌐 网络与地址</div>
+          <div class="form-grid">
+            <label class="field span2"><span>模块访问地址（STRM 内容基址，必须完整 http:// 或 https://）</span><input id="setPlayBase" required placeholder="http://192.168.1.10:9999"><span class="muted small" id="ipHints"></span></label>
+            <label class="field"><span>Emby 后端地址（6666 反代目标）</span><input id="setBackend" placeholder="http://127.0.0.1:8096"></label>
+            <label class="field"><span>本地 STRM 输出目录</span><input id="setStrmDir" readonly><span class="muted small" id="strmDirHint">Emby 媒体库根目录请指向整个 STRM 目录对应位置。</span></label>
+            <label class="field span2"><span>Emby 媒体库路径映射（高级选项，一般留空）</span><textarea id="setEmbyPathMap" rows="2" placeholder="/media=/strm"></textarea><span class="muted small" id="embyPathMapHint">一般留空即可：仅特殊挂载无法匹配时才填写，格式：Emby看到的目录=本模块挂载根目录。</span></label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">📡 扫描调度</div>
+          <div class="form-grid">
+            <label class="field"><span>扫描间隔（分钟）</span><input id="setScanInterval" type="number" min="1"></label>
+            <label class="field"><span>请求最小间隔（毫秒）</span><input id="setReqInterval" type="number" min="0"></label>
+            <label class="field"><span>每轮最大目录数</span><input id="setMaxDirs" type="number" min="1"></label>
+            <label class="field"><span>每轮最大请求数</span><input id="setMaxReqs" type="number" min="1"></label>
+            <label class="field"><span>每轮最大耗时（秒）</span><input id="setMaxSeconds" type="number" min="10"></label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">☁️ 天翼云与直链</div>
+          <div class="form-grid">
+            <label class="field"><span>天翼临时还原目录</span><div class="input-row"><input id="setTempDir" required placeholder="/189pic_emby_temp"><button id="tempDirPickBtn" class="btn ghost small" type="button">选择目录</button></div></label>
+            <label class="field"><span>天翼额外直链域名（可选，逗号分隔）</span><input id="setTianyiHosts"></label>
+            <label class="field"><span>直链缓存时间（秒，0 表示每次重新获取，最大 43200 = 12 小时）</span><input id="setDirectCache" type="number" min="0" max="43200"></label>
+            <label class="check" style="align-self:end"><input id="setStrictHost" type="checkbox"><span>严格限制天翼直链域名</span></label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">🎬 TMDB</div>
+          <div class="form-grid">
+            <label class="field"><span>TMDB API Key（可选，用于分类整理）</span><input id="setTmdbKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearTmdbKey" type="checkbox"><span>清除已有 TMDB Key</span></label></label>
+            <label class="field"><span>TMDB 语言</span><input id="setTmdbLang" placeholder="zh-CN"></label>
+            <label class="field span2"><span>TMDB API 替代地址（可选，含 /3 前缀，如 https://api.tmdb.org/3）</span><input id="setTmdbApiBase" placeholder="留空使用官方地址"></label>
+            <label class="field span2"><span>TMDB 图片替代地址（可选，含 /t/p 前缀，如 https://image.tmdb.org/t/p）</span><input id="setTmdbImageBase" placeholder="留空使用官方地址"></label>
+            <div class="field span2"><span>TMDB 网络代理</span>
+              <div class="proxy-grid">
+                <select id="proxyProto"><option value="">不使用代理</option><option value="HTTP">HTTP</option><option value="HTTPS">HTTPS</option><option value="SOCKS5">SOCKS5</option></select>
+                <input id="proxyHost" placeholder="代理地址" style="grid-column:span 2">
+                <input id="proxyPort" placeholder="端口">
+                <input id="proxyUser" placeholder="用户名（可选）">
+                <input id="proxyPass" type="password" placeholder="密码（可选）">
+              </div>
+              <label class="check" style="margin-top:6px"><input id="proxyUseTmdb" type="checkbox"><span>TMDB 请求使用代理</span></label>
+            </div>
+            <div class="field"><span>&nbsp;</span><div class="row"><button id="tmdbTestBtn" class="btn ghost" type="button">测试 TMDB 连接</button></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">📁 内置整理</div>
+          <div class="form-grid">
+            <label class="check span2"><input id="setOrganizeEnabled" type="checkbox"><span>启用内置整理（硬链接到整理目录，需与 STRM 目录同一文件系统）</span></label>
+            <label class="field span2"><span>整理输出目录（模块容器/本机路径，需与 STRM 目录同文件系统）</span><input id="setOrganizedDir" required placeholder="/emby-organized"></label>
+            <label class="field span2"><span>电影目录/文件模板</span><textarea id="setMovieTemplate" rows="2"></textarea></label>
+            <label class="field span2"><span>剧集目录/文件模板</span><textarea id="setTvTemplate" rows="2"></textarea></label>
+            <label class="field span2"><span>分类规则 JSON（高级，留空使用内置默认规则）</span><textarea id="setRulesJson" rows="2" placeholder="留空使用内置默认分类规则"></textarea><span class="muted small">默认规则：动画电影/动漫/儿童/综艺/纪录片/华语电影/港台剧/国产剧/日韩电影/日韩剧/欧美电影/欧美剧/其他剧集/其他电影。可留空；修改后自动增量重建整理链接。</span></label>
+            <div class="row span2"><button id="resetTemplatesBtn" class="btn ghost" type="button">恢复默认模板</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">🔧 Emby 交互</div>
+          <div class="form-grid">
+            <label class="field span2"><span>Emby API Key（可选，自动刷新/媒体项查询兜底）</span><input id="setEmbyKey" type="password" placeholder="留空保持原 Key"><label class="check"><input id="setClearEmbyKey" type="checkbox"><span>清除已有 API Key</span></label></label>
+            <label class="check"><input id="setAutoRefresh" type="checkbox"><span>扫描/整理路径变化后自动刷新 Emby 媒体库</span></label>
+            <label class="check"><input id="setEmbyStrictStream" type="checkbox" checked><span>禁止播放流回退 Emby（只允许 302；转码/HLS 播放也会被拦截并报错）</span></label>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:4px"><button class="btn primary" type="submit">保存设置</button></div>
       </form>
     </section>
 

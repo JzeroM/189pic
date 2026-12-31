@@ -393,21 +393,34 @@ func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request
 	cp.itemFlights[itemID] = flight
 	cp.mu.Unlock()
 	cfg := cp.st.Config()
-	paths, tokenSource, err := cp.playback.lookupEmbyItemPaths(ctx, cfg, itemID, clientEmbyToken(r))
+	clientToken := clientEmbyToken(r)
+	var paths []string
+	var tokenSource string
+	var err error
+	// Fast path: our STRM files embed a /play/{token} URL, so reading the item
+	// file content directly resolves playback without any item-detail lookup
+	// (which 404s on Emby 4.9+ and used to cost several serial requests).
+	if itemPath, pverr := cp.playback.fetchEmbySTRMFile(ctx, cfg, itemID, clientToken, 8<<10); pverr == nil {
+		info.ItemPath = "strm-content"
+		info.ProbeURL = itemPath
+		paths = []string{itemPath}
+		tokenSource = "strm-content"
+	} else {
+		paths, tokenSource, err = cp.playback.lookupEmbyItemPaths(ctx, cfg, itemID, clientToken)
+		if err != nil || len(paths) == 0 {
+			// Some Emby deployments do not expose GET /Items/{id}; fall back to
+			// the item's STRM content via the broader probe routes.
+			if itemPath, pverr := cp.playback.fetchEmbyItemFileContent(ctx, cfg, itemID, clientToken, 8<<10); pverr == nil {
+				info.ItemPath = "strm-content"
+				info.ProbeURL = itemPath
+				paths = []string{itemPath}
+				err = nil
+			}
+		}
+	}
 	info.TokenSource = tokenSource
 	info.Paths = paths
 	token := ""
-	if err != nil || len(paths) == 0 {
-		// Some Emby deployments do not expose GET /Items/{id}; fall back to the
-		// item's STRM content, which contains our /play/{token} URL.
-		if itemPath, pverr := cp.playback.fetchEmbyItemFileContent(ctx, cfg, itemID, clientEmbyToken(r), 8<<10); pverr == nil {
-			info.ItemPath = "strm-content"
-			info.ProbeURL = itemPath
-			paths = []string{itemPath}
-			info.Paths = paths
-			err = nil
-		}
-	}
 	if err == nil {
 		for _, path := range paths {
 			if t := playTokenFromLocation(path); t != "" {
