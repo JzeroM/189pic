@@ -31,6 +31,8 @@ type playbackResolveInfo struct {
 	Paths       []string `json:"paths,omitempty"`
 	MatchedPath string   `json:"matchedPath,omitempty"`
 	MatchedBy   string   `json:"matchedBy,omitempty"`
+	ItemPath    string   `json:"itemPath,omitempty"`
+	ProbeURL    string   `json:"probeUrl,omitempty"`
 }
 
 type PlayLogEntry struct {
@@ -172,7 +174,15 @@ func firstForwardedValue(v string) string {
 func playTokenFromLocation(loc string) string {
 	u, err := url.Parse(strings.TrimSpace(loc))
 	if err != nil {
-		return ""
+		// Bare "http://host/play/<token>" content lines may fail strict parsing only on odd whitespace; retry trimmed line.
+		lines := strings.Split(strings.TrimSpace(loc), "\n")
+		if len(lines) == 0 {
+			return ""
+		}
+		u, err = url.Parse(strings.TrimSpace(lines[0]))
+		if err != nil {
+			return ""
+		}
 	}
 	if strings.HasPrefix(u.Path, "/play/") {
 		token := strings.Trim(strings.TrimPrefix(u.Path, "/play/"), "/")
@@ -387,6 +397,17 @@ func (cp *ClientProxy) resolvePlaybackToken(ctx context.Context, r *http.Request
 	info.TokenSource = tokenSource
 	info.Paths = paths
 	token := ""
+	if err != nil || len(paths) == 0 {
+		// Some Emby deployments do not expose GET /Items/{id}; fall back to the
+		// item's STRM content, which contains our /play/{token} URL.
+		if itemPath, pverr := cp.playback.fetchEmbyItemFileContent(ctx, cfg, itemID, clientEmbyToken(r), 8<<10); pverr == nil {
+			info.ItemPath = "strm-content"
+			info.ProbeURL = itemPath
+			paths = []string{itemPath}
+			info.Paths = paths
+			err = nil
+		}
+	}
 	if err == nil {
 		for _, path := range paths {
 			if t := playTokenFromLocation(path); t != "" {
@@ -452,6 +473,9 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			entry.MatchedBy = info.MatchedBy
 			entry.Paths = info.Paths
 			entry.EmbyPath = strings.Join(info.Paths, " | ")
+			if info.ItemPath != "" {
+				entry.Reason = "Emby 详情接口无 Path，已从媒体内容读取 " + info.ItemPath
+			}
 			if err == nil && token != "" {
 				u, perr := cp.playback.Play(r.Context(), token)
 				if perr != nil {

@@ -16,8 +16,11 @@ type fakeEmbyBackend struct {
 
 	items        map[string]string
 	mediaSources map[string][]string
+	userItems    map[string]string
 	itemTokens   map[string][]string
+	strmContent  map[string]string
 	streamCalls  map[string]int
+	userIDs      []string
 	lastHost     string
 	lastFwdHost  string
 	lastFwdProto string
@@ -29,9 +32,59 @@ func newFakeEmbyBackend() *fakeEmbyBackend {
 	return &fakeEmbyBackend{
 		items:        map[string]string{},
 		mediaSources: map[string][]string{},
+		userItems:    map[string]string{},
 		itemTokens:   map[string][]string{},
+		strmContent:  map[string]string{},
 		streamCalls:  map[string]int{},
 	}
+}
+
+func (b *fakeEmbyBackend) unauthorized(id, token string) bool {
+	return id == "ITEM-401" && token != "api-key"
+}
+
+func (b *fakeEmbyBackend) writeItemPayload(w http.ResponseWriter, path string, ms []string) {
+	payload := map[string]any{"Path": path}
+	if len(ms) > 0 {
+		sources := make([]map[string]any, 0, len(ms))
+		for _, p := range ms {
+			sources = append(sources, map[string]any{"Path": p})
+		}
+		payload["MediaSources"] = sources
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (b *fakeEmbyBackend) writeUsers(w http.ResponseWriter) {
+	users := make([]map[string]any, 0, len(b.userIDs))
+	for _, id := range b.userIDs {
+		users = append(users, map[string]any{"Id": id, "Name": "User"})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(users)
+}
+
+func (b *fakeEmbyBackend) serveVideo(w http.ResponseWriter, r *http.Request, id string) {
+	b.mu.Lock()
+	b.streamCalls[id]++
+	content, hasStrm := b.strmContent[id]
+	b.mu.Unlock()
+	if hasStrm {
+		_, _ = w.Write([]byte(content))
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		_, _ = w.Write([]byte("proxied-post"))
+		return
+	}
+	if id == "ITEM-2" {
+		w.Header().Set("Content-Range", "bytes 0-1/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("BACKEND-STREAM"))
+		return
+	}
+	_, _ = w.Write([]byte("backend-stream-" + id))
 }
 
 func (b *fakeEmbyBackend) handler() http.Handler {
@@ -63,34 +116,54 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 		}
 		_, _ = w.Write([]byte("users-ok"))
 	})
-	mux.HandleFunc("/emby/Items/", func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimPrefix(r.URL.Path, "/emby/Items/")
-		token := r.Header.Get("X-Emby-Token")
-		b.mu.Lock()
-		b.itemTokens[id] = append(b.itemTokens[id], token)
-		b.mu.Unlock()
-		if id == "ITEM-401" && token != "api-key" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		path, ok := b.items[id]
-		if !ok {
+	mux.HandleFunc("/Users/Public", func(w http.ResponseWriter, r *http.Request) {
+		b.writeUsers(w)
+	})
+	mux.HandleFunc("/Users/", func(w http.ResponseWriter, r *http.Request) {
+		// /Users/{userId}/Items/{itemId} — the Emby 4.9+ canonical item route.
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 4 || !strings.EqualFold(parts[2], "Items") {
 			http.NotFound(w, r)
 			return
 		}
-		b.mu.Lock()
-		ms := append([]string(nil), b.mediaSources[id]...)
-		b.mu.Unlock()
-		payload := map[string]any{"Path": path}
-		if len(ms) > 0 {
-			sources := make([]map[string]any, 0, len(ms))
-			for _, p := range ms {
-				sources = append(sources, map[string]any{"Path": p})
+		b.serveItemDetail(w, r, parts[3], b.userItems)
+	})
+	mux.HandleFunc("/emby/Items/", func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/emby/Items/"), "/")
+		if strings.HasSuffix(rel, "/File") {
+			b.serveItemFile(w, r, strings.TrimSuffix(rel, "/File"))
+			return
+		}
+		b.serveItemDetail(w, r, rel, b.items)
+	})
+	mux.HandleFunc("/emby/Items", func(w http.ResponseWriter, r *http.Request) {
+		ids := r.URL.Query()["Ids"]
+		token := r.Header.Get("X-Emby-Token")
+		var items []map[string]any
+		for _, id := range ids {
+			if b.unauthorized(id, token) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
 			}
-			payload["MediaSources"] = sources
+			b.mu.Lock()
+			path, ok := b.items[id]
+			ms := append([]string(nil), b.mediaSources[id]...)
+			b.mu.Unlock()
+			if !ok {
+				continue
+			}
+			it := map[string]any{"Path": path}
+			if len(ms) > 0 {
+				sources := make([]map[string]any, 0, len(ms))
+				for _, p := range ms {
+					sources = append(sources, map[string]any{"Path": p})
+				}
+				it["MediaSources"] = sources
+			}
+			items = append(items, it)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(payload)
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items})
 	})
 	mux.HandleFunc("/Videos/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -98,22 +171,46 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 		if len(parts) >= 2 {
 			id = parts[1]
 		}
-		b.mu.Lock()
-		b.streamCalls[id]++
-		b.mu.Unlock()
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			_, _ = w.Write([]byte("proxied-post"))
-			return
+		b.serveVideo(w, r, id)
+	})
+	mux.HandleFunc("/emby/Videos/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		id := ""
+		if len(parts) >= 3 {
+			id = parts[2]
 		}
-		if id == "ITEM-2" {
-			w.Header().Set("Content-Range", "bytes 0-1/10")
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write([]byte("BACKEND-STREAM"))
-			return
-		}
-		_, _ = w.Write([]byte("backend-stream-" + id))
+		b.serveVideo(w, r, id)
 	})
 	return mux
+}
+
+func (b *fakeEmbyBackend) serveItemDetail(w http.ResponseWriter, r *http.Request, id string, src map[string]string) {
+	token := r.Header.Get("X-Emby-Token")
+	b.mu.Lock()
+	b.itemTokens[id] = append(b.itemTokens[id], token)
+	path, ok := src[id]
+	ms := append([]string(nil), b.mediaSources[id]...)
+	b.mu.Unlock()
+	if b.unauthorized(id, token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	b.writeItemPayload(w, path, ms)
+}
+
+func (b *fakeEmbyBackend) serveItemFile(w http.ResponseWriter, r *http.Request, id string) {
+	b.mu.Lock()
+	content, ok := b.strmContent[id]
+	b.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write([]byte(content))
 }
 
 type proxyFixtureStruct struct {
@@ -480,6 +577,60 @@ func TestClientProxyPlayPlayURLFromMediaSourcesAndLogs(t *testing.T) {
 	if got := f.proxy.PlayLogs(0, 50); len(got) != 0 {
 		t.Fatalf("logs not cleared: %+v", got)
 	}
+}
+
+func TestClientProxyStrmContentFallback(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	// Emby 4.10 exposes no GET /Items/{id}; the item detail returns 404, but
+	// /Videos/{id}/original.strm serves the STRM text containing /play/{token}.
+	f.backend.mu.Lock()
+	f.backend.strmContent["ITEM-STRM"] = "http://192.168.0.93:9999/play/" + f.res1.Token + "\n"
+	f.backend.mu.Unlock()
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-STRM/original.strm?static=true&api_key=client-token", nil)
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("strm-content fallback = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if f.fake.restoreCalls != 1 {
+		t.Fatalf("restore calls = %d", f.fake.restoreCalls)
+	}
+	logs := f.proxy.PlayLogs(0, 10)
+	if len(logs) != 1 || logs[0].Event != "redirect" || logs[0].MatchedBy != "play-url" {
+		t.Fatalf("strm fallback log = %+v", logs)
+	}
+	if !strings.Contains(logs[0].Reason, "媒体内容") {
+		t.Fatalf("strm fallback reason = %q", logs[0].Reason)
+	}
+
+	// STRM content without a /play/ URL still blocks in strict mode (no Emby fallback).
+	f.backend.mu.Lock()
+	f.backend.strmContent["ITEM-STRM2"] = "not-a-play-url\n"
+	f.backend.mu.Unlock()
+	rec = clientRequest(h, http.MethodGet, "/Videos/ITEM-STRM2/original.strm", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "禁止回退 Emby") {
+		t.Fatalf("no-play-url strm fallback = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClientProxyUserItemRouteFallback(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	// Emby 4.9+ exposes items only via /Users/{UserId}/Items/{Id}; the legacy
+	// /Items/{Id} GET returns 404. Resolve the user id from /Users/Public.
+	f.backend.mu.Lock()
+	f.backend.userIDs = []string{"USER-1"}
+	f.backend.userItems["ITEM-U1"] = filepath.Join(f.strmDir, "媒体", "a.strm")
+	f.backend.mu.Unlock()
+	rec := clientRequest(h, http.MethodGet, "/Videos/ITEM-U1/stream", map[string]string{"X-Emby-Token": "client-token"})
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("user-item route = %d %q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	f.backend.mu.Lock()
+	if _, ok := f.backend.items["ITEM-U1"]; ok {
+		f.backend.mu.Unlock()
+		t.Fatal("ITEM-U1 must be absent from the legacy items map to prove /Users/{UserId}/Items/{Id} was used")
+	}
+	f.backend.mu.Unlock()
 }
 
 func TestClientProxyAPIKeyFallback(t *testing.T) {

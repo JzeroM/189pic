@@ -495,6 +495,11 @@ func (p *PlaybackService) lookupEmbyItemPath(ctx context.Context, cfg Config, it
 
 // lookupEmbyItemPaths returns all candidate item paths (Item.Path plus
 // MediaSources[].Path) and the token source that succeeded.
+//
+// Emby 4.9+ removed the unauthenticated GET /Items/{Id} route; the canonical
+// way to fetch a single item is GET /Users/{UserId}/Items/{Id}. We resolve a
+// user id from /Users (admin token) or /Users/Public, then query that route,
+// and finally fall back to the legacy /Items/{Id} and /Items?Ids= list routes.
 func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, itemID, clientToken string) ([]string, string, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BackendURL), "/")
 	if base == "" {
@@ -520,16 +525,16 @@ func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, i
 	if len(tokens) == 0 {
 		return nil, "", fmt.Errorf("缺少 Emby 访问 Token")
 	}
-	paths := []string{base + "/emby/Items/" + url.PathEscape(itemID) + "?Fields=Path,MediaSources"}
-	if strings.HasSuffix(base, "/emby") {
-		paths = []string{base + "/Items/" + url.PathEscape(itemID) + "?Fields=Path,MediaSources"}
-	} else {
-		paths = append(paths, base+"/Items/"+url.PathEscape(itemID)+"?Fields=Path,MediaSources")
-	}
 	client := &http.Client{Timeout: 6 * time.Second}
+	userIDs := map[string]string{}
 	var lastErr error
 	for _, te := range tokens {
-		for _, u := range paths {
+		uid, ok := userIDs[te.token]
+		if !ok {
+			uid = p.lookupEmbyUserID(ctx, base, te.token)
+			userIDs[te.token] = uid
+		}
+		for _, u := range embyItemDetailURLs(base, itemID, uid) {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 			if err != nil {
 				lastErr = err
@@ -551,7 +556,13 @@ func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, i
 				continue
 			}
 			var info struct {
-				Path         string `json:"Path"`
+				Path  string `json:"Path"`
+				Items []struct {
+					Path         string `json:"Path"`
+					MediaSources []struct {
+						Path string `json:"Path"`
+					} `json:"MediaSources"`
+				} `json:"Items"`
 				MediaSources []struct {
 					Path string `json:"Path"`
 				} `json:"MediaSources"`
@@ -573,6 +584,12 @@ func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, i
 			for _, ms := range info.MediaSources {
 				addPath(ms.Path)
 			}
+			for _, it := range info.Items {
+				addPath(it.Path)
+				for _, ms := range it.MediaSources {
+					addPath(ms.Path)
+				}
+			}
 			if len(out) > 0 {
 				return out, te.source, nil
 			}
@@ -583,6 +600,160 @@ func (p *PlaybackService) lookupEmbyItemPaths(ctx context.Context, cfg Config, i
 		lastErr = fmt.Errorf("无法获取 Emby 媒体项路径")
 	}
 	return nil, "", lastErr
+}
+
+// embyItemDetailURLs returns candidate item-detail URLs for a base URL. Emby
+// serves the same routes both with and without a leading /emby prefix, so both
+// forms are emitted. When a user id is known, /Users/{UserId}/Items/{Id} (the
+// Emby 4.9+ canonical route) is tried first.
+func embyItemDetailURLs(base, itemID, userID string) []string {
+	id := url.PathEscape(itemID)
+	var rels []string
+	if userID != "" {
+		rels = append(rels, "/Users/"+url.PathEscape(userID)+"/Items/"+id+"?Fields=Path,MediaSources")
+	}
+	rels = append(rels,
+		"/Items/"+id+"?Fields=Path,MediaSources",
+		"/Items?Ids="+id+"&Fields=Path,MediaSources",
+	)
+	var out []string
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		for _, u := range []string{base + rel, base + "/emby" + rel} {
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
+// lookupEmbyUserID resolves a user id (Guid) usable for /Users/{UserId}/Items
+// lookups. Admin tokens can enumerate /Users; public logins are available via
+// /Users/Public. Returns "" when no user can be resolved.
+func (p *PlaybackService) lookupEmbyUserID(ctx context.Context, base, token string) string {
+	if base == "" || token == "" {
+		return ""
+	}
+	client := &http.Client{Timeout: 6 * time.Second}
+	rels := []string{"/Users", "/Users/Public"}
+	for _, rel := range rels {
+		for _, u := range []string{base + rel, base + "/emby" + rel} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("X-Emby-Token", token)
+			res, err := client.Do(req)
+			if err != nil {
+				continue
+			}
+			body, _ := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				continue
+			}
+			var users []struct {
+				ID   string `json:"Id"`
+				Name string `json:"Name"`
+			}
+			if json.Unmarshal(body, &users) != nil {
+				continue
+			}
+			for _, u := range users {
+				if u.ID != "" {
+					return u.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// embyItemProbePaths returns candidate URLs to read an item's raw content
+// (STRM text) when the items API does not expose a path.
+func embyItemProbePaths(base, itemID string) []string {
+	id := url.PathEscape(itemID)
+	// /Items/{Id}/File returns the original file content (the STRM text) and
+	// works on Emby 4.9+ where GET /Items/{Id} is gone; /Videos/{Id}/stream and
+	// /original.strm cover older Emby and Jellyfin-style playback routes.
+	rels := []string{
+		"/Items/" + id + "/File",
+		"/Videos/" + id + "/original.strm",
+		"/Videos/" + id + "/stream",
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		for _, u := range []string{base + rel, base + "/emby" + rel} {
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
+// fetchEmbyItemFileContent reads a small slice of the item's raw content and
+// extracts the /play/{token} URL written inside our STRM files. Emby may either
+// return the STRM text directly (200) or 302 to the URL inside it; both are
+// handled without following the redirect chain to the CDN.
+func (p *PlaybackService) fetchEmbyItemFileContent(ctx context.Context, cfg Config, itemID, clientToken string, maxBytes int64) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BackendURL), "/")
+	if base == "" {
+		return "", fmt.Errorf("未配置 Emby 后端地址")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 8 << 10
+	}
+	token := strings.TrimSpace(clientToken)
+	if token == "" {
+		token = strings.TrimSpace(cfg.EmbyAPIKey)
+	}
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	tried, errs := []string{}, []string{}
+	for _, u := range embyItemProbePaths(base, itemID) {
+		reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if token != "" {
+			req.Header.Set("X-Emby-Token", token)
+		}
+		req.Header.Set("Range", "bytes=0-8191")
+		res, err := client.Do(req)
+		if err != nil {
+			cancel()
+			errs = append(errs, u+": "+err.Error())
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(res.Body, maxBytes))
+		_ = res.Body.Close()
+		cancel()
+		tried = append(tried, fmt.Sprintf("%s -> HTTP %d", u, res.StatusCode))
+		if loc := playTokenFromLocation(res.Header.Get("Location")); loc != "" {
+			return "/play/" + loc, nil
+		}
+		if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+			continue
+		}
+		if loc := playTokenFromLocation(strings.TrimSpace(string(body))); loc != "" {
+			return "/play/" + loc, nil
+		}
+	}
+	if len(errs) > 0 {
+		return "", fmt.Errorf("Emby 内容探测失败: %s", strings.Join(append(tried, errs...), "; "))
+	}
+	return "", fmt.Errorf("Emby 内容中未找到 /play/ 地址: %s", strings.Join(tried, "; "))
 }
 
 // DeleteBlockedResource deletes the cloud CAS, original STRM, organized
