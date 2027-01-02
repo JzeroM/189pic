@@ -183,6 +183,93 @@ func (s *Service) handleOrganizeBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": queued})
 }
 
+func (s *Service) handleOrganizeDelete(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if s.organizer == nil {
+		writeErr(w, http.StatusInternalServerError, "整理器未初始化")
+		return
+	}
+	if err := s.organizer.DeleteRecordCascade(token); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.refreshEmbyAfterOrganizeDelete(1)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": 1})
+}
+
+func (s *Service) refreshEmbyAfterOrganizeDelete(deleted int) {
+	if deleted <= 0 {
+		return
+	}
+	cfg := s.st.Config()
+	if !cfg.EmbyAutoRefresh || strings.TrimSpace(cfg.BackendURL) == "" || strings.TrimSpace(cfg.EmbyAPIKey) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = refreshEmby(ctx, cfg)
+}
+
+func (s *Service) handleOrganizeBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Tokens    []string `json:"tokens"`
+		SelectAll bool     `json:"selectAll"`
+		Q         string   `json:"q"`
+		Path      string   `json:"path"`
+		Scope     string   `json:"scope"`
+		Category  string   `json:"category"`
+		Status    string   `json:"status"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if s.organizer == nil {
+		writeErr(w, http.StatusInternalServerError, "整理器未初始化")
+		return
+	}
+	tokens := []string{}
+	if in.SelectAll {
+		list, err := s.st.OrganizeTokensMatching(OrganizeListQuery{
+			Q: in.Q, Path: in.Path, Scope: in.Scope, Category: in.Category, Status: in.Status,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		tokens = list
+	} else {
+		seen := map[string]bool{}
+		for _, t := range in.Tokens {
+			t = strings.TrimSpace(t)
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			tokens = append(tokens, t)
+		}
+	}
+	if len(tokens) == 0 {
+		writeErr(w, http.StatusBadRequest, "请选择要删除的记录")
+		return
+	}
+	if len(tokens) > 2000 {
+		tokens = tokens[:2000]
+	}
+	deleted := 0
+	errs := []string{}
+	for _, token := range tokens {
+		if err := s.organizer.DeleteRecordCascade(token); err != nil {
+			errs = append(errs, token+": "+err.Error())
+			continue
+		}
+		deleted++
+	}
+	s.refreshEmbyAfterOrganizeDelete(deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "total": len(tokens), "deleted": deleted, "failed": len(errs), "errors": errs,
+	})
+}
+
 func (s *Service) handleOrganizeRun(w http.ResponseWriter, r *http.Request) {
 	if s.organizer != nil {
 		s.organizer.Trigger()

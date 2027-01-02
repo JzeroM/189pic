@@ -393,11 +393,12 @@ func (m *Manager) effectiveRule(t *store.ShareTask) (rename.Rule, bool, error) {
 }
 
 type shareFile struct {
-	entry        quark.ShareEntry
-	srcRelDir    string
-	targetRelDir string
-	season       int
-	info         media.Info
+	entry            quark.ShareEntry
+	srcRelDir        string
+	targetRelDir     string
+	baseTargetRelDir string
+	season           int
+	info             media.Info
 }
 
 type plannedFile struct {
@@ -583,8 +584,8 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	matchedSelection := false
 	visitedDirs := 0
 	scannedFiles := 0
-	var walk func(list []quark.ShareEntry, srcRelDir, targetRel string, inSelected bool, seasonInherited int) error
-	walk = func(list []quark.ShareEntry, srcRelDir, targetRel string, inSelected bool, seasonInherited int) error {
+	var walk func(list []quark.ShareEntry, srcRelDir, targetRel, baseTargetRel string, inSelected bool, seasonInherited int) error
+	walk = func(list []quark.ShareEntry, srcRelDir, targetRel, baseTargetRel string, inSelected bool, seasonInherited int) error {
 		for _, e := range list {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -605,17 +606,20 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					num = numByPath[relPath]
 				}
 				dirTarget := targetRel
+				dirBase := baseTargetRel
 				dirSeason := seasonInherited
 				dirInSelected := inSelected
 				if selectionActive {
 					if isSel {
 						if hasNum {
 							dirTarget = fmt.Sprintf("Season %d", num)
+							dirBase = ""
 							dirSeason = num
 						} else if inSelected {
 							// An explicitly checked nested subfolder keeps its
 							// relative name under the selected parent's target.
 							dirTarget = path.Join(targetRel, e.Name)
+							dirBase = path.Join(baseTargetRel, e.Name)
 						} else {
 							// A checked folder is a root: its own name and all
 							// unselected ancestor directories are not saved.
@@ -644,9 +648,11 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				} else {
 					if hasNum {
 						dirTarget = fmt.Sprintf("Season %d", num)
+						dirBase = ""
 						dirSeason = num
 					} else {
 						dirTarget = path.Join(targetRel, e.Name)
+						dirBase = path.Join(baseTargetRel, e.Name)
 					}
 				}
 				if visited[e.FID] {
@@ -661,7 +667,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 					}
 					return fmt.Errorf("读取分享子目录「%s」失败: %w", e.Name, err)
 				}
-				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirInSelected, dirSeason); err != nil {
+				if err := walk(sub, path.Join(srcRelDir, e.Name), dirTarget, dirBase, dirInSelected, dirSeason); err != nil {
 					return err
 				}
 				continue
@@ -690,7 +696,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 				info.Season = seasonInherited
 			}
 			files = append(files, shareFile{
-				entry: e, srcRelDir: srcRelDir, targetRelDir: targetRel, season: season, info: info,
+				entry: e, srcRelDir: srcRelDir, targetRelDir: targetRel, baseTargetRelDir: baseTargetRel, season: season, info: info,
 			})
 		}
 		return nil
@@ -700,7 +706,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 		rootInherited = flattenSelected
 	}
 	_ = rootInherited
-	if err := walk(entries, "", "", flattenSelected || !selectionActive && flatten, -1); err != nil {
+	if err := walk(entries, "", "", "", flattenSelected || !selectionActive && flatten, -1); err != nil {
 		return res, err
 	}
 	if !sawAnyFile {
@@ -720,6 +726,7 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 			m.logs.Warn(0, "追更任务「%s」已选目录/文件不存在，跳过：%s", t.Name, it.Path)
 		}
 	}
+	applyReorgToFiles(files, t.Reorg)
 	sortShareFiles(files)
 	// Account for videos already present in the target directory (saved
 	// before this task existed, by an older link, or before records were kept)
@@ -736,6 +743,10 @@ func (m *Manager) check(ctx context.Context, t *store.ShareTask) (Result, error)
 	rule, hasRename, err := m.effectiveRule(t)
 	if err != nil {
 		return res, err
+	}
+	if !hasRename && t.Reorg.Enabled && len(t.Reorg.Rules) > 0 {
+		rule = rename.Rule{Template: DefaultReorgTemplate}
+		hasRename = true
 	}
 	if hasRename {
 		if err := rule.Validate(); err != nil {

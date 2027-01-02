@@ -364,6 +364,13 @@
         <label class="check span2"><input id="shareIgnoreExtension" type="checkbox" checked><span id="shareIgnoreLabel">忽略扩展名（同目标目录、重命名后主干相同的文件只转存一个；勾选后跳过扩展名步骤，仅按质量→字节筛选；未勾选则按质量→字节→扩展名筛选；全部相同随机保留一个）</span></label>
         <div class="span2 muted small" id="shareIgnoreHint"></div>
         <label class="check span2"><input id="shareIgnoreYear" type="checkbox"><span>忽略年份（勾选后重命名不输出年份，即使文件夹/目录名或 TMDB 带年份；任务名本身的年份仍保留在标题中）</span></label>
+        <div class="card span2" style="margin-top:4px">
+          <div class="card-head">拆分重组（可选）</div>
+          <label class="check"><input id="shareReorgEnabled" type="checkbox"><span>启用拆分重组（按原集数区间映射到新季新集，自动创建 Season 01 / Season 00 季文件夹）</span></label>
+          <div class="muted small">按文件名解析出的原集数匹配，不区分原季号；缺集在新区间保留空档，不生成占位文件；未命中规则的文件保持原样。未选择任何重命名模板时自动使用 <code>{title}.S{season:02}E{episode:02}.{ext}</code> 命名。</div>
+          <div id="shareReorgRules" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn small ghost" id="shareReorgAddBtn">添加规则</button><span class="muted small" id="shareReorgHint"></span></div>
+        </div>
         <label class="field"><span>选择模板社区模板（可选）</span><select id="shareTemplateId"><option value="0">不使用模板</option></select></label>
         <label class="field"><span>临时模板：匹配正则（可选，优先级最高）</span><input id="shareRenamePattern" placeholder="例如：^(\d+)"></label>
         <label class="field span2"><span>临时模板：重命名模板（可选；填写后覆盖所选模板）</span><input id="shareRenameTemplate" placeholder="例如：{title}.S{season:02}E{episode:02}.{ext}"><span class="muted small" id="shareTempHint">点击下方标签可快速插入；临时模板优先级最高。</span></label>
@@ -728,6 +735,6 @@
 
 <button id="backToTopBtn" class="back-to-top" type="button" title="回到顶部" aria-label="回到顶部">↑ 顶部</button>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261265"></script>
+<script src="/app.js?v=20261266"></script>
 </body>
 </html>

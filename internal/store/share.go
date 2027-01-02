@@ -26,6 +26,21 @@ type TmdbSeason struct {
 	PosterPath   string `json:"posterPath,omitempty"`
 }
 
+// ReorgRule maps an original episode range to a new season/episode range.
+// Episode numbers keep gaps: newEpisode = toStart + (oldEpisode - fromStart).
+type ReorgRule struct {
+	FromStart int `json:"fromStart"`
+	FromEnd   int `json:"fromEnd"`
+	ToSeason  int `json:"toSeason"`
+	ToStart   int `json:"toStart"`
+}
+
+// ReorgConfig is the per-task season split/reorganize configuration.
+type ReorgConfig struct {
+	Enabled bool        `json:"enabled"`
+	Rules   []ReorgRule `json:"rules"`
+}
+
 // ShareTask is one Quark share-link auto-save task.
 type ShareTask struct {
 	ID                int64          `json:"id"`
@@ -68,6 +83,7 @@ type ShareTask struct {
 	LastStatus        string         `json:"lastStatus"`
 	LastMessage       string         `json:"lastMessage"`
 	ArchivedAt        int64          `json:"archivedAt,omitempty"`
+	Reorg             ReorgConfig    `json:"reorg,omitempty"`
 	CreatedAt         time.Time      `json:"createdAt"`
 	UpdatedAt         time.Time      `json:"updatedAt"`
 }
@@ -93,7 +109,7 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 		tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
 		max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
-		last_check_at, last_status, last_message, created_at, updated_at, archived_at
+		last_check_at, last_status, last_message, created_at, updated_at, archived_at, reorg_json
 		FROM share_tasks ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -103,14 +119,14 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 	for rows.Next() {
 		var t ShareTask
 		var enabled, ignoreExt, ignoreYear, manual, reopen, invalid int
-		var selRaw, seasonsRaw string
+		var selRaw, seasonsRaw, reorgRaw string
 		var created, updated, archived int64
 		if err := rows.Scan(&t.ID, &t.Name, &t.ShareURL, &t.Passcode, &t.SavePath, &t.Extensions, &t.IntervalMinutes,
 			&t.TriggerMode, &t.Cron, &ignoreExt, &ignoreYear, &enabled, &t.RenamePattern, &t.RenameTemplate, &selRaw,
 			&t.TmdbID, &t.TmdbMediaType, &t.TmdbTitle, &t.TmdbOriginalTitle, &t.TmdbYear, &t.TmdbPosterPath,
 			&t.TmdbSeason, &t.TmdbTotalEpisodes, &seasonsRaw, &t.TmdbRefreshedAt, &t.TemplateID, &t.QuarkAccountID, &t.TransferJobID, &t.TransferNodeID, &manual, &reopen,
 			&t.MaxUpdateDays, &t.LastNewAt, &invalid, &t.LinkInvalidReason, &t.LinkInvalidAt,
-			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated, &archived); err != nil {
+			&t.LastCheckAt, &t.LastStatus, &t.LastMessage, &created, &updated, &archived, &reorgRaw); err != nil {
 			return nil, err
 		}
 		if t.TriggerMode == "" {
@@ -130,6 +146,9 @@ func (s *Store) ShareTasks() ([]ShareTask, error) {
 		}
 		if seasonsRaw != "" {
 			_ = json.Unmarshal([]byte(seasonsRaw), &t.TmdbSeasons)
+		}
+		if strings.TrimSpace(reorgRaw) != "" {
+			_ = json.Unmarshal([]byte(reorgRaw), &t.Reorg)
 		}
 		t.CreatedAt = time.Unix(created, 0)
 		t.UpdatedAt = time.Unix(updated, 0)
@@ -206,6 +225,12 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 			seasons = string(raw)
 		}
 	}
+	reorgRaw := ""
+	if t.Reorg.Enabled || len(t.Reorg.Rules) > 0 {
+		if raw, err := json.Marshal(t.Reorg); err == nil {
+			reorgRaw = string(raw)
+		}
+	}
 	if t.ID == 0 {
 		res, err := s.db.Exec(`INSERT INTO share_tasks
 			(name, share_url, passcode, save_path, extensions, interval_minutes, trigger_mode, cron, ignore_extension, ignore_year, enabled,
@@ -213,14 +238,14 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 			 tmdb_id, tmdb_media_type, tmdb_title, tmdb_original_title, tmdb_year, tmdb_poster_path,
 			 tmdb_season, tmdb_total_episodes, tmdb_seasons, tmdb_refreshed_at, template_id, quark_account_id, transfer_job_id, transfer_node_id, manual_complete, reopen_pending,
 			 max_update_days, last_new_at, link_invalid, link_invalid_reason, link_invalid_at,
-			 created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 created_at, updated_at, reorg_json)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, ignoreYear, enabled,
 			t.RenamePattern, t.RenameTemplate, sel,
 			t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
 			t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen,
 			t.MaxUpdateDays, t.LastNewAt, invalid, t.LinkInvalidReason, t.LinkInvalidAt,
-			now, now)
+			now, now, reorgRaw)
 		if err != nil {
 			return 0, err
 		}
@@ -230,12 +255,12 @@ func (s *Store) SaveShareTask(t *ShareTask) (int64, error) {
 		interval_minutes=?, trigger_mode=?, cron=?, ignore_extension=?, ignore_year=?, enabled=?, rename_pattern=?, rename_template=?, selected_items=?,
 		tmdb_id=?, tmdb_media_type=?, tmdb_title=?, tmdb_original_title=?, tmdb_year=?, tmdb_poster_path=?,
 		tmdb_season=?, tmdb_total_episodes=?, tmdb_seasons=?, tmdb_refreshed_at=?, template_id=?, quark_account_id=?, transfer_job_id=?, transfer_node_id=?, manual_complete=?, reopen_pending=?,
-		max_update_days=?, last_new_at=?, link_invalid=?, link_invalid_reason=?, link_invalid_at=?, updated_at=? WHERE id=?`,
+		max_update_days=?, last_new_at=?, link_invalid=?, link_invalid_reason=?, link_invalid_at=?, reorg_json=?, updated_at=? WHERE id=?`,
 		t.Name, t.ShareURL, t.Passcode, t.SavePath, t.Extensions, t.IntervalMinutes, t.TriggerMode, t.Cron, ignoreExt, ignoreYear, enabled,
 		t.RenamePattern, t.RenameTemplate, sel,
 		t.TmdbID, t.TmdbMediaType, t.TmdbTitle, t.TmdbOriginalTitle, t.TmdbYear, t.TmdbPosterPath,
 		t.TmdbSeason, t.TmdbTotalEpisodes, seasons, t.TmdbRefreshedAt, t.TemplateID, t.QuarkAccountID, t.TransferJobID, t.TransferNodeID, manual, reopen,
-		t.MaxUpdateDays, t.LastNewAt, invalid, t.LinkInvalidReason, t.LinkInvalidAt, now, t.ID)
+		t.MaxUpdateDays, t.LastNewAt, invalid, t.LinkInvalidReason, t.LinkInvalidAt, reorgRaw, now, t.ID)
 	return t.ID, err
 }
 

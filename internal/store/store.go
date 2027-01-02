@@ -394,6 +394,7 @@ CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN link_invalid_at INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE share_tasks ADD COLUMN reorg_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE rename_templates ADD COLUMN enabled INTEGER NOT NULL DEFAULT 0`)
 	_, err = s.db.Exec(`
 CREATE TABLE IF NOT EXISTS ignored_files (
@@ -467,7 +468,8 @@ CREATE TABLE IF NOT EXISTS share_tasks (
   last_message TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  archived_at INTEGER NOT NULL DEFAULT 0
+  archived_at INTEGER NOT NULL DEFAULT 0,
+  reorg_json TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS share_saved (
   task_id INTEGER NOT NULL,

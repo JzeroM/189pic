@@ -303,3 +303,23 @@ func TestTemplatePlatformAndAudioTag(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 }
+
+func TestSeasonZeroSpecialTemplate(t *testing.T) {
+	r := Rule{Template: `{title}.S{season:02}E{episode:02}.{ext}`}
+	ctx := Context{Info: media.Info{MediaType: "tv", Title: "某剧", Season: 0, Episode: 1}}
+	out, ok, err := r.ApplyPathWithContext("01.mkv", ctx)
+	if err != nil || !ok || out != "某剧.S00E01.mkv" {
+		t.Fatalf("season 0 template = %q ok=%v err=%v", out, ok, err)
+	}
+	r = Rule{Template: `{season_episode}{file_ext}`}
+	out, ok, err = r.ApplyPathWithContext("01.mkv", ctx)
+	if err != nil || !ok || out != "S00E01.mkv" {
+		t.Fatalf("season 0 season_episode = %q ok=%v err=%v", out, ok, err)
+	}
+	// Movie with no episode must still omit season tokens.
+	mctx := Context{Info: media.Info{MediaType: "movie", Title: "电影", Season: 0, Episode: 0}}
+	out, _, _ = Rule{Template: `{title}{if:season}.{season}{/if}.{ext}`}.ApplyPathWithContext("m.mkv", mctx)
+	if out != "电影.mkv" {
+		t.Fatalf("movie season omitted = %q", out)
+	}
+}

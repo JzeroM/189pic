@@ -820,6 +820,42 @@ func (s *Store) ClearLegacySTRMDeleted() []string {
 	return tokens
 }
 
+// DeleteOrganizeCascade removes every linked local row for a token in one
+// transaction. The cloud CAS file is intentionally never touched.
+func (s *Store) DeleteOrganizeCascade(token string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var accountID int64
+	var casID string
+	_ = tx.QueryRow(`SELECT account_id,cas_id FROM resources WHERE token=?`, token).Scan(&accountID, &casID)
+	if accountID == 0 && casID == "" {
+		_ = tx.QueryRow(`SELECT account_id,cas_id FROM organize_records WHERE token=?`, token).Scan(&accountID, &casID)
+	}
+	if accountID == 0 && casID == "" {
+		_ = tx.QueryRow(`SELECT account_id,cas_id FROM blocked WHERE token=?`, token).Scan(&accountID, &casID)
+	}
+	for _, q := range []string{
+		`DELETE FROM organize_queue WHERE token=?`,
+		`DELETE FROM organize_records WHERE token=?`,
+		`DELETE FROM resources WHERE token=?`,
+		`DELETE FROM resource_overrides WHERE token=?`,
+		`DELETE FROM blocked WHERE token=?`,
+	} {
+		if _, err := tx.Exec(q, token); err != nil {
+			return err
+		}
+	}
+	if accountID > 0 && casID != "" {
+		if _, err := tx.Exec(`DELETE FROM resource_identity_overrides WHERE account_id=? AND cas_id=?`, accountID, casID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // DeleteResourceForSTRM removes the resource row together with its organize
 // state after the STRM and its empty folders were deleted. CAS data and the
 // stable CAS-keyed manual TMDB override remain so the next scan rebuilds it.

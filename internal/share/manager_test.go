@@ -1339,3 +1339,145 @@ func TestTransientCheckFailureKeepsLastSuccessStatus(t *testing.T) {
 		t.Fatalf("transient message = %q", task.LastMessage)
 	}
 }
+
+func TestShareReorgSplitSeasonsDefaultTemplateAndGaps(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["SF"] = []fakeEntry{}
+	// Mixed seasons wrongly named as one continuous range; 03 and 14 are gaps.
+	for _, n := range []string{"01", "02", "04", "13", "15"} {
+		fq.addShareFile("SF", "F"+n, n+"_4K_HDR.mp4", 100)
+	}
+	id, err := st.SaveShareTask(&store.ShareTask{
+		Name: "某剧", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/入库/某剧",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		Reorg: store.ReorgConfig{Enabled: true, Rules: []store.ReorgRule{
+			{FromStart: 1, FromEnd: 12, ToSeason: 1, ToStart: 1},
+			{FromStart: 13, FromEnd: 25, ToSeason: 2, ToStart: 1},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 5 || res.Failed != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	root := fq.findPath("/入库/某剧")
+	s1 := fq.findPath("/入库/某剧/Season 01")
+	s2 := fq.findPath("/入库/某剧/Season 02")
+	if root == "" || s1 == "" || s2 == "" {
+		t.Fatalf("dirs root=%q s1=%q s2=%q", root, s1, s2)
+	}
+	names1 := entryNames(fq, s1)
+	names2 := entryNames(fq, s2)
+	// 04 -> S01E04 and old 15 -> S02E03: gaps are preserved, not compacted.
+	if strings.Join(names1, ",") != "某剧.S01E01.mp4,某剧.S01E02.mp4,某剧.S01E04.mp4" {
+		t.Fatalf("season 01 names = %v", names1)
+	}
+	if strings.Join(names2, ",") != "某剧.S02E01.mp4,某剧.S02E03.mp4" {
+		t.Fatalf("season 02 names = %v", names2)
+	}
+	saved, _ := st.ShareSavedList(id)
+	if len(saved) != 5 {
+		t.Fatalf("saved rows = %d", len(saved))
+	}
+	want := map[string][2]int{
+		"01": {1, 1}, "02": {1, 2}, "04": {1, 4}, "13": {2, 1}, "15": {2, 3},
+	}
+	for _, sr := range saved {
+		n := strings.Split(sr.FileName, "_")[0]
+		w := want[n]
+		if sr.Season != w[0] || sr.Episode != w[1] {
+			t.Fatalf("saved %s season/episode = %d/%d want %d/%d", sr.FileName, sr.Season, sr.Episode, w[0], w[1])
+		}
+	}
+	// Incremental check must not save duplicates.
+	saveCalls := fq.saveCalls
+	res, err = m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 0 || fq.saveCalls != saveCalls {
+		t.Fatalf("second check = %+v saveCalls=%d", res, saveCalls)
+	}
+}
+
+func TestShareReorgSeason00AndCustomPathTemplate(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["SF"] = []fakeEntry{}
+	fq.addShareFile("SF", "F01", "01.mp4", 100)
+	fq.addShareFile("SF", "F02", "02.mp4", 100)
+	// Custom template with its own directory path: reorg must not double-nest Season.
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "某剧", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/入库/某剧",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		RenameTemplate: "{title}/Season {season:02}/{title}.S{season:02}E{episode:02}.{ext}",
+		Reorg: store.ReorgConfig{Enabled: true, Rules: []store.ReorgRule{
+			{FromStart: 1, FromEnd: 2, ToSeason: 0, ToStart: 1},
+		}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 2 || res.Failed != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	s0 := fq.findPath("/入库/某剧/某剧/Season 00")
+	if s0 == "" {
+		savedRows, _ := st.ShareSavedList(id)
+		root := fq.findPath("/入库/某剧")
+		t.Fatalf("Season 00 path missing root=%q rootNames=%v saved=%+v", root, entryNames(fq, root), savedRows)
+	}
+	if got := strings.Join(entryNames(fq, s0), ","); got != "某剧.S00E01.mp4,某剧.S00E02.mp4" {
+		t.Fatalf("season 00 names = %q", got)
+	}
+	if fq.findPath("/入库/某剧/Season 00") != "" {
+		t.Fatal("reorg auto Season dir must not be applied when template has its own path")
+	}
+}
+
+func TestShareReorgUnmatchedFileStaysOriginal(t *testing.T) {
+	m, st, fq, _ := newShareTestEnv(t)
+	fq.shareRoot = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["0"] = []fakeEntry{{FID: "SF", Name: "剧集", Dir: true}}
+	fq.children["SF"] = []fakeEntry{}
+	fq.addShareFile("SF", "F01", "01.mp4", 100)
+	fq.addShareFile("SF", "F99", "99.mp4", 100)
+	id, _ := st.SaveShareTask(&store.ShareTask{
+		Name: "某剧", ShareURL: "https://pan.quark.cn/s/abc", SavePath: "/入库/某剧",
+		Extensions: "mp4", IntervalMinutes: 30, Enabled: false,
+		Reorg: store.ReorgConfig{Enabled: true, Rules: []store.ReorgRule{
+			{FromStart: 1, FromEnd: 2, ToSeason: 1, ToStart: 1},
+		}},
+	})
+	res, err := m.CheckNow(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	root := fq.findPath("/入库/某剧")
+	s1 := fq.findPath("/入库/某剧/Season 01")
+	if s1 == "" || strings.Join(entryNames(fq, s1), ",") != "某剧.S01E01.mp4" {
+		t.Fatalf("season 01 = %v", entryNames(fq, s1))
+	}
+	rootNames := entryNames(fq, root)
+	foundUnmatched := false
+	for _, n := range rootNames {
+		if n == "某剧.S01E99.mp4" {
+			foundUnmatched = true
+		}
+	}
+	if !foundUnmatched {
+		t.Fatalf("unmatched file should stay in root with parsed info, got %v", rootNames)
+	}
+}

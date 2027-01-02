@@ -1376,9 +1376,92 @@
     const hasTemp = $('#shareRenameTemplate').value.trim() || $('#shareRenamePattern').value.trim();
     if (hasTemp) hint.textContent = '临时模板生效，已覆盖所选模板（优先级最高）。';
     else hint.textContent = '点击下方标签可快速插入；临时模板优先级最高，留空则使用所选模板。';
+    updateReorgHint();
   }
   ['#shareRenamePattern', '#shareRenameTemplate'].forEach(sel => on(sel, 'input', updateTempHint));
   on('#shareTemplateId', 'change', updateTempHint);
+
+  // ---------- split/reorganize (season remap) rules ----------
+  const pad2 = n => String(n).padStart(2, '0');
+  function reorgRowHtml(r) {
+    const v = k => (r && r[k] !== undefined && r[k] !== null) ? r[k] : '';
+    return `<div data-reorg-row style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <span class="muted small">原集数</span>
+      <input type="number" min="1" step="1" data-reorg-field="fromStart" value="${esc(v('fromStart'))}" placeholder="起" style="width:70px">
+      <span>-</span>
+      <input type="number" min="1" step="1" data-reorg-field="fromEnd" value="${esc(v('fromEnd'))}" placeholder="止" style="width:70px">
+      <span>→ Season</span>
+      <input type="number" min="0" step="1" data-reorg-field="toSeason" value="${esc(v('toSeason'))}" placeholder="季" style="width:70px">
+      <span>起始集</span>
+      <input type="number" min="1" step="1" data-reorg-field="toStart" value="${esc(v('toStart'))}" placeholder="集" style="width:70px">
+      <span class="muted small" data-reorg-preview></span>
+      <button type="button" class="btn small danger" data-reorg-remove>删除</button>
+    </div>`;
+  }
+  function readReorgRules() {
+    return Array.from(document.querySelectorAll('#shareReorgRules [data-reorg-row]')).map(row => {
+      const val = k => { const el = row.querySelector(`[data-reorg-field="${k}"]`); return el ? Number(el.value) : 0; };
+      return { fromStart: val('fromStart'), fromEnd: val('fromEnd'), toSeason: val('toSeason'), toStart: val('toStart') };
+    });
+  }
+  function updateReorgRow(row) {
+    if (!row) return;
+    const el = k => row.querySelector(`[data-reorg-field="${k}"]`);
+    const raw = k => (el(k) ? el(k).value.trim() : '');
+    const out = row.querySelector('[data-reorg-preview]');
+    if (!out) return;
+    if ([ 'fromStart', 'fromEnd', 'toSeason', 'toStart' ].some(k => raw(k) === '')) {
+      out.textContent = '请填写完整区间';
+      out.className = 'muted small';
+      return;
+    }
+    const fs = Number(raw('fromStart')), fe = Number(raw('fromEnd')), ts = Number(raw('toSeason')), tp = Number(raw('toStart'));
+    if (!Number.isInteger(fs) || !Number.isInteger(fe) || !Number.isInteger(ts) || !Number.isInteger(tp) || fs < 1 || fe < fs || ts < 0 || tp < 1) {
+      out.textContent = '区间无效';
+      out.className = 'error-text small';
+      return;
+    }
+    const len = fe - fs + 1;
+    const toEnd = tp + len - 1;
+    out.textContent = `原 ${fs}-${fe}（${len} 集） → Season ${pad2(ts)}，S${pad2(ts)}E${pad2(tp)} - S${pad2(ts)}E${pad2(toEnd)}`;
+    out.className = 'muted small';
+  }
+  function updateReorgHint() {
+    const hint = $('#shareReorgHint'); if (!hint) return;
+    const enabled = $('#shareReorgEnabled').checked;
+    const hasTemplate = $('#shareRenameTemplate').value.trim() || Number($('#shareTemplateId').value || 0) > 0;
+    if (!enabled) { hint.textContent = ''; return; }
+    hint.textContent = hasTemplate
+      ? '命中规则的文件使用模板中的 {season}/{episode} 生成新季集；模板写死季集时不会变化。'
+      : '未选择模板，将自动使用 {title}.S{season:02}E{episode:02}.{ext} 命名。';
+  }
+  function renderReorgRules(rules) {
+    const box = $('#shareReorgRules'); if (!box) return;
+    const list = Array.isArray(rules) ? rules : [];
+    box.innerHTML = list.length ? list.map(reorgRowHtml).join('') : '<div class="muted small" data-reorg-empty>暂无规则，点击下方“添加规则”。</div>';
+    box.querySelectorAll('[data-reorg-row]').forEach(updateReorgRow);
+    updateReorgHint();
+  }
+  function addReorgRow(rule) {
+    const box = $('#shareReorgRules'); if (!box) return;
+    const empty = box.querySelector('[data-reorg-empty]'); if (empty) empty.remove();
+    box.insertAdjacentHTML('beforeend', reorgRowHtml(rule || {}));
+    updateReorgRow(box.lastElementChild);
+  }
+  on('#shareReorgAddBtn', 'click', () => addReorgRow({}));
+  on('#shareReorgRules', 'click', e => {
+    const btn = e.target.closest('[data-reorg-remove]'); if (!btn) return;
+    const row = btn.closest('[data-reorg-row]'); if (row) row.remove();
+    const box = $('#shareReorgRules');
+    if (box && !box.querySelector('[data-reorg-row]')) box.innerHTML = '<div class="muted small" data-reorg-empty>暂无规则，点击下方“添加规则”。</div>';
+  });
+  on('#shareReorgRules', 'input', e => {
+    const row = e.target.closest('[data-reorg-row]'); if (row) updateReorgRow(row);
+  });
+  on('#shareReorgEnabled', 'change', () => {
+    if ($('#shareReorgEnabled').checked && !document.querySelector('#shareReorgRules [data-reorg-row]')) addReorgRow({});
+    updateReorgHint();
+  });
 
   function updateTitleSourceHint() {
     const hint = $('#shareTitleSourceHint'); if (!hint) return;
@@ -1552,6 +1635,9 @@
     toggleShareMode();
     $('#shareIgnoreExtension').checked = t ? t.ignoreExtension !== false : true;
     $('#shareIgnoreYear').checked = t ? !!t.ignoreYear : false;
+    const reorgCfg = (t && t.reorg) || { enabled: false, rules: [] };
+    $('#shareReorgEnabled').checked = !!reorgCfg.enabled;
+    renderReorgRules(reorgCfg.rules || []);
     updateIgnoreExtHint();
     $('#shareSavePath').value = t ? t.savePath : '';
     $('#shareExtensions').value = t ? t.extensions : state.defaultExts;
@@ -1599,6 +1685,11 @@
       return;
     }
     $('#shareCronErr').textContent = '';
+    const reorgRules = readReorgRules();
+    if ($('#shareReorgEnabled').checked && !reorgRules.length) {
+      $('#shareFormError').textContent = '启用拆分重组时请至少添加一条规则';
+      return;
+    }
     const payload = {
       name: $('#shareName').value, shareUrl: $('#shareUrl').value, passcode: $('#sharePasscode').value,
       savePath: $('#shareSavePath').value, extensions: $('#shareExtensions').value,
@@ -1612,6 +1703,7 @@
       selectedItems, templateId: Number($('#shareTemplateId').value) || 0,
       quarkAccountId: quarkAccountId,
       transferJobId: 0, transferNodeId: 0,
+      reorg: { enabled: $('#shareReorgEnabled').checked, rules: reorgRules },
     };
     if (s) {
       Object.assign(payload, {

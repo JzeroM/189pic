@@ -1085,6 +1085,50 @@ func cleanupEmptyDirs(root, start string) {
 	}
 }
 
+// DeleteRecordCascade removes the organized hardlink, the original STRM, empty
+// folders and every linked local DB row for a token. Cloud CAS files are kept.
+func (o *Organizer) DeleteRecordCascade(token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("记录不存在")
+	}
+	rec, err := o.st.OrganizeRecordByToken(token)
+	if err != nil {
+		return err
+	}
+	res, err := o.st.ResourceByToken(token)
+	if err != nil {
+		return err
+	}
+	blocked, _ := o.st.BlockedByToken(token)
+	if rec == nil && res == nil && blocked == nil {
+		return errors.New("记录不存在")
+	}
+	cfg := o.st.Config()
+	if rec != nil {
+		if err := o.removeOrganizedLink(rec); err != nil {
+			return err
+		}
+	}
+	if res != nil && strings.TrimSpace(res.STRMPath) != "" {
+		full, jerr := safeJoinUnder(cfg.STRMDir, res.STRMPath)
+		if jerr != nil {
+			return jerr
+		}
+		if rerr := os.Remove(full); rerr != nil && !os.IsNotExist(rerr) {
+			return fmt.Errorf("删除 STRM 失败: %w", rerr)
+		}
+		cleanupEmptyDirs(cfg.STRMDir, filepath.Dir(full))
+	}
+	if err := o.st.DeleteOrganizeCascade(token); err != nil {
+		return err
+	}
+	if o.svc != nil && o.svc.playback != nil {
+		o.svc.playback.clearURL(token)
+	}
+	return nil
+}
+
 // RemoveAndDeleteResource removes a resource, its archive record and its
 // organized hardlink after the caller has deleted the cloud CAS/local STRM.
 func (o *Organizer) RemoveAndDeleteResource(token string) error {

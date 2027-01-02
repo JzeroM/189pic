@@ -935,3 +935,48 @@ func TestShareIgnoreYearAPI(t *testing.T) {
 		t.Fatalf("ignoreYear should default false: %s", rec.Body.String())
 	}
 }
+
+func TestShareReorgConfigAPIAndUI(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	base := `"name":"拆分剧","shareUrl":"https://pan.quark.cn/s/abc","savePath":"/追更/剧","extensions":"mp4","intervalMinutes":30,"enabled":false`
+	for _, bad := range []string{
+		`{` + base + `,"reorg":{"enabled":true,"rules":[]}}`,
+		`{` + base + `,"reorg":{"enabled":true,"rules":[{"fromStart":1,"fromEnd":12,"toSeason":1,"toStart":1},{"fromStart":10,"fromEnd":20,"toSeason":2,"toStart":1}]}}`,
+		`{` + base + `,"reorg":{"enabled":true,"rules":[{"fromStart":1,"fromEnd":5,"toSeason":-1,"toStart":1}]}}`,
+		`{` + base + `,"reorg":{"enabled":true,"rules":[{"fromStart":1,"fromEnd":5,"toSeason":2,"toStart":1},{"fromStart":10,"fromEnd":14,"toSeason":2,"toStart":4}]}}`,
+	} {
+		rec, _ := doJSONTest(t, handler, "POST", "/api/shares", bad, ck)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid reorg accepted: %s -> %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	valid := `{` + base + `,"reorg":{"enabled":true,"rules":[{"fromStart":1,"fromEnd":12,"toSeason":1,"toStart":1},{"fromStart":13,"fromEnd":25,"toSeason":2,"toStart":1},{"fromStart":30,"fromEnd":32,"toSeason":0,"toStart":1}]}}`
+	rec, body := doJSONTest(t, handler, "POST", "/api/shares", valid, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create reorg task = %d %v", rec.Code, body)
+	}
+	req, _ := http.NewRequest("GET", "/api/shares", nil)
+	req.AddCookie(ck)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	if r.Code != http.StatusOK {
+		t.Fatalf("list shares = %d %s", r.Code, r.Body.String())
+	}
+	raw := r.Body.String()
+	for _, want := range []string{`"reorg":{"enabled":true`, `"fromStart":1`, `"fromEnd":25`, `"toSeason":0`, `"toStart":1`} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("share list missing %q: %s", want, raw)
+		}
+	}
+	// Static UI exposes the split/reorg section.
+	req, _ = http.NewRequest("GET", "/", nil)
+	req.AddCookie(ck)
+	r = httptest.NewRecorder()
+	handler.ServeHTTP(r, req)
+	ui := r.Body.String()
+	for _, want := range []string{"shareReorgEnabled", "shareReorgRules", "shareReorgAddBtn", "拆分重组"} {
+		if !strings.Contains(ui, want) {
+			t.Fatalf("UI missing %q", want)
+		}
+	}
+}

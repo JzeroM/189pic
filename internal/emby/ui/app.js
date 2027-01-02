@@ -763,6 +763,7 @@
     $('#orgSelectedInfo').textContent = o.selectAllFiltered ? `已全选筛选结果 ${count} 项` : `已选 ${count} 项`;
     $('#orgBatchReorganizeBtn').disabled = count === 0;
     $('#orgBatchManualBtn').disabled = count === 0;
+    $('#orgBatchDeleteBtn').disabled = count === 0;
     $('#orgSelectAllFilteredBtn').disabled = o.total === 0;
   }
   function renderOrganizerRecords(org, tmdb) {
@@ -794,7 +795,7 @@
         <td>${pathCell(r.targetRel, '尚未生成')}</td>
         <td><div class="cell-meta">${meta.join(' · ')}</div><div style="margin-top:4px"><span class="badge info">${esc(r.category || '未分类')}</span></div></td>
         <td><span class="badge ${badgeCls}">${esc(badgeText)}</span>${r.error ? `<div class="cell-meta ${r.status === 'organized' ? 'muted' : 'error-text'}">${esc(r.error)}</div>` : ''}<div class="cell-meta muted">${fmtTime(r.updatedAt)}</div></td>
-        <td><button class="btn small primary" data-org-reorganize="${esc(r.token)}">手动整理</button></td>
+        <td><div class="row"><button class="btn small primary" data-org-reorganize="${esc(r.token)}">手动整理</button><button class="btn small danger" data-org-delete="${esc(r.token)}" data-org-name="${esc(r.title || r.sourceName || r.token.slice(0, 8))}">删除</button></div></td>
       </tr>`;
     }).join('');
     renderOrgPager();
@@ -883,6 +884,23 @@
   $('#orgBatchManualBtn').addEventListener('click', () => {
     const o = state.org; if (!o.selectAllFiltered && !o.selected.size) return;
     openBatchManualModal();
+  });
+  $('#orgBatchDeleteBtn').addEventListener('click', async () => {
+    const o = state.org; if (!o.selectAllFiltered && !o.selected.size) return;
+    const count = o.selectAllFiltered ? o.total : o.selected.size;
+    if (!confirm(`确定删除选中的 ${count} 条整理记录？将联动删除整理硬链接、空整理目录、原始 STRM、空 STRM 目录、整理记录、资源/STRM 记录、队列任务和手动匹配覆盖；不会删除天翼 CAS 文件，下次扫描遇到同一 CAS 会重新整理。`)) return;
+    const payload = o.selectAllFiltered ? {
+      selectAll: true, q: o.q, path: o.path, scope: o.scope, category: o.category, status: o.status,
+    } : { tokens: Array.from(o.selected) };
+    const btn = $('#orgBatchDeleteBtn'); btn.disabled = true;
+    try {
+      const r = await api('/api/organize/batch-delete', { method: 'POST', body: payload });
+      const failed = r.failed || 0;
+      toast(failed ? `已删除 ${r.deleted || 0} 条，失败 ${failed} 条${r.errors && r.errors.length ? '：' + r.errors[0] : ''}` : `已删除 ${r.deleted || 0} 条整理记录`, failed > 0);
+      o.selected.clear(); o.selectAllFiltered = false;
+      await Promise.all([loadOrganizerRecords(), loadResources(), loadStatus(), loadBlocked()]);
+    } catch (err) { toast(err.message, true); }
+    finally { updateOrgSelectionInfo(); }
   });
   $('#organizeRunBtn').addEventListener('click', async () => {
     try { await api('/api/organize/run', { method: 'POST' }); toast('已触发增量整理'); await loadOrganizerRecords(); }
@@ -1132,7 +1150,20 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !$('#organizeModal').classList.contains('hidden')) orgModalClose();
   });
-  $('#organizeTable tbody').addEventListener('click', e => {
+  $('#organizeTable tbody').addEventListener('click', async e => {
+    const delBtn = e.target.closest('[data-org-delete]');
+    if (delBtn) {
+      const token = delBtn.dataset.orgDelete; const name = delBtn.dataset.orgName || '该记录';
+      if (!confirm(`确定删除整理记录「${name}」？将联动删除整理硬链接、空整理目录、原始 STRM、空 STRM 目录、整理记录、资源/STRM 记录、队列任务和手动匹配覆盖；不会删除天翼 CAS 文件，下次扫描遇到同一 CAS 会重新整理。`)) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/api/organize/records/${encodeURIComponent(token)}/delete`, { method: 'POST' });
+        toast('整理记录及联动本地文件/数据已删除（未删除天翼 CAS）');
+        state.org.selected.delete(token); state.org.selectAllFiltered = false;
+        await Promise.all([loadOrganizerRecords(), loadResources(), loadStatus(), loadBlocked()]);
+      } catch (err) { toast(err.message, true); delBtn.disabled = false; }
+      return;
+    }
     const btn = e.target.closest('[data-org-reorganize]'); if (!btn) return;
     openOrganizeModal(btn.dataset.orgReorganize);
   });

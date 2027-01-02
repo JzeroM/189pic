@@ -138,7 +138,8 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 		}
 		return "", nil
 	case "season":
-		if info.Season > 0 {
+		// Season 00 is a valid specials season when an episode is present.
+		if info.Season > 0 || (info.Season == 0 && info.Episode > 0) {
 			return strconv.Itoa(info.Season), nil
 		}
 		return "", nil
@@ -153,7 +154,7 @@ func templateValue(name, filename string, ctx Context) (string, error) {
 		}
 		return "", nil
 	case "season_episode":
-		if info.Season > 0 && info.Episode > 0 {
+		if info.Episode > 0 && info.Season >= 0 {
 			out := fmt.Sprintf("S%02dE%02d", info.Season, info.Episode)
 			if info.EpisodeEnd > info.Episode {
 				out += fmt.Sprintf("-E%02d", info.EpisodeEnd)

@@ -274,6 +274,7 @@ type shareTaskInput struct {
 	QuarkAccountID  int64                `json:"quarkAccountId"`
 	TransferJobID   int64                `json:"transferJobId"`
 	TransferNodeID  int64                `json:"transferNodeId"`
+	Reorg           store.ReorgConfig    `json:"reorg"`
 }
 
 func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error) {
@@ -389,6 +390,9 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 			return store.ShareTask{}, errors.New("所选模板不存在")
 		}
 	}
+	if err := share.ValidateReorgConfig(in.Reorg); err != nil {
+		return store.ShareTask{}, err
+	}
 	if in.QuarkAccountID <= 0 {
 		id, _ := s.st.EnsureDefaultLocalQuarkAccount()
 		if id <= 0 {
@@ -411,6 +415,7 @@ func (s *Server) validateShareInput(in *shareTaskInput) (store.ShareTask, error)
 		RenamePattern: pat, RenameTemplate: tmpl, SelectedItems: selected,
 		TemplateID: in.TemplateID, QuarkAccountID: in.QuarkAccountID,
 		TransferJobID: in.TransferJobID, TransferNodeID: in.TransferNodeID,
+		Reorg: in.Reorg,
 	}
 	if in.TmdbID > 0 {
 		mt := strings.TrimSpace(in.TmdbMediaType)
