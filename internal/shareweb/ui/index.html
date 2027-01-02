@@ -269,6 +269,8 @@
         <div class="card">
           <div class="card-head">TMDB（本模块独立配置）</div>
           <label class="field"><span>TMDB API Key（v3 Key 或 v4 Bearer Token）</span><input id="tmdbApiKey" type="password" autocomplete="off" placeholder="v3 Key 或 v4 Token"></label>
+          <label class="field"><span>TMDB API 替代地址（可选，含 /3 前缀，如 https://api.tmdb.org/3）</span><input id="tmdbApiBase" autocomplete="off" placeholder="留空使用官方地址"></label>
+          <label class="field"><span>TMDB 图片替代地址（可选，含 /t/p 前缀，如 https://image.tmdb.org/t/p）</span><input id="tmdbImageBase" autocomplete="off" placeholder="留空使用官方地址"></label>
           <div class="row"><button id="saveTmdbBtn" class="btn primary">保存 TMDB</button><button id="testTmdbBtn" class="btn ghost">测试 TMDB</button></div>
         </div>
         <div class="card">

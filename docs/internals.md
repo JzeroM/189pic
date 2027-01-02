@@ -84,7 +84,7 @@ fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile \
 - `external_progress` 表按 `external_id` 保存追更任务上报的进度；任务勾选 `external_gate` 时，传输模块不再在 CAS 后删除源文件。
 - 收到 `complete` 上报后，转存模块 trigger 传输模块受控清理：只删除 `done` 表中存在且大小/修改时间匹配的源视频，再自底向上删除无视频/无子目录的文件夹；源任务根目录永不删除。
 - 旧版豆瓣/TMDB 元数据识别与季完结门控已从传输模块移除；普通任务只保留 CAS 后删除源与逐层删空目录的确定性行为。
-- 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key 保存在转存模块自己的数据库；网络代理独立为全局 `Config.Proxy`（`url`、`useForTMDB`、`useForTelegram`），仅 TMDB 与 Telegram 资源搜索按勾选使用，旧 `metaProxy` 在加载时自动迁移为全局代理并开启 TMDB 勾选，网站/QQ 资源来源始终直连。
+- 转存模块独立使用 TMDB API（搜索、季列表、图片代理），TMDB Key 保存在转存模块自己的数据库；工作台设置支持 `TMDBAPIBase`/`TMDBImageBase` 替代地址（中转/镜像，如 `https://api.tmdb.example/3`、`https://image.tmdb.example/t/p`，留空用官方地址，保存时校验 http(s) 格式）；网络代理独立为全局 `Config.Proxy`（`url`、`useForTMDB`、`useForTelegram`），仅 TMDB 与 Telegram 资源搜索按勾选使用，旧 `metaProxy` 在加载时自动迁移为全局代理并开启 TMDB 勾选，网站/QQ 资源来源始终直连。
 
 ## 转存追更与批量重命名
 

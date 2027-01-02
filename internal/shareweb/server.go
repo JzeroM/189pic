@@ -219,11 +219,19 @@ func (s *Server) tmdb() *meta.TMDBClient {
 		proxy = cfg.Proxy.URL
 	}
 	c := meta.NewTMDBClient(key, proxy)
+	apiBase := strings.TrimSpace(cfg.TMDBAPIBase)
 	if s.tmdbBase != "" {
-		c.SetBase(s.tmdbBase)
+		apiBase = s.tmdbBase
 	}
+	if apiBase != "" {
+		c.SetBase(apiBase)
+	}
+	imageBase := strings.TrimSpace(cfg.TMDBImageBase)
 	if s.tmdbImageBase != "" {
-		c.SetImageBase(s.tmdbImageBase)
+		imageBase = s.tmdbImageBase
+	}
+	if imageBase != "" {
+		c.SetImageBase(imageBase)
 	}
 	return c
 }
@@ -469,10 +477,26 @@ func validateProxyURL(raw string) (string, error) {
 	return raw, nil
 }
 
+// validateTMDBBase accepts an empty value (reset to official hosts) or an
+// http(s) base URL such as https://api.tmdb.example/3.
+func validateTMDBBase(raw, errMsg string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errors.New(errMsg)
+	}
+	return raw, nil
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Config()
 	writeJSON(w, map[string]any{
-		"tmdbApiKey": cfg.TMDBAPIKey,
+		"tmdbApiKey":    cfg.TMDBAPIKey,
+		"tmdbApiBase":   cfg.TMDBAPIBase,
+		"tmdbImageBase": cfg.TMDBImageBase,
 		"proxy": map[string]any{
 			"url":            cfg.Proxy.URL,
 			"useForTMDB":     cfg.Proxy.UseForTMDB,
@@ -487,9 +511,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TMDBAPIKey *string `json:"tmdbApiKey"`
-		MetaProxy  *string `json:"metaProxy"`
-		Proxy      *struct {
+		TMDBAPIKey    *string `json:"tmdbApiKey"`
+		TMDBAPIBase   *string `json:"tmdbApiBase"`
+		TMDBImageBase *string `json:"tmdbImageBase"`
+		MetaProxy     *string `json:"metaProxy"`
+		Proxy         *struct {
 			URL            string `json:"url"`
 			UseForTMDB     bool   `json:"useForTMDB"`
 			UseForTelegram bool   `json:"useForTelegram"`
@@ -499,6 +525,26 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decodeJSON(w, r, &req) {
 		return
+	}
+	tmdbAPIBase := ""
+	if req.TMDBAPIBase != nil {
+		base, err := validateTMDBBase(strings.TrimSpace(*req.TMDBAPIBase), "TMDB API 替代地址无效，应为 http(s)://host[/3]")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		tmdbAPIBase = base
+		req.TMDBAPIBase = &tmdbAPIBase
+	}
+	tmdbImageBase := ""
+	if req.TMDBImageBase != nil {
+		base, err := validateTMDBBase(strings.TrimSpace(*req.TMDBImageBase), "TMDB 图片替代地址无效，应为 http(s)://host[/t/p]")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		tmdbImageBase = base
+		req.TMDBImageBase = &tmdbImageBase
 	}
 	old := s.st.Config()
 	var newProxy store.ProxyConfig
@@ -537,6 +583,12 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.UpdateConfig(func(c *store.Config) {
 		if req.TMDBAPIKey != nil {
 			c.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
+		}
+		if req.TMDBAPIBase != nil {
+			c.TMDBAPIBase = *req.TMDBAPIBase
+		}
+		if req.TMDBImageBase != nil {
+			c.TMDBImageBase = *req.TMDBImageBase
 		}
 		if hasProxy {
 			c.Proxy = newProxy

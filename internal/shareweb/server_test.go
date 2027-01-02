@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -977,6 +978,104 @@ func TestShareReorgConfigAPIAndUI(t *testing.T) {
 	for _, want := range []string{"shareReorgEnabled", "shareReorgRules", "shareReorgAddBtn", "拆分重组"} {
 		if !strings.Contains(ui, want) {
 			t.Fatalf("UI missing %q", want)
+		}
+	}
+}
+
+func TestSettingsTmdbBaseOverrides(t *testing.T) {
+	_, _, handler, ck := newTestShareServer(t)
+	var apiHits, imageHits int
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/3/search/tv":
+			apiHits++
+			fmt.Fprint(w, `{"results":[{"id":66732,"name":"怪奇物语","original_name":"Stranger Things","first_air_date":"2016-07-15","poster_path":"/poster.jpg","popularity":90}]}`)
+		case r.URL.Path == "/3/search/movie":
+			apiHits++
+			fmt.Fprint(w, `{"results":[]}`)
+		case strings.HasPrefix(r.URL.Path, "/img/t/p/w342/"):
+			imageHits++
+			w.Header().Set("Content-Type", "image/jpeg")
+			fmt.Fprint(w, "FAKEIMAGE")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	// Persist both override addresses through settings.
+	save := fmt.Sprintf(`{"tmdbApiKey":"key","tmdbApiBase":%q,"tmdbImageBase":%q}`, fake.URL+"/3", fake.URL+"/img/t/p")
+	rec, _ := doJSONTest(t, handler, "PUT", "/api/settings", save, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save settings = %d %s", rec.Code, rec.Body.String())
+	}
+	_, body := doJSONTest(t, handler, "GET", "/api/settings", "", ck)
+	if body["tmdbApiBase"] != fake.URL+"/3" || body["tmdbImageBase"] != fake.URL+"/img/t/p" {
+		t.Fatalf("settings tmdb bases = %v", body)
+	}
+
+	// Search must use the configured API base override.
+	rec, body = doJSONTest(t, handler, "GET", "/api/tmdb/search?q="+strings.TrimSpace("怪奇物语"), "", ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search via api base = %d %s", rec.Code, rec.Body.String())
+	}
+	if apiHits == 0 {
+		t.Fatal("search did not go through the configured TMDB API base")
+	}
+
+	// Image proxy must use the configured image base override.
+	req, _ := http.NewRequest("GET", "/api/tmdb/image?size=w342&path=/poster.jpg", nil)
+	req.AddCookie(ck)
+	imgRec := httptest.NewRecorder()
+	handler.ServeHTTP(imgRec, req)
+	if imgRec.Code != http.StatusOK || imgRec.Body.String() != "FAKEIMAGE" {
+		t.Fatalf("image via image base = %d %q", imgRec.Code, imgRec.Body.String())
+	}
+	if imageHits == 0 {
+		t.Fatal("image did not go through the configured TMDB image base")
+	}
+
+	// Invalid override addresses are rejected without touching config.
+	for _, bad := range []string{"not-a-url", "ftp://x/3", "://bad"} {
+		for _, key := range []string{"tmdbApiBase", "tmdbImageBase"} {
+			rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", fmt.Sprintf(`{%q:%q}`, key, bad), ck)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s=%q should be rejected: %d %s", key, bad, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	_, body = doJSONTest(t, handler, "GET", "/api/settings", "", ck)
+	if body["tmdbApiBase"] != fake.URL+"/3" || body["tmdbImageBase"] != fake.URL+"/img/t/p" {
+		t.Fatalf("invalid input must not change config: %v", body)
+	}
+
+	// Clearing the overrides falls back to the official hosts.
+	rec, _ = doJSONTest(t, handler, "PUT", "/api/settings", `{"tmdbApiBase":"","tmdbImageBase":""}`, ck)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear bases = %d %s", rec.Code, rec.Body.String())
+	}
+	_, body = doJSONTest(t, handler, "GET", "/api/settings", "", ck)
+	if body["tmdbApiBase"] != "" || body["tmdbImageBase"] != "" {
+		t.Fatalf("cleared tmdb bases = %v", body)
+	}
+
+	// Workbench UI exposes both override inputs.
+	html, err := os.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"tmdbApiBase", "tmdbImageBase"} {
+		if !strings.Contains(string(html), `id="`+id+`"`) {
+			t.Fatalf("ui missing input %q", id)
+		}
+	}
+	js, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tmdbApiBase", "tmdbImageBase", "tmdbSettingsBody"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js missing %q", want)
 		}
 	}
 }

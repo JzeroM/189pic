@@ -2048,6 +2048,8 @@
       const wb = $('#washBytes'); if (wb) wb.value = state.washBytes;
       const wsh = $('#washSyncHint'); if (wsh) wsh.textContent = '保存后会同步到所有已启用的传输节点；节点离线时会在下方提示。';
       $('#tmdbApiKey').value = s.tmdbApiKey || '';
+      $('#tmdbApiBase').value = s.tmdbApiBase || '';
+      $('#tmdbImageBase').value = s.tmdbImageBase || '';
       const pc = s.proxy || { url: s.metaProxy || '', useForTMDB: false, useForTelegram: false };
       const p = parseProxy(pc.url || '');
       $('#proxyProto').value = p.proto || ''; $('#proxyHost').value = p.host || ''; $('#proxyPort').value = p.port || '';
@@ -2079,10 +2081,17 @@
       loadSettings();
     } catch (err) { toast(err.message, true); }
   });
-  on('#saveTmdbBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: { tmdbApiKey: $('#tmdbApiKey').value } }); toast('TMDB 配置已保存'); } catch (err) { toast(err.message, true); } });
+  function tmdbSettingsBody() {
+    return {
+      tmdbApiKey: $('#tmdbApiKey').value,
+      tmdbApiBase: $('#tmdbApiBase').value.trim(),
+      tmdbImageBase: $('#tmdbImageBase').value.trim(),
+    };
+  }
+  on('#saveTmdbBtn', 'click', async () => { try { await api('/api/settings', { method: 'PUT', body: tmdbSettingsBody() }); toast('TMDB 配置已保存'); } catch (err) { toast(err.message, true); } });
   on('#testTmdbBtn', 'click', async () => {
     try {
-      await api('/api/settings', { method: 'PUT', body: { tmdbApiKey: $('#tmdbApiKey').value } });
+      await api('/api/settings', { method: 'PUT', body: tmdbSettingsBody() });
       const r = await api('/api/tmdb/test', { method: 'POST' }); toast(r.ok ? 'TMDB 连接成功' : '已测试');
     } catch (err) { toast(err.message, true); }
   });

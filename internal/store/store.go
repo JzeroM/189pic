@@ -81,6 +81,11 @@ type Config struct {
 	DoubanCookie string `json:"doubanCookie"`
 	// TMDBAPIKey is an optional TMDB key (v3 api_key or v4 bearer token).
 	TMDBAPIKey string `json:"tmdbAPIKey"`
+	// TMDBAPIBase / TMDBImageBase are optional TMDB host overrides (relay or
+	// mirror addresses, e.g. https://api.tmdb.example/3 and
+	// https://image.tmdb.example/t/p). Empty uses the official hosts.
+	TMDBAPIBase   string `json:"tmdbApiBase"`
+	TMDBImageBase string `json:"tmdbImageBase"`
 	// MetaProxy is the legacy TMDB-only proxy field. New configs use Proxy;
 	// loadConfig migrates a non-empty legacy value to Proxy (TMDB scope on).
 	MetaProxy string `json:"metaProxy"`
