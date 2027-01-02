@@ -512,6 +512,28 @@ func TestTemplateCommunityAndPreview(t *testing.T) {
 			t.Fatalf("bare media %s = %v", sample, media)
 		}
 	}
+	// Leading bare episode followed by underscore-separated metadata
+	// ("04_4K_HDR.mp4") must keep episode 4 regardless of the template.
+	for _, tc := range []struct{ tmpl, want string }{
+		{"{title}.S01E{episode:02}.{ext}", "怪奇物语.S01E04.mp4"},
+		{"{title}.S01E{episode}.{ext}", "怪奇物语.S01E4.mp4"},
+		{"{title}.{season_episode}.{ext}", "怪奇物语.S01E04.mp4"},
+	} {
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"template":   tc.tmpl,
+			"sampleName": "04_4K_HDR.mp4",
+			"samplePath": "怪奇物语/04_4K_HDR.mp4",
+			"taskName":   "怪奇物语",
+		})
+		rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", string(bodyBytes), ck)
+		if rec.Code != http.StatusOK || body["output"] != tc.want {
+			t.Fatalf("underscore metadata preview %s = %d %v", tc.tmpl, rec.Code, body)
+		}
+		media = body["media"].(map[string]any)
+		if media["mediaType"] != "tv" || media["title"] != "怪奇物语" || media["season"].(float64) != 1 || media["episode"].(float64) != 4 {
+			t.Fatalf("underscore metadata media = %v", media)
+		}
+	}
 	// Leading bare episode: title falls back to folder path, or explicit preview task name.
 	rec, body = doJSONTest(t, handler, "POST", "/api/rename/template/preview", `{
 		"template":"{title}.S01E{episode:02}.{ext}",

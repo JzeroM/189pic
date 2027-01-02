@@ -45,6 +45,7 @@ type fakeCloud struct {
 
 	deleteCalls []fakeDeleteCall
 	deletedIDs  map[string]bool
+	deleteFn    func(ctx context.Context, id, name string) error
 
 	resolveCalls []string
 	ensureCalls  []string
@@ -169,6 +170,14 @@ func (f *fakeCloud) ReadFile(ctx context.Context, fileID string, maxBytes int64)
 }
 
 func (f *fakeCloud) DeleteFile(ctx context.Context, id, name string) error {
+	f.mu.Lock()
+	fn := f.deleteFn
+	f.mu.Unlock()
+	if fn != nil {
+		if err := fn(ctx, id, name); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls = append(f.deleteCalls, fakeDeleteCall{ID: id, Name: name})

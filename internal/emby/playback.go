@@ -37,14 +37,37 @@ type urlCacheEntry struct {
 }
 
 type playFlight struct {
-	done chan struct{}
-	url  string
-	err  error
+	done    chan struct{}
+	url     string
+	timings *PlayStageTimings
+	err     error
 }
 
 type tempDirEntry struct {
 	path string
 	id   string
+}
+
+type tempCleanupJob struct {
+	cloud Cloud
+	id    string
+	name  string
+}
+
+// PlayStageTimings captures where playback latency is spent. Every field is
+// optional so cache hits only report TotalMS.
+type PlayStageTimings struct {
+	TotalMS     int64 `json:"totalMs,omitempty"`
+	MetadataMS  int64 `json:"metadataMs,omitempty"`
+	TempDirMS   int64 `json:"tempDirMs,omitempty"`
+	RestoreMS   int64 `json:"restoreMs,omitempty"`
+	DirectURLMS int64 `json:"directUrlMs,omitempty"`
+	CleanupMS   int64 `json:"cleanupEnqueueMs,omitempty"`
+}
+
+type embyUserIDEntry struct {
+	id      string
+	expires time.Time
 }
 
 type PlaybackService struct {
@@ -58,10 +81,65 @@ type PlaybackService struct {
 	tempDir    map[int64]tempDirEntry
 	tempMu     sync.Mutex
 	restoreSem chan struct{}
+
+	cleanupQueue chan tempCleanupJob
+	cleanupWG    sync.WaitGroup
+
+	prewarmMu   sync.Mutex
+	prewarmed   map[string]time.Time
+	embyUserMu  sync.Mutex
+	embyUserIDs map[string]embyUserIDEntry
 }
 
 func NewPlaybackService(st *Store, cloudFor func(int64) (Cloud, error)) *PlaybackService {
-	return &PlaybackService{st: st, cloudFor: cloudFor, cache: map[string]urlCacheEntry{}, flights: map[string]*playFlight{}, tempDir: map[int64]tempDirEntry{}, restoreSem: make(chan struct{}, 16)}
+	p := &PlaybackService{
+		st: st, cloudFor: cloudFor,
+		cache: map[string]urlCacheEntry{}, flights: map[string]*playFlight{},
+		tempDir: map[int64]tempDirEntry{}, restoreSem: make(chan struct{}, 16),
+		cleanupQueue: make(chan tempCleanupJob, 1024),
+		prewarmed:    map[string]time.Time{}, embyUserIDs: map[string]embyUserIDEntry{},
+	}
+	// Temp restore cleanup runs off the playback hot path so the 302 response
+	// never waits for Tianyi batch delete/recycle tasks.
+	for i := 0; i < 4; i++ {
+		go p.cleanupWorker()
+	}
+	return p
+}
+
+func (p *PlaybackService) cleanupWorker() {
+	for job := range p.cleanupQueue {
+		p.runCleanup(job)
+	}
+}
+
+func (p *PlaybackService) runCleanup(job tempCleanupJob) {
+	defer p.cleanupWG.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_ = job.cloud.DeleteFile(ctx, job.id, job.name)
+}
+
+// enqueueCleanup schedules temporary-file deletion without blocking playback.
+func (p *PlaybackService) enqueueCleanup(c Cloud, id, name string) {
+	if c == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	job := tempCleanupJob{cloud: c, id: id, name: name}
+	p.cleanupWG.Add(1)
+	select {
+	case p.cleanupQueue <- job:
+	default:
+		// Queue is full: keep a bounded background goroutine so we never drop
+		// cleanup or block the request that just produced a playable URL.
+		go p.runCleanup(job)
+	}
+}
+
+// WaitCleanup blocks until all queued temporary-file deletions finish. It is
+// used by graceful shutdown tests; normal playback never calls it.
+func (p *PlaybackService) WaitCleanup() {
+	p.cleanupWG.Wait()
 }
 
 func (p *PlaybackService) clearURL(token string) {
@@ -71,31 +149,38 @@ func (p *PlaybackService) clearURL(token string) {
 }
 
 func (p *PlaybackService) Play(ctx context.Context, token string) (string, error) {
-	return p.play(ctx, token, false)
+	u, _, err := p.play(ctx, token, false, true)
+	return u, err
 }
 
-func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked bool) (string, error) {
+// PlayDetailed is Play plus per-stage timings for playback logs.
+func (p *PlaybackService) PlayDetailed(ctx context.Context, token string) (string, *PlayStageTimings, error) {
+	return p.play(ctx, token, false, true)
+}
+
+func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked, allowPrewarm bool) (string, *PlayStageTimings, error) {
+	started := time.Now()
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return "", playErr(http.StatusNotFound, "not_found", "无效的播放地址")
+		return "", nil, playErr(http.StatusNotFound, "not_found", "无效的播放地址")
 	}
 	res, err := p.st.ResourceByToken(token)
 	if err != nil {
-		return "", playErr(http.StatusInternalServerError, "db", err.Error())
+		return "", nil, playErr(http.StatusInternalServerError, "db", err.Error())
 	}
 	if res == nil {
-		return "", playErr(http.StatusNotFound, "not_found", "资源不存在")
+		return "", nil, playErr(http.StatusNotFound, "not_found", "资源不存在")
 	}
 	if !ignoreBlocked {
 		if b, _ := p.st.BlockedByToken(token); b != nil && b.Status == "active" {
-			return "", playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
+			return "", nil, playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
 		}
 	}
 	if res.Status == "cas_missing" || res.Status == "cas_deleted" {
-		return "", playErr(http.StatusGone, "missing", "CAS 文件不存在或已手动删除")
+		return "", nil, playErr(http.StatusGone, "missing", "CAS 文件不存在或已手动删除")
 	}
 	if res.Status == "invalid" {
-		return "", playErr(http.StatusGone, "invalid_cas", "CAS 元数据无效，无法还原")
+		return "", nil, playErr(http.StatusGone, "invalid_cas", "CAS 元数据无效，无法还原")
 	}
 	cacheTTL := time.Duration(p.st.Config().DirectURLCacheSec) * time.Second
 	if cacheTTL < 0 {
@@ -106,7 +191,7 @@ func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked 
 		if e, ok := p.cache[token]; ok && time.Now().Before(e.expires) {
 			u := e.url
 			p.mu.Unlock()
-			return u, nil
+			return u, &PlayStageTimings{TotalMS: time.Since(started).Milliseconds()}, nil
 		}
 	}
 	if f := p.flights[token]; f != nil {
@@ -114,20 +199,24 @@ func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked 
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			return "", playErr(http.StatusServiceUnavailable, "timeout", "等待课件还原超时")
+			return "", nil, playErr(http.StatusServiceUnavailable, "timeout", "等待课件还原超时")
 		}
 		if f.err != nil {
-			return "", f.err
+			return "", f.timings, f.err
 		}
-		return f.url, nil
+		return f.url, f.timings, nil
 	}
 	flight := &playFlight{done: make(chan struct{})}
 	p.flights[token] = flight
 	p.mu.Unlock()
 
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
-	u, perr := p.resolve(fetchCtx, res, ignoreBlocked)
+	u, timings, perr := p.resolve(fetchCtx, res, ignoreBlocked)
 	cancel()
+	if timings == nil {
+		timings = &PlayStageTimings{}
+	}
+	timings.TotalMS = time.Since(started).Milliseconds()
 
 	p.mu.Lock()
 	if perr == nil && cacheTTL > 0 {
@@ -145,14 +234,17 @@ func (p *PlaybackService) play(ctx context.Context, token string, ignoreBlocked 
 		}
 		p.cache[token] = urlCacheEntry{url: u, expires: time.Now().Add(cacheTTL)}
 	}
-	flight.url, flight.err = u, perr
+	flight.url, flight.timings, flight.err = u, timings, perr
 	delete(p.flights, token)
 	close(flight.done)
 	p.mu.Unlock()
 	if perr != nil {
-		return "", perr
+		return "", timings, perr
 	}
-	return u, nil
+	if allowPrewarm && !ignoreBlocked {
+		p.maybePrewarmNext(res)
+	}
+	return u, timings, nil
 }
 
 func isUnavailableErr(err error) bool {
@@ -284,16 +376,17 @@ func (p *PlaybackService) ensureMetadata(ctx context.Context, c Cloud, res *Reso
 	return nil
 }
 
-func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBlocked bool) (string, error) {
+func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBlocked bool) (string, *PlayStageTimings, error) {
+	timings := &PlayStageTimings{}
 	if !ignoreBlocked {
 		if b, _ := p.st.BlockedByToken(res.Token); b != nil && b.Status == "active" {
-			return "", playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
+			return "", timings, playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
 		}
 	}
 	cfg := p.st.Config()
 	c, err := p.cloudFor(res.AccountID)
 	if err != nil {
-		return "", playErr(http.StatusBadGateway, "account", err.Error())
+		return "", timings, playErr(http.StatusBadGateway, "account", err.Error())
 	}
 	// Bound concurrent cloud restores so high traffic degrades with 503 instead
 	// of overwhelming Tianyi or memory.
@@ -301,16 +394,24 @@ func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBloc
 	case p.restoreSem <- struct{}{}:
 		defer func() { <-p.restoreSem }()
 	case <-ctx.Done():
-		return "", playErr(http.StatusServiceUnavailable, "busy", "课件还原队列繁忙，请稍后重试")
+		return "", timings, playErr(http.StatusServiceUnavailable, "busy", "课件还原队列繁忙，请稍后重试")
 	}
+	t := time.Now()
 	if err := p.ensureMetadata(ctx, c, res); err != nil {
-		return "", err
+		timings.MetadataMS = time.Since(t).Milliseconds()
+		return "", timings, err
 	}
+	timings.MetadataMS = time.Since(t).Milliseconds()
+
+	t = time.Now()
 	tmpID, err := p.ensureTempDir(ctx, c, res.AccountID, cfg.TempDir)
+	timings.TempDirMS = time.Since(t).Milliseconds()
 	if err != nil {
-		return "", playErr(http.StatusBadGateway, "tempdir", "准备天翼临时目录失败: "+err.Error())
+		return "", timings, playErr(http.StatusBadGateway, "tempdir", "准备天翼临时目录失败: "+err.Error())
 	}
+
 	tmpName := tempRestoreName(res.TargetName, res.Token, time.Now())
+	t = time.Now()
 	entry, err := c.RestoreCAS(ctx, cloud189.RestoreCASOptions{
 		ParentID:  tmpID,
 		Name:      tmpName,
@@ -320,44 +421,48 @@ func (p *PlaybackService) resolve(ctx context.Context, res *Resource, ignoreBloc
 		SliceMD5:  res.SliceMD5,
 		Overwrite: false,
 	})
+	timings.RestoreMS = time.Since(t).Milliseconds()
 	if err != nil {
 		if isRestoreUnavailableErr(err) {
 			_ = p.st.RecordBlocked(res, err.Error())
 			p.st.EnqueueOrganize(res.Token, "blocked")
 			p.clearURL(res.Token)
-			return "", playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
+			return "", timings, playErr(http.StatusGone, "harmonized", "资源已被网盘和谐或云端实体数据不存在，无法还原。")
 		}
 		if isTransientPlaybackErr(err) {
-			return "", playErr(http.StatusServiceUnavailable, "upstream", "天翼接口暂时不可用: "+err.Error())
+			return "", timings, playErr(http.StatusServiceUnavailable, "upstream", "天翼接口暂时不可用: "+err.Error())
 		}
 		p.clearTempDir(res.AccountID)
-		return "", playErr(http.StatusBadGateway, "restore", "还原视频失败: "+err.Error())
+		return "", timings, playErr(http.StatusBadGateway, "restore", "还原视频失败: "+err.Error())
 	}
 	if entry == nil || entry.ID == "" {
-		return "", playErr(http.StatusBadGateway, "restore", "还原视频失败: 未返回文件 ID")
+		return "", timings, playErr(http.StatusBadGateway, "restore", "还原视频失败: 未返回文件 ID")
 	}
+	// Delete strictly by the temporary fileId returned from this restore;
+	// never guess by filename and never touch user CAS files. Deletion is
+	// queued asynchronously so its batch tasks never delay the 302 response.
 	cleanup := func() {
-		// Delete strictly by the temporary fileId returned from this restore;
-		// never guess by filename and never touch user CAS files.
-		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = c.DeleteFile(cctx, entry.ID, tmpName)
+		t0 := time.Now()
+		p.enqueueCleanup(c, entry.ID, tmpName)
+		timings.CleanupMS = time.Since(t0).Milliseconds()
 	}
+	t = time.Now()
 	rawURL, err := c.GetDownloadURL(ctx, entry.ID)
+	timings.DirectURLMS = time.Since(t).Milliseconds()
 	if err != nil {
 		cleanup()
 		if isTransientPlaybackErr(err) {
-			return "", playErr(http.StatusServiceUnavailable, "upstream", "获取天翼直链暂时失败: "+err.Error())
+			return "", timings, playErr(http.StatusServiceUnavailable, "upstream", "获取天翼直链暂时失败: "+err.Error())
 		}
-		return "", playErr(http.StatusBadGateway, "direct_url", "获取天翼直链失败: "+err.Error())
+		return "", timings, playErr(http.StatusBadGateway, "direct_url", "获取天翼直链失败: "+err.Error())
 	}
 	u, _, verr := ValidateDirectURL(rawURL, cfg.TianyiExtraHosts, cfg.StrictDirectHost)
 	if verr != nil {
 		cleanup()
-		return "", playErr(http.StatusBadGateway, "direct_url", verr.Error())
+		return "", timings, playErr(http.StatusBadGateway, "direct_url", verr.Error())
 	}
 	cleanup()
-	return u, nil
+	return u, timings, nil
 }
 
 // RecheckBlocked retries a harmonized item once. On success the archive entry
@@ -372,7 +477,7 @@ func (p *PlaybackService) RecheckBlocked(ctx context.Context, token string) erro
 		return fmt.Errorf("资源不存在")
 	}
 	p.clearURL(token)
-	if _, err := p.play(ctx, token, true); err != nil {
+	if _, _, err := p.play(ctx, token, true, false); err != nil {
 		return err
 	}
 	if err := p.st.DeleteBlocked(token); err != nil {
@@ -647,42 +752,7 @@ func embyItemDetailURLs(base, itemID, userID string) []string {
 // lookups. Admin tokens can enumerate /Users; public logins are available via
 // /Users/Public. Returns "" when no user can be resolved.
 func (p *PlaybackService) lookupEmbyUserID(ctx context.Context, base, token string) string {
-	if base == "" || token == "" {
-		return ""
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	rels := []string{"/Users", "/Users/Public"}
-	for _, rel := range rels {
-		for _, u := range []string{base + rel, base + "/emby" + rel} {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-			if err != nil {
-				continue
-			}
-			req.Header.Set("X-Emby-Token", token)
-			res, err := client.Do(req)
-			if err != nil {
-				continue
-			}
-			body, _ := io.ReadAll(io.LimitReader(res.Body, 2<<20))
-			_ = res.Body.Close()
-			if res.StatusCode != http.StatusOK {
-				continue
-			}
-			var users []struct {
-				ID   string `json:"Id"`
-				Name string `json:"Name"`
-			}
-			if json.Unmarshal(body, &users) != nil {
-				continue
-			}
-			for _, u := range users {
-				if u.ID != "" {
-					return u.ID
-				}
-			}
-		}
-	}
-	return ""
+	return p.cachedEmbyUserID(ctx, base, token)
 }
 
 // embyItemProbePaths returns candidate URLs to read an item's raw content
@@ -756,48 +826,84 @@ func fetchEmbySTRMFromURLs(ctx context.Context, token string, urls []string, max
 	if maxBytes <= 0 {
 		maxBytes = 8 << 10
 	}
+	if len(urls) == 0 {
+		return "", fmt.Errorf("Emby 内容中未找到 /play/ 地址")
+	}
+	// Probe every candidate concurrently under one short overall budget so a
+	// missing route (e.g. Emby version differences) costs one timeout, not one
+	// timeout per URL.
+	probeCtx, cancelBudget := context.WithTimeout(ctx, 1800*time.Millisecond)
+	defer cancelBudget()
 	client := &http.Client{
 		Timeout: 2 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	tried, errs := []string{}, []string{}
+	type probeResult struct {
+		url   string
+		val   string
+		tried string
+		err   error
+	}
+	results := make(chan probeResult, len(urls))
 	for _, u := range urls {
-		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		if token != "" {
-			req.Header.Set("X-Emby-Token", token)
-		}
-		req.Header.Set("Range", "bytes=0-8191")
-		res, err := client.Do(req)
-		if err != nil {
-			cancel()
-			errs = append(errs, u+": "+err.Error())
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(res.Body, maxBytes))
-		_ = res.Body.Close()
-		cancel()
-		tried = append(tried, fmt.Sprintf("%s -> HTTP %d", u, res.StatusCode))
-		if loc := playTokenFromLocation(res.Header.Get("Location")); loc != "" {
-			return "/play/" + loc, nil
-		}
-		if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
-			continue
-		}
-		if loc := playTokenFromLocation(strings.TrimSpace(string(body))); loc != "" {
-			return "/play/" + loc, nil
+		go func(u string) {
+			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
+			if err != nil {
+				results <- probeResult{url: u, err: err}
+				return
+			}
+			if token != "" {
+				req.Header.Set("X-Emby-Token", token)
+			}
+			req.Header.Set("Range", "bytes=0-8191")
+			res, err := client.Do(req)
+			if err != nil {
+				results <- probeResult{url: u, err: err}
+				return
+			}
+			body, _ := io.ReadAll(io.LimitReader(res.Body, maxBytes))
+			_ = res.Body.Close()
+			out := probeResult{url: u, tried: fmt.Sprintf("%s -> HTTP %d", u, res.StatusCode)}
+			if loc := playTokenFromLocation(res.Header.Get("Location")); loc != "" {
+				out.val = "/play/" + loc
+				results <- out
+				return
+			}
+			if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent {
+				if loc := playTokenFromLocation(strings.TrimSpace(string(body))); loc != "" {
+					out.val = "/play/" + loc
+				}
+			}
+			results <- out
+		}(u)
+	}
+	tried, errs := []string{}, []string{}
+	for i := 0; i < len(urls); i++ {
+		select {
+		case r := <-results:
+			if r.val != "" {
+				cancelBudget()
+				return r.val, nil
+			}
+			if r.tried != "" {
+				tried = append(tried, r.tried)
+			}
+			if r.err != nil {
+				errs = append(errs, r.url+": "+r.err.Error())
+			}
+		case <-probeCtx.Done():
+			i = len(urls)
 		}
 	}
-	if len(errs) > 0 {
-		return "", fmt.Errorf("Emby 内容探测失败: %s", strings.Join(append(tried, errs...), "; "))
+	if len(errs) > 0 && len(tried) == 0 {
+		return "", fmt.Errorf("Emby 内容探测失败: %s", strings.Join(errs, "; "))
 	}
-	return "", fmt.Errorf("Emby 内容中未找到 /play/ 地址: %s", strings.Join(tried, "; "))
+	if len(tried) > 0 {
+		return "", fmt.Errorf("Emby 内容中未找到 /play/ 地址: %s", strings.Join(append(tried, errs...), "; "))
+	}
+	return "", fmt.Errorf("Emby 内容探测失败: %s", strings.Join(errs, "; "))
 }
 
 // DeleteBlockedResource deletes the cloud CAS, original STRM, organized

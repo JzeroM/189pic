@@ -36,23 +36,27 @@ type playbackResolveInfo struct {
 }
 
 type PlayLogEntry struct {
-	ID           int64    `json:"id"`
-	Time         int64    `json:"time"`
-	Method       string   `json:"method"`
-	Host         string   `json:"host"`
-	Path         string   `json:"path"`
-	Query        string   `json:"query,omitempty"`
-	ItemID       string   `json:"itemId,omitempty"`
-	Kind         string   `json:"kind,omitempty"`
-	Event        string   `json:"event"`
-	Status       int      `json:"status,omitempty"`
-	TokenSource  string   `json:"tokenSource,omitempty"`
-	EmbyPath     string   `json:"embyPath,omitempty"`
-	MatchedBy    string   `json:"matchedBy,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	LocationHost string   `json:"locationHost,omitempty"`
-	Strict       bool     `json:"strict,omitempty"`
-	Paths        []string `json:"paths,omitempty"`
+	ID           int64             `json:"id"`
+	Time         int64             `json:"time"`
+	Method       string            `json:"method"`
+	Host         string            `json:"host"`
+	Path         string            `json:"path"`
+	Query        string            `json:"query,omitempty"`
+	ItemID       string            `json:"itemId,omitempty"`
+	Kind         string            `json:"kind,omitempty"`
+	Event        string            `json:"event"`
+	Status       int               `json:"status,omitempty"`
+	TokenSource  string            `json:"tokenSource,omitempty"`
+	EmbyPath     string            `json:"embyPath,omitempty"`
+	MatchedBy    string            `json:"matchedBy,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	LocationHost string            `json:"locationHost,omitempty"`
+	Strict       bool              `json:"strict,omitempty"`
+	Paths        []string          `json:"paths,omitempty"`
+	DurationMS   int64             `json:"durationMs,omitempty"`
+	ResolveMS    int64             `json:"resolveMs,omitempty"`
+	PlayMS       int64             `json:"playMs,omitempty"`
+	Stages       *PlayStageTimings `json:"stages,omitempty"`
 }
 
 // ClientProxy serves port 6666: local /play handling, Emby playback
@@ -127,6 +131,10 @@ func (cp *ClientProxy) ensureProxy() (*httputil.ReverseProxy, error) {
 		req.Header.Set("X-Forwarded-Proto", fwdProto)
 	}
 	rp.ModifyResponse = func(res *http.Response) error {
+		if itemID, _ := res.Request.Context().Value(playbackInfoCtxKey{}).(string); itemID != "" && res.StatusCode == http.StatusOK {
+			cp.rewritePlaybackInfoResponse(res, itemID)
+			return nil
+		}
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
 			if loc := res.Header.Get("Location"); loc != "" {
 				if token := playTokenFromLocation(loc); token != "" {
@@ -463,7 +471,11 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := cp.st.Config()
 	strict := cfg.EmbyStrictStream
+	if itemID, ok := embyPlaybackInfoItemID(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+		r = r.WithContext(context.WithValue(r.Context(), playbackInfoCtxKey{}, itemID))
+	}
 	if itemID, kind, ok := embyPlaybackRequest(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		started := time.Now()
 		entry := PlayLogEntry{
 			Time: time.Now().Unix(), Method: r.Method, Host: r.Host, Path: r.URL.Path,
 			Query: redactPlayQuery(r.URL.RawQuery), ItemID: itemID, Kind: kind, Strict: strict,
@@ -481,7 +493,9 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			entry.Reason = "严格模式已关闭，转码/HLS 请求回退 Emby 代理"
 			cp.addPlayLog(entry)
 		} else {
+			t0 := time.Now()
 			token, info, err := cp.resolvePlaybackToken(r.Context(), r, itemID)
+			entry.ResolveMS = time.Since(t0).Milliseconds()
 			entry.TokenSource = info.TokenSource
 			entry.MatchedBy = info.MatchedBy
 			entry.Paths = info.Paths
@@ -490,7 +504,11 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				entry.Reason = "Emby 详情接口无 Path，已从媒体内容读取 " + info.ItemPath
 			}
 			if err == nil && token != "" {
-				u, perr := cp.playback.Play(r.Context(), token)
+				t1 := time.Now()
+				u, timings, perr := cp.playback.PlayDetailed(r.Context(), token)
+				entry.PlayMS = time.Since(t1).Milliseconds()
+				entry.Stages = timings
+				entry.DurationMS = time.Since(started).Milliseconds()
 				if perr != nil {
 					writePlaybackError(w, perr)
 					entry.Event = "play_error"
@@ -508,6 +526,7 @@ func (cp *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				cp.addPlayLog(entry)
 				return
 			}
+			entry.DurationMS = time.Since(started).Milliseconds()
 			reason := "未匹配到 CAS 资源"
 			if err != nil {
 				reason = err.Error()

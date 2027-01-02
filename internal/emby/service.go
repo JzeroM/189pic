@@ -110,6 +110,7 @@ func (s *Service) StartOrganizer(ctx context.Context) {
 }
 
 func (s *Service) StartScheduler(ctx context.Context) {
+	s.StartBackgroundOptimizations(ctx)
 	go func() {
 		timer := time.NewTimer(5 * time.Second)
 		defer timer.Stop()

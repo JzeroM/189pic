@@ -1,8 +1,12 @@
 package emby
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -26,16 +30,28 @@ type fakeEmbyBackend struct {
 	lastFwdProto string
 	usersCalls   int
 	infoCalls    int
+
+	playbackInfo      map[string]string
+	playbackInfoCalls map[string]int
+	playbackBodies    map[string][]string
+	rawPlaybackInfo   map[string]struct {
+		Body     []byte
+		Encoding string
+	}
+	recentItems []map[string]any
 }
 
 func newFakeEmbyBackend() *fakeEmbyBackend {
 	return &fakeEmbyBackend{
-		items:        map[string]string{},
-		mediaSources: map[string][]string{},
-		userItems:    map[string]string{},
-		itemTokens:   map[string][]string{},
-		strmContent:  map[string]string{},
-		streamCalls:  map[string]int{},
+		items:             map[string]string{},
+		mediaSources:      map[string][]string{},
+		userItems:         map[string]string{},
+		itemTokens:        map[string][]string{},
+		strmContent:       map[string]string{},
+		streamCalls:       map[string]int{},
+		playbackInfo:      map[string]string{},
+		playbackInfoCalls: map[string]int{},
+		playbackBodies:    map[string][]string{},
 	}
 }
 
@@ -103,6 +119,25 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 	mux.HandleFunc("/Library/Refresh", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/Items", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("Recursive") != "true" {
+			http.NotFound(w, r)
+			return
+		}
+		b.mu.Lock()
+		items := append([]map[string]any(nil), b.recentItems...)
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items})
+	})
+	mux.HandleFunc("/Items/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) == 3 && strings.EqualFold(parts[2], "PlaybackInfo") {
+			b.servePlaybackInfo(w, r, parts[1])
+			return
+		}
+		http.NotFound(w, r)
+	})
 	mux.HandleFunc("/Users", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.usersCalls++
@@ -119,9 +154,21 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 	mux.HandleFunc("/Users/Public", func(w http.ResponseWriter, r *http.Request) {
 		b.writeUsers(w)
 	})
+	mux.HandleFunc("/emby/Users/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) == 6 && strings.EqualFold(parts[3], "Items") && strings.EqualFold(parts[5], "PlaybackInfo") {
+			b.servePlaybackInfo(w, r, parts[4])
+			return
+		}
+		http.NotFound(w, r)
+	})
 	mux.HandleFunc("/Users/", func(w http.ResponseWriter, r *http.Request) {
 		// /Users/{userId}/Items/{itemId} — the Emby 4.9+ canonical item route.
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) == 5 && strings.EqualFold(parts[2], "Items") && strings.EqualFold(parts[4], "PlaybackInfo") {
+			b.servePlaybackInfo(w, r, parts[3])
+			return
+		}
 		if len(parts) < 4 || !strings.EqualFold(parts[2], "Items") {
 			http.NotFound(w, r)
 			return
@@ -130,6 +177,10 @@ func (b *fakeEmbyBackend) handler() http.Handler {
 	})
 	mux.HandleFunc("/emby/Items/", func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/emby/Items/"), "/")
+		if strings.HasSuffix(rel, "/PlaybackInfo") {
+			b.servePlaybackInfo(w, r, strings.TrimSuffix(rel, "/PlaybackInfo"))
+			return
+		}
 		if strings.HasSuffix(rel, "/File") {
 			b.serveItemFile(w, r, strings.TrimSuffix(rel, "/File"))
 			return
@@ -211,6 +262,44 @@ func (b *fakeEmbyBackend) serveItemFile(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	_, _ = w.Write([]byte(content))
+}
+
+func (b *fakeEmbyBackend) servePlaybackInfo(w http.ResponseWriter, r *http.Request, id string) {
+	body := ""
+	if r.Body != nil {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		body = string(raw)
+	}
+	b.mu.Lock()
+	b.playbackInfoCalls[id]++
+	b.playbackBodies[id] = append(b.playbackBodies[id], body)
+	custom, hasCustom := b.playbackInfo[id]
+	raw, hasRaw := b.rawPlaybackInfo[id]
+	path := b.items[id]
+	b.mu.Unlock()
+	if hasRaw {
+		if raw.Encoding != "" {
+			w.Header().Set("Content-Encoding", raw.Encoding)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw.Body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if hasCustom {
+		_, _ = w.Write([]byte(custom))
+		return
+	}
+	sources := []map[string]any{}
+	if path != "" {
+		sources = append(sources, map[string]any{
+			"Id": "ms-" + id, "Path": path,
+			"SupportsDirectPlay": true, "SupportsDirectStream": true,
+		})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"MediaSources": sources, "PlaySessionId": "ps-" + id,
+	})
 }
 
 type proxyFixtureStruct struct {
@@ -757,5 +846,178 @@ func TestTestEmbyConnection(t *testing.T) {
 	cfg.BackendURL = bad.URL
 	if _, err := TestEmbyConnection(context.Background(), cfg); err == nil {
 		t.Fatal("expected connection error")
+	}
+}
+
+func TestClientProxyPlaybackInfoRewriteDirectPlay(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	if err := f.st.SaveConfig(func(c *Config) { c.PlayBaseURL = "http://192.168.1.50:9999" }); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/Items/ITEM-1/PlaybackInfo?api_key=super-secret", strings.NewReader(`{"DeviceProfile":{}}`))
+	req.Host = "emby.example.com:6666"
+	req.Header.Set("X-Emby-Token", "client-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PlaybackInfo status = %d body=%q", rec.Code, rec.Body.String())
+	}
+	rawBody := append([]byte(nil), rec.Body.Bytes()...)
+	var payload map[string]any
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		t.Fatalf("decode PlaybackInfo: %v", err)
+	}
+	if payload["PlaySessionId"] != "ps-ITEM-1" {
+		t.Fatalf("PlaySessionId lost: %v", payload)
+	}
+	sources, _ := payload["MediaSources"].([]any)
+	if len(sources) != 1 {
+		t.Fatalf("MediaSources = %v", payload)
+	}
+	ms := sources[0].(map[string]any)
+	want := "http://192.168.1.50:9999/play/tok1"
+	if ms["Path"] != want || ms["DirectStreamUrl"] != want {
+		t.Fatalf("rewritten source = %v, want %s", ms, want)
+	}
+	if ms["SupportsDirectPlay"] != false || ms["SupportsDirectStream"] != true {
+		t.Fatalf("direct flags = %v", ms)
+	}
+	if ms["IsRemote"] != false || ms["Protocol"] != "File" || ms["Id"] != "ms-ITEM-1" {
+		t.Fatalf("rewritten metadata = %v", ms)
+	}
+	if rec.Header().Get("Content-Length") != fmt.Sprint(len(rawBody)) {
+		t.Fatalf("Content-Length = %q body=%d", rec.Header().Get("Content-Length"), len(rawBody))
+	}
+	// Path-based token resolution must not require any Emby item/content lookup.
+	f.backend.mu.Lock()
+	if len(f.backend.itemTokens["ITEM-1"]) != 0 || len(f.backend.playbackBodies["ITEM-1"]) != 1 {
+		t.Fatalf("unexpected backend calls tokens=%v bodies=%v", f.backend.itemTokens["ITEM-1"], f.backend.playbackBodies["ITEM-1"])
+	}
+	f.backend.mu.Unlock()
+	// Now the player follows the rewritten URL and gets the direct 302.
+	rec2 := clientRequest(h, http.MethodGet, "/play/tok1", nil)
+	if rec2.Code != http.StatusFound || !strings.HasPrefix(rec2.Header().Get("Location"), "https://ctyun.cn/") {
+		t.Fatalf("play after rewrite = %d %q", rec2.Code, rec2.Header().Get("Location"))
+	}
+	// /emby prefix + /Users/{uid}/Items/{id}/PlaybackInfo also works and reuses the cached token.
+	req = httptest.NewRequest(http.MethodPost, "/emby/Users/USER-1/Items/ITEM-1/PlaybackInfo", strings.NewReader(`{}`))
+	req.Host = "emby.example.com:6666"
+	req.Header.Set("X-Emby-Token", "client-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("/emby PlaybackInfo = %d %q", rec.Code, rec.Body.String())
+	}
+	logs := f.proxy.PlayLogs(0, 50)
+	rewrites := 0
+	for _, e := range logs {
+		if e.Event == "playbackinfo_rewrite" && e.ItemID == "ITEM-1" && e.Kind == "playbackinfo" {
+			rewrites++
+		}
+	}
+	if rewrites != 2 {
+		t.Fatalf("playbackinfo logs = %+v", logs)
+	}
+}
+
+func TestClientProxyPlaybackInfoPassthroughTranscodeAndMalformed(t *testing.T) {
+	f := newProxyFixture(t)
+	h := f.svc.ClientHandler()
+	transcode := `{"PlaySessionId":"ps-tc","MediaSources":[{"Id":"ms-tc","Path":"` + filepath.ToSlash(filepath.Join(f.strmDir, "媒体", "a.strm")) + `","SupportsDirectPlay":false,"SupportsDirectStream":false,"TranscodingUrl":"/videos/ITEM-TC/master.m3u8?api_key=secret"}]}`
+	f.backend.mu.Lock()
+	f.backend.playbackInfo["ITEM-TC"] = transcode
+	f.backend.playbackInfo["ITEM-BAD"] = `{not-json`
+	f.backend.playbackInfo["ITEM-MIX"] = `{"MediaSources":[{"Id":"a","Path":"` + filepath.ToSlash(filepath.Join(f.strmDir, "媒体", "a.strm")) + `","SupportsDirectPlay":true,"SupportsDirectStream":true},{"Id":"b","Path":"/other/file.strm","SupportsDirectPlay":false,"SupportsDirectStream":true,"TranscodeReasons":["VideoCodecNotSupported"]}]}`
+	f.backend.mu.Unlock()
+	for _, tc := range []struct{ id, wantBody string }{
+		{"ITEM-TC", transcode},
+		{"ITEM-BAD", `{not-json`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/Items/"+tc.id+"/PlaybackInfo", strings.NewReader(`{}`))
+		req.Header.Set("X-Emby-Token", "client-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.wantBody {
+			t.Fatalf("passthrough %s = %d %q", tc.id, rec.Code, rec.Body.String())
+		}
+	}
+	// Mixed response: only the eligible source is rewritten; transcode source stays untouched.
+	req := httptest.NewRequest(http.MethodPost, "/Items/ITEM-MIX/PlaybackInfo", strings.NewReader(`{}`))
+	req.Header.Set("X-Emby-Token", "client-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mixed status = %d", rec.Code)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	sources := payload["MediaSources"].([]any)
+	first := sources[0].(map[string]any)
+	second := sources[1].(map[string]any)
+	if !strings.HasSuffix(first["Path"].(string), "/play/tok1") {
+		t.Fatalf("eligible source not rewritten: %v", first)
+	}
+	if second["Path"] != "/other/file.strm" {
+		t.Fatalf("transcode source must stay untouched: %v", second)
+	}
+}
+
+func TestClientProxyPlaybackInfoGzipRewrite(t *testing.T) {
+	f := newProxyFixture(t)
+	f.st.SaveConfig(func(c *Config) { c.PlayBaseURL = "http://10.0.0.2:9999" })
+	body := `{"MediaSources":[{"Id":"ms","Path":"` + filepath.ToSlash(filepath.Join(f.strmDir, "媒体", "a.strm")) + `","SupportsDirectPlay":true,"SupportsDirectStream":true}]}`
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write([]byte(body))
+	_ = zw.Close()
+	f.backend.mu.Lock()
+	f.backend.rawPlaybackInfo = map[string]struct {
+		Body     []byte
+		Encoding string
+	}{
+		"ITEM-GZ": {Body: buf.Bytes(), Encoding: "gzip"},
+	}
+	f.backend.mu.Unlock()
+	// Custom handler support is added via rawPlaybackInfo in servePlaybackInfo.
+	req := httptest.NewRequest(http.MethodPost, "/Items/ITEM-GZ/PlaybackInfo", nil)
+	req.Header.Set("X-Emby-Token", "client-token")
+	rec := httptest.NewRecorder()
+	f.svc.ClientHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "http://10.0.0.2:9999/play/tok1") {
+		t.Fatalf("gzip rewrite = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("content-encoding should be cleared, got %q", rec.Header().Get("Content-Encoding"))
+	}
+}
+
+func TestClientProxyPreprobeRecentItems(t *testing.T) {
+	f := newProxyFixture(t)
+	f.backend.mu.Lock()
+	path := filepath.Join(f.strmDir, "媒体", "a.strm")
+	f.backend.items["ITEM-PP"] = path
+	f.backend.recentItems = []map[string]any{{"Id": "ITEM-PP", "Path": path}}
+	f.backend.mu.Unlock()
+	f.svc.preprobeRecentEmbyItems(context.Background())
+	f.backend.mu.Lock()
+	calls := append([]string(nil), f.backend.playbackBodies["ITEM-PP"]...)
+	f.backend.mu.Unlock()
+	if len(calls) != 1 {
+		t.Fatalf("preprobe calls = %d %v", len(calls), calls)
+	}
+	if !strings.Contains(calls[0], `"IsPlayback":false`) || !strings.Contains(calls[0], `"EnableTranscoding":false`) {
+		t.Fatalf("preprobe body = %q", calls[0])
+	}
+	// Second run is deduped for the same item.
+	f.svc.preprobeRecentEmbyItems(context.Background())
+	f.backend.mu.Lock()
+	calls = f.backend.playbackBodies["ITEM-PP"]
+	f.backend.mu.Unlock()
+	if len(calls) != 1 {
+		t.Fatalf("preprobe should be deduped, calls = %v", calls)
 	}
 }

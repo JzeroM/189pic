@@ -69,6 +69,30 @@ func TestRecognizeBareLeadingEpisodeAndTaskNameFallback(t *testing.T) {
 	}
 }
 
+func TestRecognizeLeadingBareEpisodeWithMetadata(t *testing.T) {
+	for _, name := range []string{
+		"04_4K_HDR.mp4",
+		"04_2160p_HDR.mp4",
+		"04_4K_HDR_10bit.mp4",
+		"04_4K_DV_HDR.mp4",
+		"04_HDR.mp4",
+		"04_4K.mp4",
+	} {
+		info := Recognize(name, "怪奇物语/"+name, "", "怪奇物语")
+		if info.Episode != 4 || info.Season != 1 || info.Title != "怪奇物语" {
+			t.Errorf("%s => %+v; want 怪奇物语 S01E04", name, info)
+		}
+		if name != "04_4K_HDR_10bit.mp4" && info.MediaType != "tv" {
+			t.Errorf("%s mediaType => %+v; want tv", name, info)
+		}
+		// Folder/task context is optional: episode recognition must not depend on it.
+		info = Recognize(name, "", "", "")
+		if info.Episode != 4 || info.Season != 1 {
+			t.Errorf("%s without context => %+v; want S01E04", name, info)
+		}
+	}
+}
+
 func TestRecognizeTechnicalTags(t *testing.T) {
 	info := Recognize("Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv", "Dune/Dune.2021.2160p.WEB-DL.x265.10bit.HDR10+.DTS-HD.MA.7.1-GROUP.mkv", "", "")
 	if info.Resolution != "2160p" || info.Source != "WEB-DL" || info.VideoCodec != "x265" || info.BitDepth != "10bit" || info.HDR != "HDR10+" || info.AudioCodec != "DTS-HD MA" || info.AudioChannels != "7.1" || info.ReleaseGroup != "GROUP" {

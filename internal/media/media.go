@@ -267,10 +267,19 @@ func metaOnlyText(s string) bool {
 		}
 		return raw
 	})
-	for _, re := range []*regexp.Regexp{reQuality, reDate, reCNSeasonE, reCNSeason, reSeasonEn, reSxxExx, reSAlone, rePlatformTok, reNoise, reSpecial} {
-		s = re.ReplaceAllString(s, " ")
+	// Strip repeatedly until stable: a single pass can consume the separator
+	// bordering a metadata token (e.g. "_4K_" in "_4K_HDR") and leave the next
+	// token ("HDR") without a boundary for the following pass.
+	for {
+		prev := s
+		for _, re := range []*regexp.Regexp{reQuality, reDate, reCNSeasonE, reCNSeason, reSeasonEn, reSxxExx, reSAlone, rePlatformTok, reNoise, reSpecial} {
+			s = re.ReplaceAllString(s, " ")
+		}
+		s = reBareNumStrip.ReplaceAllString(s, " ")
+		if s == prev {
+			break
+		}
 	}
-	s = reBareNumStrip.ReplaceAllString(s, " ")
 	for _, r := range s {
 		if unicode.IsLetter(r) {
 			return false

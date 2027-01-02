@@ -724,6 +724,30 @@ func (s *Store) ResourceByCAS(accountID int64, casID string) (*Resource, error) 
 	return &r, nil
 }
 
+// PendingMetadataResources returns active resources whose .cas metadata has
+// not been parsed yet, newest first. Used by background prefetch.
+func (s *Store) PendingMetadataResources(limit int) ([]Resource, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT `+resourceCols+` FROM resources
+		WHERE status='active' AND (md5='' OR effective_slice_size=0)
+		ORDER BY updated_at DESC, cas_path LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Resource{}
+	for rows.Next() {
+		r, err := scanResource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ResourcesUnderDir(accountID int64, parentDirID string) ([]Resource, error) {
 	rows, err := s.db.Query(`SELECT `+resourceCols+` FROM resources WHERE account_id=? AND parent_dir_id=?`, accountID, parentDirID)
 	if err != nil {

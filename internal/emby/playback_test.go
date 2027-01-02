@@ -69,6 +69,7 @@ func TestPlaybackRedirectTempRestoreCleanupAndCache(t *testing.T) {
 	if len(fake.ensureCalls) != 1 || fake.ensureCalls[0] != "/189pic_emby_temp" {
 		t.Fatalf("ensureCalls = %v", fake.ensureCalls)
 	}
+	pb.WaitCleanup()
 	if len(fake.deleteCalls) != 1 || fake.deleteCalls[0].ID != "tmp-1" || fake.deleteCalls[0].Name != opts.Name {
 		t.Fatalf("cleanup delete calls = %+v", fake.deleteCalls)
 	}
@@ -94,6 +95,7 @@ func TestPlaybackRedirectTempRestoreCleanupAndCache(t *testing.T) {
 	if rec3.Code != http.StatusFound || fake.restoreCalls != 2 {
 		t.Fatalf("expired cache = %d restore=%d", rec3.Code, fake.restoreCalls)
 	}
+	pb.WaitCleanup()
 	if len(fake.deleteCalls) != 2 || fake.deleteCalls[1].ID != "tmp-2" {
 		t.Fatalf("second cleanup = %+v", fake.deleteCalls)
 	}
@@ -160,6 +162,7 @@ func TestPlaybackSingleflightConcurrentRequests(t *testing.T) {
 	if fake.restoreCalls != 1 {
 		t.Fatalf("restoreCalls = %d, want 1 singleflight", fake.restoreCalls)
 	}
+	pb.WaitCleanup()
 	if len(fake.deleteCalls) != 1 {
 		t.Fatalf("cleanup calls = %+v", fake.deleteCalls)
 	}
@@ -240,6 +243,7 @@ func TestPlaybackTransientErrorsDoNotArchive(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Status != http.StatusServiceUnavailable {
 		t.Fatalf("download error = %#v", err)
 	}
+	pb.WaitCleanup()
 	if len(fake.restored) != 0 || len(fake.deleteCalls) == 0 {
 		t.Fatalf("temp restore not cleaned up: restored=%v deletes=%+v", fake.restored, fake.deleteCalls)
 	}
@@ -536,5 +540,162 @@ func TestPlaybackLazyMetadataExplicitSliceInvalidAndTransient(t *testing.T) {
 	delete(fake.readErr, "CAS-FLAKY")
 	if _, err := pb.Play(context.Background(), res3.Token); err != nil {
 		t.Fatalf("retry after transient: %v", err)
+	}
+}
+
+func TestPlaybackCleanupIsAsyncAndNonBlocking(t *testing.T) {
+	_, fake, pb, res, _ := playbackFixture(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fake.deleteFn = func(ctx context.Context, id, name string) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	}
+	done := make(chan int, 1)
+	go func() {
+		rec := servePlayback(pb, http.MethodGet, "/play/"+res.Token)
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusFound {
+			t.Fatalf("status = %d", code)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		close(release)
+		t.Fatal("Play blocked on temporary-file cleanup")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("background cleanup did not start")
+	}
+	u, timings, err := pb.PlayDetailed(context.Background(), res.Token)
+	if err != nil || u == "" || timings == nil || timings.TotalMS < 0 {
+		t.Fatalf("cached PlayDetailed = %q, %+v, %v", u, timings, err)
+	}
+	// Cleanup still running in background; release and wait for completion.
+	fake.mu.Lock()
+	beforeRelease := len(fake.deleteCalls)
+	fake.mu.Unlock()
+	if beforeRelease != 0 {
+		t.Fatalf("cleanup must still be pending while blocked, calls=%d", beforeRelease)
+	}
+	close(release)
+	pb.WaitCleanup()
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.deleteCalls) != 1 || fake.deleteCalls[0].ID != "tmp-1" {
+		t.Fatalf("background cleanup calls = %+v", fake.deleteCalls)
+	}
+	if _, ok := fake.restored["tmp-1"]; ok {
+		t.Fatal("temp file should be deleted asynchronously")
+	}
+}
+
+func TestPlaybackPrewarmNextEpisode(t *testing.T) {
+	st, fake, pb, res, _ := playbackFixture(t)
+	res.TargetName = "某剧.S01E01.mkv"
+	res.CASPath = "/媒体/某剧.S01E01.mkv.cas"
+	res.CASName = "某剧.S01E01.mkv.cas"
+	res.STRMPath = "媒体/某剧.S01E01.strm"
+	res.Token = "ep1"
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	next := res
+	next.CASID = "CAS-2"
+	next.TargetName = "某剧.S01E02.mkv"
+	next.CASPath = "/媒体/某剧.S01E02.mkv.cas"
+	next.CASName = "某剧.S01E02.mkv.cas"
+	next.STRMPath = "媒体/某剧.S01E02.strm"
+	next.Token = "ep2"
+	if err := st.SaveResource(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pb.Play(context.Background(), "ep1"); err != nil {
+		t.Fatalf("play ep1: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var prewarmed bool
+	for time.Now().Before(deadline) {
+		fake.mu.Lock()
+		restores := fake.restoreCalls
+		fake.mu.Unlock()
+		if restores >= 2 {
+			prewarmed = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !prewarmed {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		t.Fatalf("next episode was not prewarmed, restores=%d", fake.restoreCalls)
+	}
+	// Prewarmed direct URL must be cached: playing ep2 does not restore again.
+	before := fake.restoreCalls
+	if _, err := pb.Play(context.Background(), "ep2"); err != nil {
+		t.Fatalf("play ep2: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.restoreCalls != before {
+		t.Fatalf("prewarmed ep2 should hit cache, restores %d -> %d", before, fake.restoreCalls)
+	}
+}
+
+func TestPlaybackPrefetchMetadata(t *testing.T) {
+	st, fake, pb, res, _ := playbackFixture(t)
+	res.Size, res.MD5, res.SliceMD5, res.SliceMD5s = 0, "", "", nil
+	res.SliceSize, res.EffectiveSlice, res.SliceSource = 0, 0, "pending"
+	if err := st.SaveResource(res); err != nil {
+		t.Fatal(err)
+	}
+	legacySize := int64(40) << 30
+	fake.files[res.CASID] = legacyCAS(t, "a.mkv", legacySize, "aabb", "ccdd")
+	if err := pb.PrefetchMetadata(context.Background(), res.Token); err != nil {
+		t.Fatalf("prefetch metadata: %v", err)
+	}
+	if fake.readCalls[res.CASID] != 1 {
+		t.Fatalf("prefetch reads = %d", fake.readCalls[res.CASID])
+	}
+	got, _ := st.ResourceByToken(res.Token)
+	if got.MD5 != "AABB" || got.EffectiveSlice == 0 {
+		t.Fatalf("prefetched resource = %+v", got)
+	}
+	// First play now skips the lazy .cas read.
+	if _, err := pb.Play(context.Background(), res.Token); err != nil {
+		t.Fatalf("play after prefetch: %v", err)
+	}
+	if fake.readCalls[res.CASID] != 1 {
+		t.Fatalf("play re-read CAS metadata: %d", fake.readCalls[res.CASID])
+	}
+}
+
+func TestFetchEmbySTRMFromURLsConcurrentBudget(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("http://host:9999/play/fasttok\n"))
+	}))
+	defer fast.Close()
+	start := time.Now()
+	out, err := fetchEmbySTRMFromURLs(context.Background(), "tok", []string{slow.URL + "/emby/Items/1/File", fast.URL + "/Items/1/File"}, 4096)
+	if err != nil || out != "/play/fasttok" {
+		t.Fatalf("concurrent fetch = %q err=%v", out, err)
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Fatalf("concurrent fetch waited for slow URL: %v", elapsed)
 	}
 }
