@@ -3,7 +3,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const state = { accounts: [], roots: [], settings: null, status: null, qr: null, qrTimer: null, dirPicker: null, dirPickerAccountId: 0,
-    res: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0 },
+    res: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
     org: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
     playLogs: { after: 0, items: [], loading: false },
     tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0, batch: null } };
@@ -19,9 +19,95 @@
   };
   function toast(msg, bad) {
     const el = $('#toast'); if (!el) return;
-    el.textContent = msg; el.className = 'toast' + (bad ? ' bad' : '');
-    clearTimeout(el._t); el._t = setTimeout(() => el.classList.add('hidden'), 2800);
+    el.innerHTML = `<span class="toast-icon">${bad ? '✕' : '✓'}</span><span>${esc(msg)}</span>`;
+    el.className = 'toast' + (bad ? ' bad' : '');
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.add('hidden'), 3200);
   }
+  // Unified custom confirm / prompt dialog (replaces browser confirm/prompt).
+  let uiDialogResolve = null;
+  let uiDialogMode = 'confirm';
+  function uiDialogFinish(value) {
+    const dlg = $('#uiDialog'); if (!dlg || dlg.classList.contains('hidden')) return;
+    dlg.classList.add('hidden');
+    uiDialogMode = 'confirm';
+    const r = uiDialogResolve; uiDialogResolve = null;
+    if (r) r(value);
+  }
+  function uiDialogOpen(opts) {
+    return new Promise(resolve => {
+      if (uiDialogResolve) { const prev = uiDialogResolve; uiDialogResolve = null; prev(uiDialogMode === 'confirm' ? false : null); }
+      uiDialogResolve = resolve;
+      const dlg = $('#uiDialog');
+      const isPrompt = !!opts.input;
+      uiDialogMode = isPrompt ? 'prompt' : 'confirm';
+      $('#uiDialogTitle').textContent = opts.title || (isPrompt ? '输入' : '确认操作');
+      const sub = $('#uiDialogSubtitle');
+      sub.textContent = opts.subtitle || '';
+      sub.classList.toggle('hidden', !opts.subtitle);
+      $('#uiDialogMessage').textContent = opts.message || '';
+      const detailEl = $('#uiDialogDetail');
+      if (Array.isArray(opts.detail) && opts.detail.length) {
+        detailEl.innerHTML = '<ul>' + opts.detail.map(x => `<li>${esc(x)}</li>`).join('') + '</ul>';
+      } else {
+        detailEl.textContent = typeof opts.detail === 'string' ? opts.detail : '';
+      }
+      detailEl.classList.toggle('hidden', !detailEl.innerHTML);
+      const inputWrap = $('#uiDialogInputWrap');
+      inputWrap.classList.toggle('hidden', !isPrompt);
+      if (isPrompt) {
+        const inp = opts.input || {};
+        $('#uiDialogInputLabel').textContent = inp.label || '请输入';
+        const input = $('#uiDialogInput');
+        input.placeholder = inp.placeholder || '';
+        input.value = inp.value || '';
+        $('#uiDialogError').textContent = '';
+      }
+      const ok = $('#uiDialogConfirm');
+      ok.textContent = opts.confirmText || (isPrompt ? '确定' : '确认');
+      ok.className = 'btn ' + (opts.danger ? 'danger' : 'primary');
+      const cancel = $('#uiDialogCancel');
+      cancel.textContent = opts.cancelText || '取消';
+      cancel.classList.toggle('hidden', !!opts.hideCancel);
+      dlg.dataset.mode = uiDialogMode;
+      dlg.dataset.danger = opts.danger ? '1' : '0';
+      dlg.classList.remove('hidden');
+      setTimeout(() => {
+        if (isPrompt) { const input = $('#uiDialogInput'); input.focus(); input.select(); }
+        else if (opts.danger) cancel.focus(); else ok.focus();
+      }, 30);
+    });
+  }
+  function uiConfirm(opts) {
+    return uiDialogOpen(Object.assign({}, opts, { input: null })).then(v => v === true);
+  }
+  function uiPrompt(opts) {
+    return uiDialogOpen(Object.assign({}, opts, { input: opts.input || { label: opts.label || '' }, danger: false }))
+      .then(v => (v === true ? $('#uiDialogInput').value.trim() : v));
+  }
+  function uiDialogSubmit() {
+    const dlg = $('#uiDialog');
+    if (uiDialogMode === 'confirm') { uiDialogFinish(true); return; }
+    const input = $('#uiDialogInput');
+    const raw = input.value.trim();
+    const errEl = $('#uiDialogError');
+    if (!raw) { errEl.textContent = '内容不能为空'; input.focus(); return; }
+    if (/[\\/]/.test(raw) || raw === '.' || raw === '..') { errEl.textContent = '名称不能包含斜杠或为 . / ..'; input.focus(); return; }
+    errEl.textContent = '';
+    uiDialogFinish(raw);
+  }
+  $('#uiDialogConfirm').addEventListener('click', uiDialogSubmit);
+  $('#uiDialogCancel').addEventListener('click', () => uiDialogFinish(uiDialogMode === 'confirm' ? false : null));
+  $('#uiDialogClose').addEventListener('click', () => uiDialogFinish(uiDialogMode === 'confirm' ? false : null));
+  $('#uiDialog').addEventListener('click', e => { if (e.target.id === 'uiDialog') uiDialogFinish(uiDialogMode === 'confirm' ? false : null); });
+  $('#uiDialogInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); uiDialogSubmit(); } });
+  document.addEventListener('keydown', e => {
+    const dlg = $('#uiDialog');
+    if (!dlg || dlg.classList.contains('hidden')) return;
+    if (e.key === 'Escape') { e.preventDefault(); uiDialogFinish(uiDialogMode === 'confirm' ? false : null); }
+    if (e.key === 'Enter' && uiDialogMode === 'confirm' && dlg.dataset.danger !== '1' && document.activeElement !== $('#uiDialogCancel')) {
+      e.preventDefault(); uiDialogFinish(true);
+    }
+  });
   async function api(path, opts = {}) {
     const o = { headers: {}, ...opts };
     if (o.body && typeof o.body !== 'string') { o.body = JSON.stringify(o.body); o.headers['Content-Type'] = 'application/json'; }
@@ -200,7 +286,10 @@
     try {
       if (btn.dataset.acctEdit !== undefined) { $('#accountId').value = a.id; $('#accountName').value = a.name; $('#accountRemark').value = a.remark || ''; return; }
       if (btn.dataset.acctDefault !== undefined) { await api(`/api/accounts/${a.id}/default`, { method: 'POST' }); toast('已设为默认'); await loadAccounts(); return; }
-      if (btn.dataset.acctDel !== undefined) { if (!confirm(`确定删除天翼账号「${a.name}」？`)) return; await api(`/api/accounts/${a.id}`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts(); return; }
+      if (btn.dataset.acctDel !== undefined) {
+        if (!(await uiConfirm({ title: '删除天翼账号', message: `确定删除天翼账号「${a.name}」？`, detail: ['仅删除模块中保存的账号与登录状态', '不会删除天翼云盘里的任何文件'], confirmText: '删除账号', danger: true }))) return;
+        await api(`/api/accounts/${a.id}`, { method: 'DELETE' }); toast('账号已删除'); await loadAccounts(); return;
+      }
       if (btn.dataset.acctTest !== undefined) { toast('正在测试连接…'); await api(`/api/accounts/${a.id}/test`, { method: 'POST' }); toast('连接正常'); await loadAccounts(); return; }
       if (btn.dataset.acctQr !== undefined) openQR(a);
     } catch (err) { toast(err.message, true); }
@@ -325,11 +414,14 @@
   });
   $('#dirPickerNewBtn').addEventListener('click', async () => {
     const p = state.dirPicker; if (!p) return;
-    const raw = prompt('请输入新建文件夹名称');
+    const raw = await uiPrompt({
+      title: '新建文件夹', subtitle: '在当前天翼目录下创建',
+      input: { label: '文件夹名称', placeholder: '请输入新建文件夹名称' },
+      confirmText: '创建',
+    });
     if (raw === null) return;
-    const name = raw.trim();
+    const name = String(raw).trim();
     if (!name) { toast('文件夹名称不能为空', true); return; }
-    if (/[\\/]/.test(name) || name === '.' || name === '..') { toast('文件夹名称不能包含斜杠', true); return; }
     try {
       const currentPath = p.stack.length ? '/' + p.stack.map(x => x.name).join('/') : '/';
       const r = await api('/api/tianyi/mkdir', { method: 'POST', body: { accountId: p.accountId, path: currentPath, name } });
@@ -377,7 +469,7 @@
     const id = btn.dataset.rootEdit || btn.dataset.rootDel;
     const r = state.roots.find(x => x.id === Number(id)); if (!r) return;
     if (btn.dataset.rootEdit !== undefined) { $('#rootId').value = r.id; fillRootAccounts(); $('#rootAccount').value = String(r.accountId); $('#rootName').value = r.name || ''; $('#rootRemotePath').value = r.remotePath; $('#rootLocalSubdir').value = r.localSubdir || ''; $('#rootExclude').value = r.exclude || ''; $('#rootEnabled').checked = !!r.enabled; return; }
-    if (!confirm(`确定删除监控目录「${r.name || r.remotePath}」？不会删除天翼文件和已有 STRM。`)) return;
+    if (!(await uiConfirm({ title: '删除监控目录', message: `确定删除监控目录「${r.name || r.remotePath}」？`, detail: ['不会删除天翼文件', '不会删除已有 STRM'], confirmText: '删除目录', danger: true }))) return;
     try { await api(`/api/roots/${r.id}`, { method: 'DELETE' }); toast('监控目录已删除'); await loadRoots(); } catch (err) { toast(err.message, true); }
   });
 
@@ -528,11 +620,16 @@
     const o = state.res;
     const body = $('#resourcesTable tbody');
     if (!o.items.length) {
-      body.innerHTML = '<tr><td colspan="5" class="muted">暂无资源</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="muted">暂无资源</td></tr>';
       renderResPager();
+      $('#resCheckPage').checked = false;
+      updateResSelectionInfo();
       return;
     }
+    const pageAllChecked = o.items.length > 0 && (o.selectAllFiltered || o.items.every(r => o.selected.has(r.token)));
+    $('#resCheckPage').checked = pageAllChecked;
     body.innerHTML = o.items.map(r => {
+      const checked = o.selectAllFiltered || o.selected.has(r.token);
       const srcPath = r.relPath || r.casPath || r.casName || '—';
       const meta = r.metadataLoaded
         ? `${fmtBytes(r.size)}<div class="muted small">有效分片 ${fmtBytes(r.effectiveSliceSize)} · ${esc(r.sliceSource)}</div>`
@@ -544,6 +641,7 @@
       if (r.matchSource) metaLine.push(`<div class="cell-meta muted">${esc(orgMatchLabel(r.matchSource))}${r.organizedAt ? ' · ' + esc(fmtTime(r.organizedAt)) : ''}</div>`);
       const orgHtml = r.targetRel ? pathCell(r.targetRel) : `<div class="path-cell muted">${r.organizeStatus ? esc(orgStatusBadge(r.organizeStatus)[1]) : '尚未整理'}</div>`;
       return `<tr>
+        <td><input type="checkbox" data-res-check="${esc(r.token)}" ${checked ? 'checked' : ''}></td>
         <td>${pathCell(srcPath, '—')}<div class="cell-meta muted">CAS：${esc(r.casPath || '—')}</div></td>
         <td>${pathCell(r.strmFullPath || r.strmPath, 'STRM 待重建')}<div class="cell-meta muted">Token：${esc(r.token || '—')}</div></td>
         <td>${status}</td>
@@ -552,6 +650,14 @@
       </tr>`;
     }).join('');
     renderResPager();
+    updateResSelectionInfo();
+  }
+  function updateResSelectionInfo() {
+    const o = state.res;
+    const count = o.selectAllFiltered ? o.total : o.selected.size;
+    $('#resSelectedInfo').textContent = o.selectAllFiltered ? `已全选筛选结果 ${count} 项` : `已选 ${count} 项`;
+    $('#resBatchDeleteBtn').disabled = count === 0;
+    $('#resSelectAllFilteredBtn').disabled = o.total === 0;
   }
   function renderResPager() {
     const o = state.res;
@@ -569,7 +675,10 @@
     o.scope = $('#resScope').value; o.status = $('#resStatus').value; o.category = $('#resCategory').value;
     o.sort = $('#resSort').value; o.order = $('#resOrder').value;
     o.pageSize = Number($('#resPageSize').value) || 50;
-    if (resetPage) o.page = 1;
+    if (resetPage) {
+      o.page = 1;
+      o.selected.clear(); o.selectAllFiltered = false;
+    }
     loadResources();
   }
   $('#resSearchBtn').addEventListener('click', () => applyResFilters(true));
@@ -578,7 +687,7 @@
   $('#resResetBtn').addEventListener('click', () => {
     $('#resSearch').value = ''; $('#resPath').value = ''; $('#resScope').value = 'all'; $('#resStatus').value = ''; $('#resCategory').value = '';
     $('#resSort').value = 'updated_at'; $('#resOrder').value = 'desc'; $('#resPageSize').value = '50';
-    state.res.page = 1; loadResources();
+    state.res.page = 1; state.res.selected.clear(); state.res.selectAllFiltered = false; loadResources();
   });
   ['#resScope','#resStatus','#resCategory','#resSort','#resOrder','#resPageSize'].forEach(sel => {
     $(sel).addEventListener('change', () => applyResFilters(true));
@@ -593,15 +702,68 @@
     const b = e.target.closest('[data-res-page]'); if (!b || b.disabled) return;
     state.res.page = Number(b.dataset.resPage) || 1; loadResources();
   });
+  $('#resCheckPage').addEventListener('change', () => {
+    const o = state.res; const checked = $('#resCheckPage').checked;
+    o.selectAllFiltered = false;
+    o.items.forEach(r => { if (checked) o.selected.add(r.token); else o.selected.delete(r.token); });
+    renderResources();
+  });
+  $('#resourcesTable tbody').addEventListener('change', e => {
+    const cb = e.target.closest('[data-res-check]'); if (!cb) return;
+    const o = state.res;
+    if (o.selectAllFiltered) {
+      o.selectAllFiltered = false;
+      o.items.forEach(r => o.selected.add(r.token));
+    }
+    if (cb.checked) o.selected.add(cb.dataset.resCheck); else o.selected.delete(cb.dataset.resCheck);
+    updateResSelectionInfo();
+    const allChecked = o.items.length > 0 && o.items.every(r => o.selected.has(r.token));
+    $('#resCheckPage').checked = allChecked;
+  });
+  $('#resSelectAllFilteredBtn').addEventListener('click', () => {
+    state.res.selectAllFiltered = true; state.res.selected.clear(); renderResources();
+  });
+  $('#resClearSelBtn').addEventListener('click', () => {
+    state.res.selected.clear(); state.res.selectAllFiltered = false; renderResources();
+  });
+  $('#resBatchDeleteBtn').addEventListener('click', async () => {
+    const o = state.res; if (!o.selectAllFiltered && !o.selected.size) return;
+    const count = o.selectAllFiltered ? o.total : o.selected.size;
+    if (!(await uiConfirm({
+      title: '批量删除 STRM', subtitle: `已选 ${count} 项`,
+      message: '将同步删除选中资源关联的本地文件与记录：',
+      detail: ['原始 STRM 及变空的目录', '整理硬链接及变空的整理目录', '资源记录、整理记录、队列任务', '不会删除天翼 CAS 和 CAS 维度手动 TMDB 匹配', '下次扫描会自动重建 STRM 并重新整理'],
+      confirmText: `删除 ${count} 项 STRM`, danger: true,
+    }))) return;
+    const payload = o.selectAllFiltered ? {
+      selectAll: true, q: o.q, path: o.path, scope: o.scope, status: o.status, category: o.category,
+    } : { tokens: Array.from(o.selected) };
+    const btn = $('#resBatchDeleteBtn'); btn.disabled = true;
+    try {
+      const r = await api('/api/resources/batch-delete-strm', { method: 'POST', body: payload });
+      const failed = r.failed || 0;
+      toast(failed ? `已删除 ${r.deleted || 0} 项 STRM，失败 ${failed} 项${r.errors && r.errors.length ? '：' + r.errors[0] : ''}` : `已删除 ${r.deleted || 0} 项 STRM`, failed > 0);
+      o.selected.clear(); o.selectAllFiltered = false;
+      await Promise.all([loadResources(), loadOrganizerRecords(), loadStatus(), loadBlocked()]);
+    } catch (err) { toast(err.message, true); }
+    finally { updateResSelectionInfo(); }
+  });
   $('#resourcesTable').addEventListener('click', async e => {
     const btn = e.target.closest('[data-res-del-strm]'); if (!btn) return;
     const token = btn.dataset.resDelStrm; const name = btn.dataset.resName || '该资源';
-    if (!confirm(`确定删除「${name}」的 STRM？将同步删除资源 / STRM 记录、该 STRM 对应的空文件夹、整理记录、整理硬链接和空的整理目录；不会删除天翼 CAS 和手动 TMDB 匹配，下次扫描会自动重建 STRM、资源记录并重新整理。`)) return;
+    if (!(await uiConfirm({
+      title: '删除 STRM', subtitle: name,
+      message: '将同步删除该资源关联的本地文件与记录：',
+      detail: ['原始 STRM 及变空的目录', '整理硬链接及变空的整理目录', '资源记录、整理记录、队列任务', '不会删除天翼 CAS 和 CAS 维度手动 TMDB 匹配', '下次扫描会自动重建 STRM 并重新整理'],
+      confirmText: '删除 STRM', danger: true,
+    }))) return;
     btn.disabled = true;
     try {
       await api(`/api/resources/${encodeURIComponent(token)}/delete-strm`, { method: 'POST' });
       toast('STRM、资源记录及对应空文件夹已删除，下次扫描将自动重建');
-      await Promise.all([loadResources(), loadOrganizerRecords(), loadStatus()]);
+      state.res.selected.delete(token);
+      if (state.res.selectAllFiltered) state.res.selectAllFiltered = false;
+      await Promise.all([loadResources(), loadOrganizerRecords(), loadStatus(), loadBlocked()]);
     } catch (err) { toast(err.message, true); }
     finally { btn.disabled = false; }
   });
@@ -626,7 +788,12 @@
     const del = e.target.closest('[data-block-del]');
     if (del) {
       const name = del.dataset.blockName || '该资源';
-      if (!confirm(`确定删除和谐资源「${name}」的 CAS？将级联删除天翼 CAS、原始 STRM、整理记录、整理硬链接、整理目录及空目录，以及 SQLite 中的和谐留档、资源、整理记录、队列和缓存，不可恢复。`)) return;
+      if (!(await uiConfirm({
+        title: '删除 CAS 与全部关联数据', subtitle: name,
+        message: '此操作不可恢复，将级联删除：',
+        detail: ['天翼云端 CAS 文件', '原始 STRM、整理硬链接及空目录', '和谐留档、资源、整理记录、队列和缓存'],
+        confirmText: '确认彻底删除', danger: true,
+      }))) return;
       del.disabled = true;
       try {
         await api(`/api/blocked/${encodeURIComponent(del.dataset.blockDel)}/delete`, { method: 'POST' });
@@ -888,7 +1055,12 @@
   $('#orgBatchDeleteBtn').addEventListener('click', async () => {
     const o = state.org; if (!o.selectAllFiltered && !o.selected.size) return;
     const count = o.selectAllFiltered ? o.total : o.selected.size;
-    if (!confirm(`确定删除选中的 ${count} 条整理记录？将联动删除整理硬链接、空整理目录、原始 STRM、空 STRM 目录、整理记录、资源/STRM 记录、队列任务和手动匹配覆盖；不会删除天翼 CAS 文件，下次扫描遇到同一 CAS 会重新整理。`)) return;
+    if (!(await uiConfirm({
+      title: '批量删除整理记录', subtitle: `已选 ${count} 项`,
+      message: '将联动删除以下本地内容：',
+      detail: ['整理硬链接与空整理目录', '原始 STRM 与空 STRM 目录', '整理记录、资源/STRM 记录、队列任务', '手动匹配覆盖；不会删除天翼 CAS 文件', '下次扫描遇到同一 CAS 会重新整理'],
+      confirmText: `删除 ${count} 项`, danger: true,
+    }))) return;
     const payload = o.selectAllFiltered ? {
       selectAll: true, q: o.q, path: o.path, scope: o.scope, category: o.category, status: o.status,
     } : { tokens: Array.from(o.selected) };
@@ -1154,7 +1326,12 @@
     const delBtn = e.target.closest('[data-org-delete]');
     if (delBtn) {
       const token = delBtn.dataset.orgDelete; const name = delBtn.dataset.orgName || '该记录';
-      if (!confirm(`确定删除整理记录「${name}」？将联动删除整理硬链接、空整理目录、原始 STRM、空 STRM 目录、整理记录、资源/STRM 记录、队列任务和手动匹配覆盖；不会删除天翼 CAS 文件，下次扫描遇到同一 CAS 会重新整理。`)) return;
+      if (!(await uiConfirm({
+        title: '删除整理记录', subtitle: name,
+        message: '将联动删除以下本地内容：',
+        detail: ['整理硬链接与空整理目录', '原始 STRM 与空 STRM 目录', '整理记录、资源/STRM 记录、队列任务', '手动匹配覆盖；不会删除天翼 CAS 文件', '下次扫描遇到同一 CAS 会重新整理'],
+        confirmText: '删除记录', danger: true,
+      }))) return;
       delBtn.disabled = true;
       try {
         await api(`/api/organize/records/${encodeURIComponent(token)}/delete`, { method: 'POST' });

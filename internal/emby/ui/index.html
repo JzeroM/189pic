@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>189pic emby 模块</title>
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=8">
 </head>
 <body>
 <div id="loginPage" class="login-wrap">
@@ -184,9 +184,16 @@
           <button id="resSearchBtn" class="btn primary small" type="button">搜索</button>
           <button id="resResetBtn" class="btn ghost small" type="button">重置</button>
         </div>
+        <div class="row organize-actions">
+          <span id="resSelectedInfo" class="muted small">已选 0 项</span>
+          <button id="resBatchDeleteBtn" class="btn small danger" type="button" disabled>批量删除 STRM</button>
+          <button id="resSelectAllFilteredBtn" class="btn small ghost" type="button">全选筛选结果</button>
+          <button id="resClearSelBtn" class="btn small ghost" type="button">清空选择</button>
+        </div>
       </div>
       <div class="table-wrap card"><table id="resourcesTable">
         <thead><tr>
+          <th><input id="resCheckPage" type="checkbox" title="全选当前页"></th>
           <th data-sort="source_path" class="sortable">原目录 / 原文件名</th>
           <th data-sort="strm_path" class="sortable">STRM 路径</th>
           <th data-sort="status" class="sortable">状态 / 元数据</th>
@@ -344,7 +351,31 @@
     </div>
   </div>
 </div>
+<div id="uiDialog" class="modal hidden ui-dialog" role="dialog" aria-modal="true" aria-labelledby="uiDialogTitle">
+  <div class="modal-card ui-dialog-card">
+    <div class="modal-head">
+      <div class="ui-dialog-title-wrap">
+        <h3 id="uiDialogTitle">确认操作</h3>
+        <div id="uiDialogSubtitle" class="muted small"></div>
+      </div>
+      <button type="button" class="icon-btn" id="uiDialogClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="uiDialogMessage" class="ui-dialog-message"></div>
+      <div id="uiDialogDetail" class="ui-dialog-detail muted small"></div>
+      <div id="uiDialogInputWrap" class="field hidden">
+        <label id="uiDialogInputLabel" for="uiDialogInput"></label>
+        <input id="uiDialogInput" autocomplete="off" spellcheck="false">
+        <p id="uiDialogError" class="error-text"></p>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="uiDialogCancel" class="btn ghost">取消</button>
+      <button type="button" id="uiDialogConfirm" class="btn primary">确定</button>
+    </div>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=9"></script>
+<script src="/app.js?v=10"></script>
 </body>
 </html>

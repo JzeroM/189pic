@@ -993,6 +993,26 @@ func resourceSortExpr(field string) string {
 	}
 }
 
+// ResourceTokensMatching returns resource tokens matching resource list filters.
+func (s *Store) ResourceTokensMatching(q ResourceListQuery) ([]string, error) {
+	where, args := buildResourceFilter(q)
+	join := ` FROM resources r LEFT JOIN organize_records o ON o.token=r.token WHERE ` + where
+	rows, err := s.db.Query(`SELECT r.token`+join+` ORDER BY r.updated_at DESC, r.cas_path ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tokens := []string{}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, t)
+	}
+	return tokens, rows.Err()
+}
+
 func (s *Store) ResourcesPage(q ResourceListQuery) (*ResourceListResult, error) {
 	if q.Page < 1 {
 		q.Page = 1

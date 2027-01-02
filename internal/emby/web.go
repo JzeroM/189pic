@@ -173,6 +173,7 @@ func (s *Service) AdminHandler() http.Handler {
 	}))
 	mux.HandleFunc("GET /api/resources", s.auth(s.handleResources))
 	mux.HandleFunc("POST /api/resources/{token}/delete-strm", s.auth(s.handleResourceDeleteSTRM))
+	mux.HandleFunc("POST /api/resources/batch-delete-strm", s.auth(s.handleResourceBatchDeleteSTRM))
 	mux.HandleFunc("GET /api/blocked", s.auth(s.handleBlocked))
 	mux.HandleFunc("POST /api/blocked/{token}/recheck", s.auth(s.handleBlockedRecheck))
 	mux.HandleFunc("POST /api/blocked/{token}/delete", s.auth(s.handleBlockedDeleteFull))
@@ -895,7 +896,64 @@ func (s *Service) handleResourceDeleteSTRM(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.refreshEmbyAfterOrganizeDelete(1)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Service) handleResourceBatchDeleteSTRM(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Tokens    []string `json:"tokens"`
+		SelectAll bool     `json:"selectAll"`
+		Q         string   `json:"q"`
+		Path      string   `json:"path"`
+		Scope     string   `json:"scope"`
+		Status    string   `json:"status"`
+		Category  string   `json:"category"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	tokens := []string{}
+	if in.SelectAll {
+		list, err := s.st.ResourceTokensMatching(ResourceListQuery{
+			Q: in.Q, Path: in.Path, Scope: in.Scope, Status: in.Status, Category: in.Category,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		tokens = list
+	} else {
+		seen := map[string]bool{}
+		for _, t := range in.Tokens {
+			t = strings.TrimSpace(t)
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			tokens = append(tokens, t)
+		}
+	}
+	if len(tokens) == 0 {
+		writeErr(w, http.StatusBadRequest, "请选择要删除 STRM 的资源")
+		return
+	}
+	if len(tokens) > 2000 {
+		tokens = tokens[:2000]
+	}
+	deleted := 0
+	errs := []string{}
+	for _, token := range tokens {
+		if err := s.playback.DeleteSTRM(token); err != nil {
+			errs = append(errs, token+": "+err.Error())
+			continue
+		}
+		deleted++
+	}
+	s.refreshEmbyAfterOrganizeDelete(deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "total": len(tokens), "deleted": deleted, "failed": len(errs), "errors": errs,
+	})
 }
 
 func (s *Service) handleBlocked(w http.ResponseWriter, r *http.Request) {
