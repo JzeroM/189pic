@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -908,6 +909,11 @@ func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {
 	}
 	f.svc.Organizer().ProcessOnce(context.Background())
 	recMovie, _ := f.st.OrganizeRecordByToken(rMovie.Token)
+	if recMovie == nil || recMovie.Status != "organized" || recMovie.MatchSource != "local" {
+		t.Fatalf("movie local organize record = %+v", recMovie)
+	}
+	forceAllTMDBEnrich(t, f.st, f.svc)
+	recMovie, _ = f.st.OrganizeRecordByToken(rMovie.Token)
 	if recMovie == nil || recMovie.Status != "organized" || recMovie.TargetRel != "欧美电影/Dune (2021) {tmdb=10}/Dune (2021) {tmdb=10}.strm" {
 		t.Fatalf("movie organize record = %+v", recMovie)
 	}
@@ -921,15 +927,16 @@ func TestAdminOrganizerTMDBManualMatchAndRecords(t *testing.T) {
 	if rec.Code != http.StatusOK || decodeJSON(t, rec)["total"].(float64) != 0 {
 		t.Fatalf("escaped wildcard search = %d %q", rec.Code, rec.Body.String())
 	}
-	// Same-name no year becomes needs_confirm after processing.
+	// Same-name no year is organized locally first; TMDB ambiguity stays background-only.
 	f.svc.Organizer().ProcessOnce(context.Background())
+	forceAllTMDBEnrich(t, f.st, f.svc)
 	recTV, _ := f.st.OrganizeRecordByToken(rTV.Token)
-	if recTV == nil || recTV.Status != "needs_confirm" {
-		t.Fatalf("tv ambiguous record = %+v", recTV)
+	if recTV == nil || recTV.Status != "organized" || recTV.MatchSource != "local" || recTV.TMDBID != 0 {
+		t.Fatalf("tv ambiguous local record = %+v", recTV)
 	}
-	rec = adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?status=needs_confirm&q="+url.QueryEscape("同名剧"), f.cookie, nil)
+	rec = adminJSON(t, f.handler, http.MethodGet, "/api/organize/records?status=organized&q="+url.QueryEscape("同名剧"), f.cookie, nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), rTV.Token) || decodeJSON(t, rec)["total"].(float64) < 1 {
-		t.Fatalf("needs_confirm filter = %d %q", rec.Code, rec.Body.String())
+		t.Fatalf("organized filter = %d %q", rec.Code, rec.Body.String())
 	}
 	// TMDB search + seasons endpoints.
 	rec = adminJSON(t, f.handler, http.MethodGet, "/api/tmdb/search?q=Dune&type=movie&year=2021", f.cookie, nil)
@@ -1024,5 +1031,121 @@ func TestAdminScanControlsAndScheduler(t *testing.T) {
 	}
 	if r2 == nil {
 		t.Fatal("scheduler did not run triggered scan")
+	}
+}
+
+func TestManualOrganizeSeasonEpisodeBlankFallbackAndOverride(t *testing.T) {
+	f := newAdminFixture(t)
+	ft := newFakeTMDB()
+	srv := httptest.NewServer(ft.handler())
+	defer srv.Close()
+	f.svc.SetTMDBBases(srv.URL, srv.URL)
+	_ = f.st.SaveConfig(func(c *Config) { c.TMDBAPIKey = "k"; c.OrganizeEnabled = true })
+	// TMDB is down: manual organize must still work with local title + filename season/episode.
+	atomic.StoreInt32(&ft.status, 500)
+	_ = addOrganizeResource(t, f.st, f.accID, f.rootID, "tokManualA", "04_4K_HDR.mp4.cas",
+		"第一序列 (2023)/Season 02/04_4K_HDR.mp4", "媒体/第一序列 (2023)/Season 02/04_4K_HDR.strm")
+	// Blank season/episode -> filename S02E04.
+	rec := adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/tokManualA/manual-match", f.cookie, map[string]any{
+		"tmdbId": 0, "mediaType": "tv", "title": "第一序列",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local manual match = %d %q", rec.Code, rec.Body.String())
+	}
+	out := decodeJSON(t, rec)
+	if out["preview"] != "其他剧集/第一序列 (2023)/Season 02/第一序列 (2023) - S02E04.strm" {
+		t.Fatalf("local manual preview = %v", out)
+	}
+	// Explicit season only overrides season; episode still falls back to filename E04.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/tokManualA/manual-match", f.cookie, map[string]any{
+		"tmdbId": 0, "mediaType": "tv", "title": "第一序列", "season": 3,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Season 03/第一序列 (2023) - S03E04.strm") {
+		t.Fatalf("season override = %d %q", rec.Code, rec.Body.String())
+	}
+	// Explicit episode overrides filename episode as well.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/tokManualA/manual-match", f.cookie, map[string]any{
+		"tmdbId": 0, "mediaType": "tv", "title": "第一序列", "episode": 9,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Season 02/第一序列 (2023) - S02E09.strm") {
+		t.Fatalf("episode override = %d %q", rec.Code, rec.Body.String())
+	}
+	// Preview endpoint also leaves season/episode blank and resolves from filename.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/preview", f.cookie, map[string]any{
+		"token": "tokManualA", "tmdbId": 0, "mediaType": "tv", "title": "第一序列",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "S02E04") {
+		t.Fatalf("local preview blank fallback = %d %q", rec.Code, rec.Body.String())
+	}
+	// TMDB selected but details unreachable: uses the selected title snapshot,
+	// filename season/episode and still organizes with tmdb id.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/records/tokManualA/manual-match", f.cookie, map[string]any{
+		"tmdbId": 66732, "mediaType": "tv", "title": "怪奇物语", "year": 2016,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "{tmdb=66732}/Season 02/怪奇物语 (2016) - S02E04 {tmdb=66732}.strm") {
+		t.Fatalf("tmdb snapshot fallback = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBatchManualOrganizeEndpoints(t *testing.T) {
+	f := newAdminFixture(t)
+	ft := newFakeTMDB()
+	srv := httptest.NewServer(ft.handler())
+	defer srv.Close()
+	f.svc.SetTMDBBases(srv.URL, srv.URL)
+	_ = f.st.SaveConfig(func(c *Config) { c.TMDBAPIKey = "k"; c.OrganizeEnabled = true })
+	ft.addTV(101, "某剧", "2024-01-01", "zh", []string{"CN"}, []int{18})
+	tokens := []string{}
+	for _, ep := range []string{"01", "02", "03"} {
+		tok := "tokBatch" + ep
+		name := ep + "_4K_HDR.mp4"
+		addOrganizeResource(t, f.st, f.accID, f.rootID, tok, name+".cas",
+			"某剧 (2024)/Season 01/"+name, "媒体/某剧 (2024)/Season 01/"+filepath.Base(name)+".strm")
+		tokens = append(tokens, tok)
+	}
+	// Preview: TMDB selection shared, season/episode blank -> each file's own S01E01/02/03.
+	rec := adminJSON(t, f.handler, http.MethodPost, "/api/organize/batch-manual-match", f.cookie, map[string]any{
+		"tokens": tokens, "preview": true, "tmdbId": 101, "mediaType": "tv", "title": "某剧", "year": 2024,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch preview = %d %q", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"S01E01", "S01E02", "S01E03", "某剧 (2024) {tmdb=101}"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("batch preview missing %q: %s", want, body)
+		}
+	}
+	// Unified season override applies to every item; blank episode still per-file.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/batch-manual-match", f.cookie, map[string]any{
+		"tokens": tokens, "preview": true, "tmdbId": 0, "mediaType": "tv", "title": "某剧", "season": 2,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Season 02/某剧 (2024) - S02E01.strm") || !strings.Contains(rec.Body.String(), "Season 02/某剧 (2024) - S02E03.strm") {
+		t.Fatalf("batch season override = %d %q", rec.Code, rec.Body.String())
+	}
+	// Apply for real with local title (no TMDB) and blank season/episode.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/batch-manual-match", f.cookie, map[string]any{
+		"tokens": tokens, "tmdbId": 0, "mediaType": "tv", "title": "某剧",
+	})
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["queued"].(float64) != 3 {
+		t.Fatalf("batch apply = %d %q", rec.Code, rec.Body.String())
+	}
+	f.svc.Organizer().ProcessOnce(context.Background())
+	for i, tok := range tokens {
+		r, _ := f.st.OrganizeRecordByToken(tok)
+		if r == nil || r.Status != "organized" || !r.ManualOverride || r.Episode != i+1 || r.Season != 1 {
+			t.Fatalf("batch record %s = %+v", tok, r)
+		}
+		cfg := f.st.Config()
+		if _, err := os.Stat(filepath.Join(cfg.OrganizedDir, filepath.FromSlash(r.TargetRel))); err != nil {
+			t.Fatalf("batch hardlink missing %s: %v", tok, err)
+		}
+	}
+	// selectAll with q filter returns matching records.
+	rec = adminJSON(t, f.handler, http.MethodPost, "/api/organize/batch-manual-match", f.cookie, map[string]any{
+		"selectAll": true, "q": "某剧", "preview": true, "tmdbId": 0, "mediaType": "tv", "title": "某剧",
+	})
+	if rec.Code != http.StatusOK || decodeJSON(t, rec)["total"].(float64) != 3 {
+		t.Fatalf("batch selectAll = %d %q", rec.Code, rec.Body.String())
 	}
 }

@@ -199,13 +199,95 @@ func (s *Service) handleOrganizeVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 type manualMatchInput struct {
-	TMDBID    int64  `json:"tmdbId"`
-	MediaType string `json:"mediaType"`
-	Season    int    `json:"season"`
-	Episode   int    `json:"episode"`
+	TMDBID        int64  `json:"tmdbId"`
+	MediaType     string `json:"mediaType"`
+	Title         string `json:"title"`
+	OriginalTitle string `json:"originalTitle"`
+	Year          int    `json:"year"`
+	PosterPath    string `json:"posterPath"`
+	Category      string `json:"category"`
+	Season        *int   `json:"season"`
+	Episode       *int   `json:"episode"`
 }
 
-func (s *Service) buildManualRecord(ctx context.Context, token string, in manualMatchInput, persist bool) (*OrganizeRecord, string, error) {
+type manualShared struct {
+	in            manualMatchInput
+	hasDetails    bool
+	details       meta.Details
+	tmdbErr       error
+	mediaType     string
+	title         string
+	originalTitle string
+	year          int
+	poster        string
+	tmdbID        int64
+}
+
+func resolveManualShared(ctx context.Context, s *Service, in manualMatchInput) (manualShared, error) {
+	sh := manualShared{in: in}
+	in.MediaType = strings.ToLower(strings.TrimSpace(in.MediaType))
+	if in.MediaType != "" && in.MediaType != "movie" && in.MediaType != "tv" {
+		return sh, errors.New("媒体类型必须是电影或剧集")
+	}
+	if in.TMDBID > 0 {
+		var details meta.Details
+		var err error
+		if in.MediaType != "" {
+			details, err = s.TMDBDetails(ctx, in.MediaType, int(in.TMDBID))
+		} else {
+			details, err = s.TMDBDetails(ctx, "movie", int(in.TMDBID))
+			if err != nil && tmdbErrorKind(err) == "not_found" {
+				details, err = s.TMDBDetails(ctx, "tv", int(in.TMDBID))
+			}
+		}
+		if err == nil {
+			sh.hasDetails = true
+			sh.details = details
+			sh.mediaType = strings.ToLower(strings.TrimSpace(details.MediaType))
+			sh.title = strings.TrimSpace(details.Title)
+			sh.originalTitle = strings.TrimSpace(details.OriginalTitle)
+			sh.year = details.Year
+			sh.poster = details.PosterPath
+			sh.tmdbID = int64(details.ID)
+			return sh, nil
+		}
+		sh.tmdbErr = err
+		// TMDB unstable: keep the user-selected TMDB identity/title snapshot
+		// from the client and organize locally instead of failing the request.
+		sh.mediaType = in.MediaType
+		sh.title = strings.TrimSpace(in.Title)
+		sh.originalTitle = strings.TrimSpace(in.OriginalTitle)
+		sh.year = in.Year
+		sh.poster = strings.TrimSpace(in.PosterPath)
+		sh.tmdbID = in.TMDBID
+		if sh.title == "" {
+			return sh, fmt.Errorf("获取 TMDB 详情失败: %w；可填写标题按本地整理", err)
+		}
+		return sh, nil
+	}
+	sh.mediaType = in.MediaType
+	sh.title = strings.TrimSpace(in.Title)
+	sh.originalTitle = strings.TrimSpace(in.OriginalTitle)
+	sh.year = in.Year
+	sh.poster = strings.TrimSpace(in.PosterPath)
+	return sh, nil
+}
+
+func localMediaTypeFromInfo(info media.Info) string {
+	switch strings.ToLower(strings.TrimSpace(info.MediaType)) {
+	case "movie":
+		return "movie"
+	case "tv", "anime", "variety":
+		return "tv"
+	default:
+		if info.Episode > 0 {
+			return "tv"
+		}
+		return "movie"
+	}
+}
+
+func (s *Service) buildManualRecordWith(ctx context.Context, token string, sh manualShared, persist bool) (*OrganizeRecord, string, error) {
 	token = strings.TrimSpace(token)
 	res, err := s.st.ResourceByToken(token)
 	if err != nil {
@@ -214,61 +296,94 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 	if res == nil {
 		return nil, "", errors.New("资源不存在")
 	}
-	if in.TMDBID <= 0 {
-		return nil, "", errors.New("请选择 TMDB 匹配结果")
-	}
-	mediaType := strings.ToLower(strings.TrimSpace(in.MediaType))
-	if mediaType != "movie" && mediaType != "tv" {
-		return nil, "", errors.New("媒体类型必须是电影或剧集")
-	}
-	if mediaType == "tv" && (in.Season < 0 || in.Episode <= 0) {
-		return nil, "", errors.New("剧集必须选择季和集")
-	}
-	if mediaType == "tv" && in.Season == 0 {
-		return nil, "", errors.New("季不能为 0（特别篇除外，请选择有效季）")
-	}
-	details, err := s.TMDBDetails(ctx, mediaType, int(in.TMDBID))
-	if err != nil {
-		return nil, "", fmt.Errorf("获取 TMDB 详情失败: %w", err)
-	}
 	cfg := s.st.Config()
 	rules, err := loadOrganizeRules(cfg.OrganizeRulesJSON)
 	if err != nil {
 		return nil, "", err
 	}
 	rc := recognizeResourceForStore(s.st, res)
+	in := sh.in
+	mediaType := sh.mediaType
+	if mediaType == "" {
+		mediaType = localMediaTypeFromInfo(rc.Info)
+	}
+	if mediaType != "movie" && mediaType != "tv" {
+		return nil, "", errors.New("媒体类型必须是电影或剧集")
+	}
+	title := strings.TrimSpace(sh.title)
+	if title == "" {
+		title = strings.TrimSpace(rc.Info.Title)
+	}
+	if title == "" {
+		return nil, "", errors.New("缺少标题，请填写标题或选择 TMDB 结果")
+	}
+	origTitle := strings.TrimSpace(sh.originalTitle)
+	if origTitle == "" && !sh.hasDetails {
+		origTitle = strings.TrimSpace(rc.Info.OriginalTitle)
+	}
+	year := sh.year
+	if year <= 0 && !sh.hasDetails {
+		year = rc.Info.Year
+	}
+	// Season/episode stay blank by default. Only explicit user input overrides
+	// the values parsed from the source file name.
+	season, episode := rc.Info.Season, rc.Info.Episode
+	if in.Season != nil {
+		if *in.Season < 0 {
+			return nil, "", errors.New("季不能为负数")
+		}
+		season = *in.Season
+	}
+	if in.Episode != nil {
+		if *in.Episode < 0 {
+			return nil, "", errors.New("集不能为负数")
+		}
+		episode = *in.Episode
+	}
+	if mediaType == "movie" {
+		season, episode = 0, 0
+	} else if episode <= 0 {
+		return nil, "", errors.New("剧集缺少集数：请填写集数，或在文件名中包含集数")
+	}
+	var genreList []meta.Genre
+	var genresStr, genreIDsStr, countriesStr, lang string
+	if sh.hasDetails {
+		genreList = sh.details.Genres
+		genresStr, genreIDsStr, countriesStr, lang = formatTMDBDetails(sh.details)
+	}
+	category := strings.TrimSpace(in.Category)
+	if category == "" {
+		category = classifyByTMDB(rules, mediaType, genreList, sh.details.OriginCountries, sh.details.OriginalLanguage)
+	}
 	now := time.Now().Unix()
 	rec, _ := s.st.OrganizeRecordByToken(token)
 	if rec == nil {
 		rec = &OrganizeRecord{Token: token, CreatedAt: now, SourceRel: rc.RelPath, SourceName: res.CASName}
 	}
-	// Always refresh the stable CAS identity so the identity-level override is
-	// saved against the current account/cas even when the record pre-existed
-	// with stale or empty identity fields.
 	rec.AccountID, rec.RootID, rec.CASID, rec.CASPath = res.AccountID, res.RootID, res.CASID, res.CASPath
-	genresStr, genreIDsStr, countriesStr, lang := formatTMDBDetails(details)
-	category := classifyByTMDB(rules, mediaType, details.Genres, details.OriginCountries, details.OriginalLanguage)
+	rec.SourceRel, rec.SourceName = rc.RelPath, res.CASName
 	rec.MediaType = mediaType
-	rec.Title = details.Title
-	rec.OriginalTitle = details.OriginalTitle
-	rec.Year = details.Year
-	rec.Season = in.Season
-	rec.Episode = in.Episode
-	if mediaType == "movie" {
-		rec.Season, rec.Episode = 0, 0
+	rec.Title = title
+	rec.OriginalTitle = origTitle
+	rec.Year = year
+	rec.Season, rec.Episode = season, episode
+	tmdbID := sh.tmdbID
+	if !sh.hasDetails && in.TMDBID > 0 {
+		tmdbID = in.TMDBID
 	}
-	rec.TMDBID = int64(details.ID)
-	rec.TMDBType = mediaType
-	rec.TMDBTitle = details.Title
-	rec.TMDBOriginalTitle = details.OriginalTitle
-	rec.TMDBYear = details.Year
-	rec.TMDBGenres = genresStr
-	rec.TMDBGenreIDs = genreIDsStr
-	rec.TMDBCountries = countriesStr
-	rec.TMDBLanguage = lang
-	rec.PosterPath = details.PosterPath
+	rec.TMDBID = tmdbID
 	rec.MatchSource = "manual"
 	rec.ManualOverride = true
+	if tmdbID > 0 {
+		rec.TMDBType = mediaType
+		rec.TMDBTitle = title
+		rec.TMDBOriginalTitle = origTitle
+		rec.TMDBYear = year
+	} else {
+		rec.TMDBType, rec.TMDBTitle, rec.TMDBOriginalTitle, rec.TMDBYear = "", "", "", 0
+	}
+	rec.TMDBGenres, rec.TMDBGenreIDs, rec.TMDBCountries, rec.TMDBLanguage = genresStr, genreIDsStr, countriesStr, lang
+	rec.PosterPath = sh.poster
 	rec.Category = category
 	rec.RulesVersion = cfg.OrganizeRulesVersion
 	rec.Status = "waiting"
@@ -279,10 +394,9 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 	if rec.CreatedAt == 0 {
 		rec.CreatedAt = now
 	}
-	// Render preview without touching the filesystem.
 	info := media.Info{
-		MediaType: mediaType, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year,
-		Season: rec.Season, Episode: rec.Episode,
+		MediaType: mediaType, Title: title, OriginalTitle: origTitle, Year: year,
+		Season: season, Episode: episode,
 		Quality: rc.Info.Quality, Resolution: rc.Info.Resolution, Source: rc.Info.Source,
 		Platform: rc.Info.Platform, VideoCodec: rc.Info.VideoCodec, HDR: rc.Info.HDR,
 		AudioCodec: rc.Info.AudioCodec, AudioChannels: rc.Info.AudioChannels, AudioTag: rc.Info.AudioTag,
@@ -292,11 +406,11 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 	if mediaType == "tv" {
 		tpl = cfg.OrganizeTVTemplate
 	}
-	preview, perr := renderOrganizePath(tpl, rc.MediaName, info, rec.TMDBID, mediaType, category, genresStr, countriesStr, lang)
+	preview, perr := renderOrganizePath(tpl, rc.MediaName, info, tmdbID, mediaType, category, genresStr, countriesStr, lang)
 	if perr != nil {
 		return nil, "", fmt.Errorf("生成整理路径失败: %w", perr)
 	}
-	if verr := validateEmbyPath(mediaType, preview, mediaType == "tv" && rec.Season > 0 && rec.Episode > 0); verr != nil {
+	if verr := validateEmbyPath(mediaType, preview, mediaType == "tv" && season >= 0 && episode > 0); verr != nil {
 		return nil, "", fmt.Errorf("Emby 命名校验失败: %w", verr)
 	}
 	rec.TargetDir = pathDir(preview)
@@ -314,6 +428,15 @@ func (s *Service) buildManualRecord(ctx context.Context, token string, in manual
 		}
 	}
 	return rec, preview, nil
+}
+
+// buildManualRecord kept as a compatibility wrapper for older callers/tests.
+func (s *Service) buildManualRecord(ctx context.Context, token string, in manualMatchInput, persist bool) (*OrganizeRecord, string, error) {
+	sh, err := resolveManualShared(ctx, s, in)
+	if err != nil {
+		return nil, "", err
+	}
+	return s.buildManualRecordWith(ctx, token, sh, persist)
 }
 
 func pathDir(p string) string {
@@ -339,7 +462,12 @@ func (s *Service) handleOrganizeManualMatch(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	rec, preview, err := s.buildManualRecord(ctx, token, in, true)
+	sh, err := resolveManualShared(ctx, s, in)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rec, preview, err := s.buildManualRecordWith(ctx, token, sh, true)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -349,41 +477,116 @@ func (s *Service) handleOrganizeManualMatch(w http.ResponseWriter, r *http.Reque
 
 func (s *Service) handleOrganizePreview(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Token     string `json:"token"`
-		TMDBID    int64  `json:"tmdbId"`
-		MediaType string `json:"mediaType"`
-		Season    int    `json:"season"`
-		Episode   int    `json:"episode"`
+		Token string `json:"token"`
+		manualMatchInput
 	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	if in.TMDBID > 0 {
-		rec, preview, err := s.buildManualRecord(ctx, in.Token, manualMatchInput{
-			TMDBID: in.TMDBID, MediaType: in.MediaType, Season: in.Season, Episode: in.Episode,
-		}, false)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "preview": preview, "category": rec.Category, "title": rec.Title,
-			"year": rec.Year, "mediaType": rec.MediaType, "season": rec.Season, "episode": rec.Episode,
-			"tmdbId": rec.TMDBID, "targetDir": rec.TargetDir, "targetName": rec.TargetName,
-		})
+	sh, err := resolveManualShared(ctx, s, in.manualMatchInput)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rec, err := s.st.OrganizeRecordByToken(strings.TrimSpace(in.Token))
-	if err != nil || rec == nil {
-		writeErr(w, http.StatusNotFound, "整理记录不存在")
+	rec, preview, err := s.buildManualRecordWith(ctx, in.Token, sh, false)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "preview": rec.TargetRel, "category": rec.Category, "title": rec.Title,
+		"ok": true, "preview": preview, "category": rec.Category, "title": rec.Title,
 		"year": rec.Year, "mediaType": rec.MediaType, "season": rec.Season, "episode": rec.Episode,
 		"tmdbId": rec.TMDBID, "targetDir": rec.TargetDir, "targetName": rec.TargetName,
+	})
+}
+
+type batchManualInput struct {
+	Tokens         []string `json:"tokens"`
+	SelectAll      bool     `json:"selectAll"`
+	Q              string   `json:"q"`
+	Path           string   `json:"path"`
+	Scope          string   `json:"scope"`
+	Status         string   `json:"status"`
+	CategoryFilter string   `json:"categoryFilter"`
+	Preview        bool     `json:"preview"`
+	manualMatchInput
+}
+
+func (s *Service) handleOrganizeBatchManualMatch(w http.ResponseWriter, r *http.Request) {
+	var in batchManualInput
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	tokens := []string{}
+	if in.SelectAll {
+		list, err := s.st.OrganizeTokensMatching(OrganizeListQuery{
+			Q: in.Q, Path: in.Path, Scope: in.Scope, Category: in.CategoryFilter, Status: in.Status,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		tokens = list
+	} else {
+		seen := map[string]bool{}
+		for _, t := range in.Tokens {
+			t = strings.TrimSpace(t)
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			tokens = append(tokens, t)
+		}
+	}
+	if len(tokens) == 0 {
+		writeErr(w, http.StatusBadRequest, "请选择要手动整理的记录")
+		return
+	}
+	if len(tokens) > 2000 {
+		tokens = tokens[:2000]
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	sh, err := resolveManualShared(ctx, s, in.manualMatchInput)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type previewItem struct {
+		Token     string `json:"token"`
+		Preview   string `json:"preview,omitempty"`
+		Title     string `json:"title,omitempty"`
+		MediaType string `json:"mediaType,omitempty"`
+		Season    int    `json:"season,omitempty"`
+		Episode   int    `json:"episode,omitempty"`
+		Error     string `json:"error,omitempty"`
+	}
+	previews := make([]previewItem, 0, len(tokens))
+	errorsList := []string{}
+	queued := 0
+	for _, token := range tokens {
+		rec, preview, berr := s.buildManualRecordWith(ctx, token, sh, !in.Preview)
+		if berr != nil {
+			errorsList = append(errorsList, token+": "+berr.Error())
+			if len(previews) < 50 {
+				previews = append(previews, previewItem{Token: token, Error: berr.Error()})
+			}
+			continue
+		}
+		if !in.Preview {
+			queued++
+		}
+		if len(previews) < 50 {
+			previews = append(previews, previewItem{
+				Token: token, Preview: preview, Title: rec.Title, MediaType: rec.MediaType,
+				Season: rec.Season, Episode: rec.Episode,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "total": len(tokens), "queued": queued, "previews": previews, "errors": errorsList,
 	})
 }
 

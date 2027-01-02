@@ -199,7 +199,7 @@
     </section>
 
     <section id="tab-organize" class="tab-panel">
-      <div class="section-head"><div><h2>整理记录</h2><p class="muted">按 TMDB 分类并用硬链接整理 STRM；支持模糊搜索、路径搜索、排序、手动匹配和批量重新整理</p></div><div class="row"><button id="organizeRunBtn" class="btn primary" type="button">立即增量整理</button><button id="organizeVerifyBtn" class="btn ghost" type="button">校验整理</button></div></div>
+      <div class="section-head"><div><h2>整理记录</h2><p class="muted">本地文件名优先整理（TMDB 后台补全），支持模糊搜索、路径搜索、排序、手动整理和批量手动整理</p></div><div class="row"><button id="organizeRunBtn" class="btn primary" type="button">立即增量整理</button><button id="organizeVerifyBtn" class="btn ghost" type="button">校验整理</button></div></div>
       <div class="card">
         <div class="organize-toolbar">
           <input id="orgSearch" placeholder="搜索资源名/原文件名/整理后文件名/分类">
@@ -245,6 +245,7 @@
         <div class="row organize-actions">
           <span id="orgSelectedInfo" class="muted small">已选 0 项</span>
           <button id="orgBatchReorganizeBtn" class="btn small primary" type="button">批量重新整理</button>
+          <button id="orgBatchManualBtn" class="btn small ghost" type="button">批量手动整理</button>
           <button id="orgSelectAllFilteredBtn" class="btn small ghost" type="button">全选筛选结果</button>
           <button id="orgClearSelBtn" class="btn small ghost" type="button">清空选择</button>
           <span id="orgStatusInfo" class="muted small"></span>
@@ -281,7 +282,7 @@
 
 <div id="organizeModal" class="modal hidden">
   <div class="modal-card modal-wide">
-    <div class="modal-head"><h3 id="organizeModalTitle">重新整理 · TMDB 匹配</h3><button type="button" class="icon-btn" id="organizeModalClose">×</button></div>
+    <div class="modal-head"><h3 id="organizeModalTitle">手动整理</h3><button type="button" class="icon-btn" id="organizeModalClose">×</button></div>
     <div class="modal-body">
       <div id="orgCurrentInfo" class="card muted small"></div>
       <div class="organize-toolbar">
@@ -290,21 +291,27 @@
         <input id="tmYear" type="number" placeholder="年份（可选）" style="max-width:110px">
         <button id="tmSearchBtn" class="btn primary small" type="button">搜索 TMDB</button>
       </div>
-      <div id="tmResults" class="tm-results"><div class="browse-empty">输入关键词搜索 TMDB</div></div>
+      <div id="tmResults" class="tm-results"><div class="browse-empty">输入关键词搜索 TMDB（不选也可按本地信息整理）</div></div>
       <div id="tmMatchPanel" class="card hidden">
         <div class="card-head">已选 TMDB 匹配</div>
         <div id="tmSelectedInfo" class="muted small"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">整理设置</div>
         <div class="form-grid" style="margin-top:10px">
+          <label class="field"><span>本地标题（不选 TMDB 时使用）</span><input id="tmLocalTitle" placeholder="留空则使用文件名/文件夹解析的标题"></label>
           <label class="field"><span>最终媒体类型</span><select id="tmMediaType"><option value="movie">电影</option><option value="tv">剧集</option></select></label>
-          <div class="field" id="tmSeasonWrap"><span>季</span><select id="tmSeason"></select></div>
-          <div class="field" id="tmEpisodeWrap"><span>集</span><select id="tmEpisode"></select></div>
+          <label class="field"><span>分类（可选，留空自动分类）</span><input id="tmLocalCategory" placeholder="例如：国产剧"></label>
+          <div class="field" id="tmSeasonWrap"><span>季（留空用文件名里的季）</span><input id="tmSeason" type="number" min="0" placeholder="留空则使用文件名解析的季"></div>
+          <div class="field" id="tmEpisodeWrap"><span>集（留空用文件名里的集）</span><input id="tmEpisode" type="number" min="0" placeholder="留空则使用文件名解析的集"></div>
           <div class="field"><span>&nbsp;</span><button id="tmPreviewBtn" class="btn ghost" type="button">预览整理路径</button></div>
         </div>
+        <div class="muted small">季、集默认留空：只有填写了才覆盖；留空时每条记录使用自己文件名/目录解析出的季和集。</div>
         <div id="tmPreview" class="preview-box mono small"></div>
         <p id="tmError" class="error-text"></p>
       </div>
     </div>
-    <div class="modal-foot"><button type="button" id="organizeModalCancel" class="btn ghost">取消</button><button type="button" id="tmConfirmBtn" class="btn primary" disabled>确认匹配并重新整理</button></div>
+    <div class="modal-foot"><button type="button" id="organizeModalCancel" class="btn ghost">取消</button><button type="button" id="tmConfirmBtn" class="btn primary" disabled>确认整理</button></div>
   </div>
 </div>
 <div id="qrModal" class="modal hidden">
@@ -337,6 +344,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>

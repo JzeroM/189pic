@@ -6,7 +6,7 @@
     res: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0 },
     org: { page: 1, pageSize: 50, q: '', path: '', scope: 'all', category: '', status: '', sort: 'updated_at', order: 'desc', items: [], total: 0, selected: new Set(), selectAllFiltered: false },
     playLogs: { after: 0, items: [], loading: false },
-    tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0 } };
+    tm: { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0, batch: null } };
   const DEFAULT_CATEGORIES = ['华语电影','欧美电影','日韩电影','动画电影','其他电影','国产剧','港台剧','欧美剧','日韩剧','动漫','儿童','综艺','纪录片','其他剧集'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString() : '—';
@@ -728,7 +728,7 @@
     return map[st] || ['warn', st || '未知'];
   }
   function orgMatchLabel(src) {
-    return ({ embedded: '原路径 TMDB ID', auto: '自动匹配', manual: '手动匹配' })[src] || '未匹配';
+    return ({ embedded: '原路径 TMDB ID', auto: '自动匹配', manual: '手动整理', local: '本地识别' })[src] || (src ? src : '未匹配');
   }
   function fillOrgCategories(items) {
     const sel = $('#orgCategory'); if (!sel) return;
@@ -762,6 +762,7 @@
     const count = o.selectAllFiltered ? o.total : o.selected.size;
     $('#orgSelectedInfo').textContent = o.selectAllFiltered ? `已全选筛选结果 ${count} 项` : `已选 ${count} 项`;
     $('#orgBatchReorganizeBtn').disabled = count === 0;
+    $('#orgBatchManualBtn').disabled = count === 0;
     $('#orgSelectAllFilteredBtn').disabled = o.total === 0;
   }
   function renderOrganizerRecords(org, tmdb) {
@@ -785,14 +786,15 @@
       meta.push(`<b>${esc(r.title || r.tmdbTitle || '—')}</b> ${r.year ? `(${esc(r.year)})` : ''} ${r.mediaType ? `<span class="badge info">${r.mediaType === 'movie' ? '电影' : '剧集'}</span>` : ''}`);
       if (r.mediaType === 'tv' && r.season && r.episode) meta.push(`S${String(r.season).padStart(2,'0')}E${String(r.episode).padStart(2,'0')}`);
       if (r.tmdbId) meta.push(`TMDB ${esc(r.tmdbId)} · ${esc(orgMatchLabel(r.matchSource))}`);
+      else if (r.matchSource === 'local') meta.push('本地识别 · TMDB 待补全/未匹配');
       else meta.push('TMDB 未匹配');
       return `<tr>
         <td><input type="checkbox" data-org-check="${esc(r.token)}" ${checked ? 'checked' : ''}></td>
         <td>${pathCell(src, '—')}${r.sourceName ? `<div class="cell-meta muted">原 CAS：${esc(r.sourceName)}</div>` : ''}</td>
         <td>${pathCell(r.targetRel, '尚未生成')}</td>
         <td><div class="cell-meta">${meta.join(' · ')}</div><div style="margin-top:4px"><span class="badge info">${esc(r.category || '未分类')}</span></div></td>
-        <td><span class="badge ${badgeCls}">${esc(badgeText)}</span>${r.error ? `<div class="cell-meta error-text">${esc(r.error)}</div>` : ''}<div class="cell-meta muted">${fmtTime(r.updatedAt)}</div></td>
-        <td><button class="btn small primary" data-org-reorganize="${esc(r.token)}">重新整理</button></td>
+        <td><span class="badge ${badgeCls}">${esc(badgeText)}</span>${r.error ? `<div class="cell-meta ${r.status === 'organized' ? 'muted' : 'error-text'}">${esc(r.error)}</div>` : ''}<div class="cell-meta muted">${fmtTime(r.updatedAt)}</div></td>
+        <td><button class="btn small primary" data-org-reorganize="${esc(r.token)}">手动整理</button></td>
       </tr>`;
     }).join('');
     renderOrgPager();
@@ -878,6 +880,10 @@
     } catch (err) { toast(err.message, true); }
     finally { btn.disabled = false; }
   });
+  $('#orgBatchManualBtn').addEventListener('click', () => {
+    const o = state.org; if (!o.selectAllFiltered && !o.selected.size) return;
+    openBatchManualModal();
+  });
   $('#organizeRunBtn').addEventListener('click', async () => {
     try { await api('/api/organize/run', { method: 'POST' }); toast('已触发增量整理'); await loadOrganizerRecords(); }
     catch (err) { toast(err.message, true); }
@@ -887,7 +893,10 @@
     catch (err) { toast(err.message, true); }
   });
 
-  function orgModalClose() { $('#organizeModal').classList.add('hidden'); state.tm.token = null; state.tm.record = null; }
+  function orgModalClose() {
+    $('#organizeModal').classList.add('hidden');
+    state.tm = { token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0, batch: null };
+  }
   function tmSelectedInfoHtml() {
     const sel = state.tm.selected; if (!sel) return '';
     return `<b>${esc(sel.title || '')}</b>${sel.year ? ` (${esc(sel.year)})` : ''} · ${sel.mediaType === 'tv' ? '剧集' : '电影'} · TMDB ${esc(sel.id)}${sel.originalTitle ? `<br>原始标题：${esc(sel.originalTitle)}` : ''}`;
@@ -909,61 +918,78 @@
   }
   function showTmMatchPanel(show) {
     $('#tmMatchPanel').classList.toggle('hidden', !show);
-    if (!show) { $('#tmConfirmBtn').disabled = true; $('#tmPreview').textContent = ''; }
+    if (!show) $('#tmSelectedInfo').innerHTML = '';
   }
   function updateTmTypeUI() {
-    const sel = state.tm.selected; if (!sel) return;
     const mt = $('#tmMediaType').value;
     const isTV = mt === 'tv';
     $('#tmSeasonWrap').classList.toggle('hidden', !isTV);
     $('#tmEpisodeWrap').classList.toggle('hidden', !isTV);
   }
-  function populateTmEpisodes(season, preferred) {
-    const s = state.tm.seasons.find(x => Number(x.seasonNumber) === Number(season));
-    const count = s && Number(s.episodeCount) > 0 ? Number(s.episodeCount) : 100;
-    const sel = $('#tmEpisode'); const cur = Number(preferred) || 1;
-    let opts = '';
-    for (let i = 1; i <= Math.min(count, 500); i++) opts += `<option value="${i}">第 ${i} 集</option>`;
-    if (cur > Math.min(count, 500)) opts += `<option value="${cur}">第 ${cur} 集</option>`;
-    sel.innerHTML = opts; sel.value = String(cur);
+  function updateTmConfirmState() {
+    const sel = state.tm.selected;
+    const batch = state.tm.batch;
+    const title = ($('#tmLocalTitle') && $('#tmLocalTitle').value.trim()) || '';
+    const ok = !!(batch || sel || title);
+    $('#tmConfirmBtn').disabled = !ok;
   }
-  async function loadTmSeasons(tvId, prefSeason, prefEpisode) {
-    try {
-      const seasons = await api(`/api/tmdb/tv/${encodeURIComponent(tvId)}/seasons`) || [];
-      state.tm.seasons = seasons;
-      const sel = $('#tmSeason');
-      if (!seasons.length) { sel.innerHTML = '<option value="1">Season 1</option>'; }
-      else {
-        sel.innerHTML = seasons.map(s => `<option value="${s.seasonNumber}">${esc(s.name || ('Season ' + s.seasonNumber))}（${s.episodeCount || 0} 集）</option>`).join('');
-        if (prefSeason && seasons.some(s => Number(s.seasonNumber) === Number(prefSeason))) sel.value = String(prefSeason);
-        else sel.value = String(seasons[0].seasonNumber);
-      }
-      populateTmEpisodes(sel.value, prefEpisode || 1);
-    } catch (err) {
-      state.tm.seasons = [];
-      $('#tmSeason').innerHTML = '<option value="1">Season 1</option>';
-      populateTmEpisodes(1, prefEpisode || 1);
-      $('#tmError').textContent = '获取季列表失败：' + err.message;
+  function manualPayload() {
+    const sel = state.tm.selected;
+    const payload = { mediaType: $('#tmMediaType').value };
+    if (sel) {
+      payload.tmdbId = sel.id;
+      payload.mediaType = sel.mediaType || payload.mediaType;
+      payload.title = sel.title || '';
+      payload.originalTitle = sel.originalTitle || '';
+      payload.year = sel.year || 0;
+      payload.posterPath = sel.posterPath || '';
+    } else {
+      payload.tmdbId = 0;
+      payload.title = $('#tmLocalTitle').value.trim();
     }
+    const cat = $('#tmLocalCategory').value.trim(); if (cat) payload.category = cat;
+    const sv = $('#tmSeason').value.trim(); if (sv !== '') payload.season = Number(sv);
+    const ev = $('#tmEpisode').value.trim(); if (ev !== '') payload.episode = Number(ev);
+    return payload;
+  }
+  function batchScopePayload() {
+    const b = state.tm.batch || {};
+    if (b.selectAll) return { selectAll: true, q: b.q || '', path: b.path || '', scope: b.scope || 'all', status: b.status || '', categoryFilter: b.category || '' };
+    return { tokens: Array.from(b.tokens || []) };
+  }
+  function renderBatchPreview(r) {
+    const lines = [];
+    const pv = r.previews || [];
+    lines.push(`将应用：${r.total || 0} 项${r.queued ? `，已入队 ${r.queued} 项` : ''}`);
+    pv.slice(0, 5).forEach(x => {
+      if (x.error) lines.push(`✗ ${String(x.token || '').slice(0, 8)}：${x.error}`);
+      else lines.push(`✓ ${x.preview || ''}`);
+    });
+    if (pv.length > 5) lines.push(`…其余 ${pv.length - 5} 项`);
+    if ((r.errors || []).length) lines.push(`错误 ${r.errors.length} 项：${r.errors.slice(0, 3).join('；')}`);
+    $('#tmPreview').textContent = lines.join('\n');
   }
   async function previewTm() {
-    const sel = state.tm.selected; if (!sel) return;
-    const mt = $('#tmMediaType').value;
-    const season = Number($('#tmSeason').value) || 0;
-    const episode = Number($('#tmEpisode').value) || 0;
+    const batch = state.tm.batch;
+    const sel = state.tm.selected;
+    const localTitle = $('#tmLocalTitle').value.trim();
     $('#tmError').textContent = '';
-    if (mt === 'tv' && (!season || !episode)) { $('#tmError').textContent = '请选择季和集'; $('#tmConfirmBtn').disabled = true; return; }
+    if (!batch && !sel && !localTitle) { $('#tmError').textContent = '请选择 TMDB 结果或填写本地标题'; updateTmConfirmState(); return; }
     try {
-      const r = await api('/api/organize/preview', { method: 'POST', body: {
-        token: state.tm.token, tmdbId: sel.id, mediaType: mt, season, episode,
-      }});
-      const src = recordSourceRel(state.tm.record || {});
-      $('#tmPreview').textContent = `原路径：${src}\n整理后：${r.preview}${r.category ? `\n分类：${r.category}` : ''}`;
-      $('#tmConfirmBtn').disabled = false;
+      const payload = manualPayload();
+      if (batch) {
+        const r = await api('/api/organize/batch-manual-match', { method: 'POST', body: { ...batchScopePayload(), ...payload, preview: true } });
+        renderBatchPreview(r);
+      } else {
+        const r = await api('/api/organize/preview', { method: 'POST', body: { token: state.tm.token, ...payload } });
+        const src = recordSourceRel(state.tm.record || {});
+        $('#tmPreview').textContent = `原路径：${src}\n整理后：${r.preview}${r.category ? `\n分类：${r.category}` : ''}`;
+      }
+      updateTmConfirmState();
     } catch (err) {
       $('#tmPreview').textContent = '';
       $('#tmError').textContent = err.message;
-      $('#tmConfirmBtn').disabled = true;
+      updateTmConfirmState();
     }
   }
   async function selectTmResult(item) {
@@ -973,13 +999,8 @@
     showTmMatchPanel(true);
     updateTmTypeUI();
     renderTmResults();
-    const rec = state.tm.record || {};
-    if (item.mediaType === 'tv') {
-      const prefS = rec.mediaType === 'tv' && rec.season > 0 ? rec.season : 1;
-      const prefE = rec.mediaType === 'tv' && rec.episode > 0 ? rec.episode : 1;
-      await loadTmSeasons(item.id, prefS, prefE);
-    }
-    setTimeout(previewTm, 0);
+    updateTmConfirmState();
+    await previewTm();
   }
   async function searchTmdb() {
     const q = $('#tmSearch').value.trim();
@@ -1011,21 +1032,33 @@
     s = s.replace(/\b(mkv|mp4|avi|mov|wmv|flv|ts)\b/gi, ' ');
     return s.replace(/[\s\-–—]+/g, ' ').trim();
   }
+  function guessMediaTypeFromName(name) {
+    const s = String(name || '');
+    return /(?:S\d{1,2}E\d{1,3}|E\d{1,3}\b|第\s*\d+\s*[集话期])/i.test(s) ? 'tv' : 'movie';
+  }
   function openOrganizeModal(token) {
     const rec = state.org.items.find(x => x.token === token);
     if (!rec) { toast('记录不存在', true); return; }
-    state.tm = { token, record: rec, results: [], selected: null, seasons: [], searchSeq: 0 };
-    $('#organizeModalTitle').textContent = `重新整理 · ${rec.title || rec.sourceName || rec.token.slice(0, 8)}`;
+    state.tm = { token, record: rec, results: [], selected: null, seasons: [], searchSeq: 0, batch: null };
+    $('#organizeModalTitle').textContent = `手动整理 · ${rec.title || rec.sourceName || rec.token.slice(0, 8)}`;
     const src = recordSourceRel(rec);
     $('#orgCurrentInfo').innerHTML = `原始路径：${esc(src)}<br>当前整理路径：${esc(rec.targetRel || '尚未生成')}<br>当前分类：${esc(rec.category || '未分类')} · TMDB：${rec.tmdbId ? esc(rec.tmdbId) + '（' + esc(orgMatchLabel(rec.matchSource)) + '）' : '未匹配'}${rec.error ? '<br><span class="error-text">' + esc(rec.error) + '</span>' : ''}`;
-    $('#tmSearch').value = rec.title || rec.tmdbTitle || cleanSearchTitle(rec.sourceName) || rec.sourceName || '';
+    const searchSeed = rec.title || rec.tmdbTitle || cleanSearchTitle(rec.sourceName) || rec.sourceName || '';
+    $('#tmSearch').value = searchSeed;
     $('#tmType').value = ''; $('#tmYear').value = '';
-    state.tm.results = []; $('#tmResults').innerHTML = '<div class="browse-empty">输入关键词搜索 TMDB</div>';
+    state.tm.results = []; $('#tmResults').innerHTML = '<div class="browse-empty">输入关键词搜索 TMDB（不选也可按本地信息整理）</div>';
     $('#tmError').textContent = ''; $('#tmPreview').textContent = '';
-    $('#tmConfirmBtn').disabled = true;
-    $('#tmMediaType').value = rec.mediaType === 'tv' || rec.tmdbType === 'tv' ? 'tv' : 'movie';
+    $('#tmLocalTitle').value = searchSeed;
+    $('#tmLocalCategory').value = '';
+    // 季/集默认留空：只有填写时才覆盖文件名解析结果。
+    $('#tmSeason').value = ''; $('#tmEpisode').value = '';
+    $('#tmSeason').placeholder = '留空则使用文件名解析的季';
+    $('#tmEpisode').placeholder = '留空则使用文件名解析的集';
+    $('#tmMediaType').value = rec.mediaType === 'tv' || rec.tmdbType === 'tv' ? 'tv' : (rec.mediaType === 'movie' ? 'movie' : guessMediaTypeFromName(rec.sourceName));
     $('#organizeModal').classList.remove('hidden');
     showTmMatchPanel(false);
+    updateTmTypeUI();
+    updateTmConfirmState();
     if (rec.tmdbId) {
       selectTmResult({
         id: rec.tmdbId, mediaType: rec.mediaType || rec.tmdbType || 'movie',
@@ -1036,6 +1069,31 @@
       searchTmdb();
     }
   }
+  function openBatchManualModal() {
+    const o = state.org;
+    const first = o.items.find(r => o.selectAllFiltered || o.selected.has(r.token)) || o.items[0] || {};
+    const count = o.selectAllFiltered ? o.total : o.selected.size;
+    state.tm = {
+      token: null, record: null, results: [], selected: null, seasons: [], searchSeq: 0,
+      batch: o.selectAllFiltered
+        ? { selectAll: true, q: o.q, path: o.path, scope: o.scope, category: o.category, status: o.status }
+        : { selectAll: false, tokens: Array.from(o.selected) },
+    };
+    $('#organizeModalTitle').textContent = `批量手动整理 · ${count} 项`;
+    $('#orgCurrentInfo').innerHTML = `已选 <b>${count}</b> 项。可搜索并选择一个 TMDB 结果统一应用，或填写本地标题（留空则各条使用自己文件名/文件夹解析的标题）；季、集留空时每项使用各自文件名解析的季和集，填写则统一覆盖。`;
+    $('#tmSearch').value = ''; $('#tmType').value = ''; $('#tmYear').value = '';
+    state.tm.results = []; $('#tmResults').innerHTML = '<div class="browse-empty">输入关键词搜索 TMDB（不选也可直接按本地信息整理）</div>';
+    $('#tmError').textContent = ''; $('#tmPreview').textContent = '';
+    $('#tmLocalTitle').value = ''; $('#tmLocalCategory').value = '';
+    $('#tmSeason').value = ''; $('#tmEpisode').value = '';
+    $('#tmSeason').placeholder = '留空则每项使用自身文件名解析的季';
+    $('#tmEpisode').placeholder = '留空则每项使用自身文件名解析的集';
+    $('#tmMediaType').value = first.mediaType === 'movie' ? 'movie' : 'tv';
+    $('#organizeModal').classList.remove('hidden');
+    showTmMatchPanel(false);
+    updateTmTypeUI();
+    updateTmConfirmState();
+  }
   $('#organizeModalClose').addEventListener('click', orgModalClose);
   $('#organizeModalCancel').addEventListener('click', orgModalClose);
   $('#tmSearchBtn').addEventListener('click', searchTmdb);
@@ -1044,29 +1102,32 @@
     const item = e.target.closest('[data-tm-idx]'); if (!item) return;
     const x = state.tm.results[Number(item.dataset.tmIdx)]; if (x) selectTmResult(x);
   });
-  $('#tmMediaType').addEventListener('change', async () => {
+  $('#tmMediaType').addEventListener('change', () => {
     updateTmTypeUI();
-    const sel = state.tm.selected; if (!sel) return;
-    if ($('#tmMediaType').value === 'tv') {
-      const rec = state.tm.record || {};
-      await loadTmSeasons(sel.id, rec.season || 1, rec.episode || 1);
-    }
+    updateTmConfirmState();
     previewTm();
   });
-  $('#tmSeason').addEventListener('change', () => { populateTmEpisodes($('#tmSeason').value, 1); previewTm(); });
-  $('#tmEpisode').addEventListener('change', () => previewTm());
+  ['#tmSeason', '#tmEpisode'].forEach(sel => $(sel).addEventListener('input', () => previewTm()));
+  ['#tmLocalTitle', '#tmLocalCategory'].forEach(sel => $(sel).addEventListener('input', () => updateTmConfirmState()));
   $('#tmPreviewBtn').addEventListener('click', previewTm);
   $('#tmConfirmBtn').addEventListener('click', async () => {
-    const sel = state.tm.selected; if (!sel || !state.tm.token) return;
-    const mt = $('#tmMediaType').value;
-    const payload = { tmdbId: sel.id, mediaType: mt, season: Number($('#tmSeason').value) || 0, episode: Number($('#tmEpisode').value) || 0 };
+    const sel = state.tm.selected;
+    const batch = state.tm.batch;
+    const payload = manualPayload();
+    if (!batch && !sel && !payload.title) { toast('请选择 TMDB 结果或填写本地标题', true); return; }
     const btn = $('#tmConfirmBtn'); btn.disabled = true;
     try {
-      await api(`/api/organize/records/${encodeURIComponent(state.tm.token)}/manual-match`, { method: 'POST', body: payload });
-      toast('已保存 TMDB 匹配，正在重新整理'); orgModalClose();
+      if (batch) {
+        const r = await api('/api/organize/batch-manual-match', { method: 'POST', body: { ...batchScopePayload(), ...payload } });
+        toast(`已提交批量手动整理 ${r.queued || 0} 项`);
+      } else {
+        await api(`/api/organize/records/${encodeURIComponent(state.tm.token)}/manual-match`, { method: 'POST', body: payload });
+        toast('已保存手动整理，正在重新整理');
+      }
+      orgModalClose();
       await loadOrganizerRecords(); await loadStatus();
       setTimeout(() => { if ($('#tab-organize').classList.contains('active')) loadOrganizerRecords(); }, 800);
-    } catch (err) { toast(err.message, true); btn.disabled = false; }
+    } catch (err) { toast(err.message, true); updateTmConfirmState(); }
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !$('#organizeModal').classList.contains('hidden')) orgModalClose();

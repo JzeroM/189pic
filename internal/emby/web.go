@@ -185,6 +185,7 @@ func (s *Service) AdminHandler() http.Handler {
 	mux.HandleFunc("GET /api/organize/records", s.auth(s.handleOrganizeRecords))
 	mux.HandleFunc("POST /api/organize/records/{token}/reorganize", s.auth(s.handleOrganizeOne))
 	mux.HandleFunc("POST /api/organize/records/{token}/manual-match", s.auth(s.handleOrganizeManualMatch))
+	mux.HandleFunc("POST /api/organize/batch-manual-match", s.auth(s.handleOrganizeBatchManualMatch))
 	mux.HandleFunc("POST /api/organize/reorganize", s.auth(s.handleOrganizeBatch))
 	mux.HandleFunc("POST /api/organize/preview", s.auth(s.handleOrganizePreview))
 	mux.HandleFunc("POST /api/organize/run", s.auth(s.handleOrganizeRun))

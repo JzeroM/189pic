@@ -163,6 +163,30 @@ func addOrganizeResource(t *testing.T, st *Store, accID, rootID int64, token, ca
 	return r
 }
 
+func forceAllTMDBEnrich(t *testing.T, st *Store, svc *Service) {
+	t.Helper()
+	rows, err := st.db.Query(`SELECT token FROM organize_queue WHERE reason=?`, organizeReasonTMDBEnrich)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := []string{}
+	for rows.Next() {
+		var tok string
+		if err := rows.Scan(&tok); err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, tok)
+	}
+	rows.Close()
+	due := time.Now().Unix() - 1
+	for _, tok := range tokens {
+		st.SetOrganizeQueueRetry(tok, due)
+	}
+	if len(tokens) > 0 {
+		svc.Organizer().ProcessOnce(context.Background())
+	}
+}
+
 func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
 	st, svc, ft := organizerFixture(t)
 	cfg := st.Config()
@@ -180,8 +204,13 @@ func TestOrganizerAutoClassifyHardlinkAndFolderRecognition(t *testing.T) {
 	rEmbed := addOrganizeResource(t, st, 1, 1, "tokEmbed", "01.mkv.cas", "带ID剧 [tmdbid=30]/Season 01/01.mkv", "媒体/带ID剧/Season 01/01.strm")
 
 	svc.Organizer().ProcessOnce(context.Background())
-
+	// Local-first: every resource is organized immediately without waiting TMDB.
 	recTV, _ := st.OrganizeRecordByToken(rTV.Token)
+	if recTV == nil || recTV.Status != "organized" || recTV.MatchSource != "local" || recTV.TMDBID != 0 {
+		t.Fatalf("local tv record = %+v", recTV)
+	}
+	forceAllTMDBEnrich(t, st, svc)
+	recTV, _ = st.OrganizeRecordByToken(rTV.Token)
 	if recTV == nil || recTV.Status != "organized" {
 		t.Fatalf("tv record = %+v", recTV)
 	}
@@ -237,24 +266,26 @@ func TestOrganizerSameNameAmbiguityNeedsConfirm(t *testing.T) {
 	ft.addTVResult("同名剧", 102, "同名剧", "2022-01-01", 8)
 	ft.addTV(102, "同名剧", "2022-01-01", "zh", []string{"CN"}, []int{18})
 
-	// No year and multiple same-name candidates -> needs_confirm, no hardlink.
+	// Local-first: all three are organized locally first.
 	r1 := addOrganizeResource(t, st, 1, 1, "tokNoYear", "01.mkv.cas", "同名剧/Season 01/01.mkv", "媒体/同名剧/Season 01/01.strm")
-	// Year in folder disambiguates candidate 101 (2021); candidate 102 is extra search noise.
 	r2 := addOrganizeResource(t, st, 1, 1, "tokWithYear", "01.mkv.cas", "同名剧 (2021)/Season 01/01.mkv", "媒体/同名剧 (2021)/Season 01/01.strm")
-	// Year only in filename also disambiguates candidate 101.
 	r3 := addOrganizeResource(t, st, 1, 1, "tokFileYear", "同名剧.2021.S01E01.mkv.cas", "同名剧/Season 01/同名剧.2021.S01E01.mkv", "媒体/同名剧/Season 01/同名剧.2021.S01E01.strm")
 
 	svc.Organizer().ProcessOnce(context.Background())
+	for _, tok := range []string{r1.Token, r2.Token, r3.Token} {
+		rec, _ := st.OrganizeRecordByToken(tok)
+		if rec == nil || rec.Status != "organized" || rec.MatchSource != "local" {
+			t.Fatalf("local organize %s = %+v", tok, rec)
+		}
+	}
+	forceAllTMDBEnrich(t, st, svc)
 	if atomic.LoadInt32(&ft.yearFilters) != 0 {
 		t.Fatalf("organizer TMDB search must not send server-side year filter: %d", ft.yearFilters)
 	}
+	// No year + multiple same-name candidates: stays locally organized.
 	rec1, _ := st.OrganizeRecordByToken(r1.Token)
-	if rec1 == nil || rec1.Status != "needs_confirm" || !strings.Contains(rec1.Error, "同名作品") || rec1.TargetRel != "" {
+	if rec1 == nil || rec1.Status != "organized" || rec1.TMDBID != 0 || !strings.Contains(rec1.Error, "同名作品") || rec1.TargetRel == "" {
 		t.Fatalf("ambiguous record = %+v", rec1)
-	}
-	cfg := st.Config()
-	if _, err := os.Stat(filepath.Join(cfg.STRMDir, filepath.FromSlash(r1.STRMPath))); err != nil {
-		t.Fatalf("source STRM must remain: %v", err)
 	}
 	rec2, _ := st.OrganizeRecordByToken(r2.Token)
 	if rec2 == nil || rec2.Status != "organized" || rec2.TMDBID != 101 {
@@ -284,6 +315,7 @@ func TestOrganizerRootFolderYearDisambiguatesTMDB(t *testing.T) {
 	// The year only exists in the monitored root folder, not RelPath/file name.
 	r := addOrganizeResource(t, st, 1, 1, "tokRootYear", "01.mkv.cas", "Season 01/01.mkv", "媒体/Season 01/01.strm")
 	svc.Organizer().ProcessOnce(context.Background())
+	forceAllTMDBEnrich(t, st, svc)
 	rec, _ := st.OrganizeRecordByToken(r.Token)
 	if rec == nil || rec.Status != "organized" || rec.TMDBID != 101 || rec.Year != 2021 {
 		t.Fatalf("root folder year recognition = %+v", rec)
@@ -393,10 +425,17 @@ func TestOrganizerTMDBFailureRetryAndRecovery(t *testing.T) {
 	atomic.StoreInt32(&ft.status, 500)
 	r := addOrganizeResource(t, st, 1, 1, "tokFail", "01.mkv.cas", "故障剧 (2024)/Season 01/01.mkv", "媒体/故障剧/Season 01/01.strm")
 
+	// TMDB down: local organize still succeeds immediately.
 	svc.Organizer().ProcessOnce(context.Background())
 	rec, _ := st.OrganizeRecordByToken(r.Token)
-	if rec == nil || rec.Status != "pending_tmdb" || rec.RetryCount != 1 || rec.NextRetryAt <= time.Now().Unix() || rec.TargetRel != "" {
-		t.Fatalf("pending record = %+v", rec)
+	if rec == nil || rec.Status != "organized" || rec.MatchSource != "local" || rec.TargetRel != "其他剧集/故障剧 (2024)/Season 01/故障剧 (2024) - S01E01.strm" {
+		t.Fatalf("local fallback record = %+v", rec)
+	}
+	// Background enrichment fails transiently: local result stays, retry scheduled.
+	forceAllTMDBEnrich(t, st, svc)
+	rec, _ = st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" || rec.RetryCount != 1 || rec.NextRetryAt <= time.Now().Unix() || !strings.Contains(rec.Error, "TMDB 暂时不可用") {
+		t.Fatalf("enrich retry record = %+v", rec)
 	}
 	if svc.tmdbStatusView()["state"] != "retrying" {
 		t.Fatalf("tmdb status = %v", svc.tmdbStatusView())
@@ -407,12 +446,12 @@ func TestOrganizerTMDBFailureRetryAndRecovery(t *testing.T) {
 	if atomic.LoadInt32(&ft.calls) != before {
 		t.Fatal("retry should wait until next_retry_at")
 	}
-	// Recover and force due retry.
+	// Recover and force due retry: background enrichment relinks to final path.
 	atomic.StoreInt32(&ft.status, 0)
 	st.SetOrganizeQueueRetry(r.Token, time.Now().Unix()-1)
 	svc.Organizer().ProcessOnce(context.Background())
 	rec, _ = st.OrganizeRecordByToken(r.Token)
-	if rec == nil || rec.Status != "organized" || rec.Category != "国产剧" {
+	if rec == nil || rec.Status != "organized" || rec.Category != "国产剧" || rec.TMDBID != 40 || rec.TargetRel != "国产剧/故障剧 (2024) {tmdb=40}/Season 01/故障剧 (2024) - S01E01 {tmdb=40}.strm" {
 		t.Fatalf("recovered record = %+v", rec)
 	}
 }
@@ -656,5 +695,36 @@ func TestOrganizeRecordsStoreSearchPathSortPagination(t *testing.T) {
 	n, err := st.EnqueueMatchingOrganize(OrganizeListQuery{Category: "国产剧"}, "test")
 	if err != nil || n != 1 {
 		t.Fatalf("enqueue matching n=%d err=%v", n, err)
+	}
+}
+
+func TestOrganizerLocalFirstWithoutTMDB(t *testing.T) {
+	st, svc, ft := organizerFixture(t)
+	atomic.StoreInt32(&ft.status, 500)
+	// Break the TMDB base so any remote call would fail immediately.
+	svc.SetTMDBBases("http://127.0.0.1:1", "http://127.0.0.1:1")
+	r := addOrganizeResource(t, st, 1, 1, "tokLeadingEp", "04_4K_HDR.mp4.cas",
+		"第一序列 (2023)/Season 02/04_4K_HDR.mp4", "媒体/第一序列 (2023)/Season 02/04_4K_HDR.strm")
+	svc.Organizer().ProcessOnce(context.Background())
+	rec, _ := st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" || rec.MatchSource != "local" {
+		t.Fatalf("local-first record = %+v", rec)
+	}
+	if rec.Title != "第一序列" || rec.Year != 2023 || rec.Season != 2 || rec.Episode != 4 || rec.MediaType != "tv" {
+		t.Fatalf("local metadata = %+v", rec)
+	}
+	want := "其他剧集/第一序列 (2023)/Season 02/第一序列 (2023) - S02E04.strm"
+	if rec.TargetRel != want {
+		t.Fatalf("local target = %q, want %q", rec.TargetRel, want)
+	}
+	cfg := st.Config()
+	if _, err := os.Stat(filepath.Join(cfg.OrganizedDir, filepath.FromSlash(want))); err != nil {
+		t.Fatalf("local hardlink missing: %v", err)
+	}
+	// Background enrichment failure must never undo the local organize.
+	forceAllTMDBEnrich(t, st, svc)
+	rec, _ = st.OrganizeRecordByToken(r.Token)
+	if rec == nil || rec.Status != "organized" || rec.TargetRel != want {
+		t.Fatalf("after failed enrich = %+v", rec)
 	}
 }

@@ -181,7 +181,7 @@ func (o *Organizer) ProcessOnce(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			o.processToken(ctx, it.Token)
+			o.processToken(ctx, it.Token, it.Reason)
 			o.update(func(s *OrganizeStatus) { s.Processed++ })
 		}
 	}
@@ -231,7 +231,13 @@ func (o *Organizer) markStatus(rec *OrganizeRecord, status, errMsg string, retry
 	}
 }
 
-func (o *Organizer) processToken(ctx context.Context, token string) {
+const organizeReasonTMDBEnrich = "tmdb_enrich"
+
+func (o *Organizer) processToken(ctx context.Context, token, reason string) {
+	if reason == organizeReasonTMDBEnrich {
+		o.processTMDBEnrich(ctx, token)
+		return
+	}
 	res, err := o.st.ResourceByToken(token)
 	if err != nil {
 		o.update(func(s *OrganizeStatus) { s.LastError = err.Error() })
@@ -335,123 +341,337 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	// hierarchy so year/title in a show root folder is not lost.
 	rc := recognizeResourceForStore(o.st, res)
 
-	tmdbType := rec.MediaType
-	title, origTitle := rec.Title, rec.OriginalTitle
-	year, season, episode := rec.Year, rec.Season, rec.Episode
-	tmdbID := rec.TMDBID
-	genresStr, genreIDsStr, countriesStr, lang := rec.TMDBGenres, rec.TMDBGenreIDs, rec.TMDBCountries, rec.TMDBLanguage
-	poster := rec.PosterPath
-	matchSource := rec.MatchSource
-	genreList := parseGenreIDs(genreIDsStr)
-
 	if rec.ManualOverride {
-		if tmdbType == "" {
-			tmdbType = rec.TMDBType
+		if rec.MediaType == "" {
+			rec.MediaType = rec.TMDBType
 		}
-		if title == "" {
-			title = rec.TMDBTitle
+		if rec.Title == "" {
+			rec.Title = rec.TMDBTitle
 		}
-		if matchSource == "" {
-			matchSource = "manual"
-		}
-	} else {
-		// Reset auto-match derived fields before re-recognizing.
-		rec.ManualOverride = false
-		embedded, eerr := extractEmbeddedTMDB(res.CASPath, res.RelPath, res.CASName, res.TargetName, rc.RelPath)
-		if eerr != nil {
-			o.markStatus(rec, "needs_confirm", eerr.Error(), false)
+		if rec.MediaType == "" || rec.Title == "" {
+			o.markStatus(rec, "needs_confirm", "手动整理缺少标题或媒体类型", false)
 			return
 		}
-		var details meta.Details
-		if embedded > 0 {
-			d, rerr := o.resolveTMDBByID(ctx, embedded, rc.Info.MediaType)
-			if rerr != nil {
-				o.handleIdentifyError(rec, rerr)
-				return
-			}
-			details = d
-			matchSource = "embedded"
-		} else {
-			titleHint := strings.TrimSpace(rc.Info.Title)
-			if titleHint == "" {
-				o.markStatus(rec, "needs_confirm", "无法识别媒体标题，请手动匹配 TMDB", false)
-				return
-			}
-			hintType := tmdbHintType(rc.Info.MediaType)
-			// Search without a server-side year filter; choose locally from
-			// the full candidate list using the parsed filename/folder year.
-			results, serr := o.svc.TMDBSearch(ctx, titleHint, 0, hintType)
-			if serr != nil {
-				o.handleIdentifyError(rec, serr)
-				return
-			}
-			chosen, found, cerr := chooseTMDBCandidate(results, hintType, titleHint, rc.Info.Year)
-			if cerr != nil {
-				o.markStatus(rec, "needs_confirm", cerr.Error(), false)
-				return
-			}
-			if !found {
-				o.markStatus(rec, "needs_confirm", "未匹配到 TMDB 资源，请手动匹配", false)
-				return
-			}
-			d, derr := o.svc.TMDBDetails(ctx, chosen.MediaType, chosen.ID)
-			if derr != nil {
-				o.handleIdentifyError(rec, derr)
-				return
-			}
-			details = d
-			matchSource = "auto"
+		if rec.MatchSource == "" {
+			rec.MatchSource = "manual"
 		}
-		tmdbType = details.MediaType
-		title = details.Title
-		origTitle = details.OriginalTitle
-		year = details.Year
-		tmdbID = int64(details.ID)
-		poster = details.PosterPath
-		genresStr, genreIDsStr, countriesStr, lang = formatTMDBDetails(details)
-		genreList = details.Genres
-		season, episode = rc.Info.Season, rc.Info.Episode
-		if tmdbType == "movie" {
-			season, episode = 0, 0
+		if strings.TrimSpace(rec.Category) == "" {
+			rec.Category = classifyByTMDB(rules, rec.MediaType, parseGenreIDs(rec.TMDBGenreIDs), splitCommaList(rec.TMDBCountries), rec.TMDBLanguage)
+		}
+		if rec.RulesVersion == 0 {
+			rec.RulesVersion = cfg.OrganizeRulesVersion
+		}
+		o.finalizeOrganized(res, rec, rc, cfg, oldTargetRel)
+		return
+	}
+
+	// Already TMDB-enriched records (auto/embedded) keep their stored metadata;
+	// re-running verify/manual reorganize must never downgrade them to local.
+	if rec.TMDBID > 0 && strings.TrimSpace(rec.TMDBTitle) != "" && rec.MediaType != "" {
+		rec.MatchSource = firstNonEmpty(rec.MatchSource, "auto")
+		rec.Category = classifyByTMDB(rules, rec.MediaType, parseGenreIDs(rec.TMDBGenreIDs), splitCommaList(rec.TMDBCountries), rec.TMDBLanguage)
+		rec.RulesVersion = cfg.OrganizeRulesVersion
+		rec.RetryCount = 0
+		rec.NextRetryAt = 0
+		o.finalizeOrganized(res, rec, rc, cfg, oldTargetRel)
+		return
+	}
+
+	embedded, eerr := extractEmbeddedTMDB(res.CASPath, res.RelPath, res.CASName, res.TargetName, rc.RelPath)
+	if eerr != nil {
+		o.markStatus(rec, "needs_confirm", eerr.Error(), false)
+		return
+	}
+
+	// Local-first: organize immediately using title/year/type/season/episode
+	// parsed from the file name + folders. TMDB is only a background enhancer.
+	if localType, localTitle, localYear, localSeason, localEpisode, ok := localOrganizeInfo(rc); ok {
+		rec.MediaType = localType
+		rec.Title = localTitle
+		rec.OriginalTitle = strings.TrimSpace(rc.Info.OriginalTitle)
+		rec.Year = localYear
+		rec.Season, rec.Episode = localSeason, localEpisode
+		if localType == "movie" {
+			rec.Season, rec.Episode = 0, 0
+		}
+		rec.TMDBID = int64(embedded)
+		rec.TMDBType = ""
+		rec.TMDBTitle = ""
+		rec.TMDBOriginalTitle = ""
+		rec.TMDBYear = 0
+		rec.TMDBGenres = ""
+		rec.TMDBGenreIDs = ""
+		rec.TMDBCountries = ""
+		rec.TMDBLanguage = ""
+		rec.PosterPath = ""
+		if embedded > 0 {
+			rec.MatchSource = "embedded"
+			rec.TMDBType = localType
+		} else {
+			rec.MatchSource = "local"
+		}
+		rec.Category = classifyByTMDB(rules, localType, nil, nil, "")
+		rec.RulesVersion = cfg.OrganizeRulesVersion
+		rec.Error = ""
+		rec.RetryCount = 0
+		rec.NextRetryAt = 0
+		if o.finalizeOrganized(res, rec, rc, cfg, oldTargetRel) {
+			o.st.EnqueueTMDBEnrich(token, time.Now().Add(5*time.Second).Unix())
+		}
+		return
+	}
+
+	// Local metadata is insufficient (missing title or TV episode): fall back
+	// to synchronous TMDB lookup so ambiguous/broken names still get a chance.
+	rec.ManualOverride = false
+	var details meta.Details
+	matchSource := ""
+	if embedded > 0 {
+		d, rerr := o.resolveTMDBByID(ctx, embedded, rc.Info.MediaType)
+		if rerr != nil {
+			o.handleIdentifyError(rec, rerr)
+			return
+		}
+		details = d
+		matchSource = "embedded"
+	} else {
+		titleHint := strings.TrimSpace(rc.Info.Title)
+		if titleHint == "" {
+			o.markStatus(rec, "needs_confirm", "无法识别媒体标题，请手动匹配 TMDB", false)
+			return
+		}
+		hintType := tmdbHintType(rc.Info.MediaType)
+		results, serr := o.svc.TMDBSearch(ctx, titleHint, 0, hintType)
+		if serr != nil {
+			o.handleIdentifyError(rec, serr)
+			return
+		}
+		chosen, found, cerr := chooseTMDBCandidate(results, hintType, titleHint, rc.Info.Year)
+		if cerr != nil {
+			o.markStatus(rec, "needs_confirm", cerr.Error(), false)
+			return
+		}
+		if !found {
+			o.markStatus(rec, "needs_confirm", "未匹配到 TMDB 资源，请手动匹配", false)
+			return
+		}
+		d, derr := o.svc.TMDBDetails(ctx, chosen.MediaType, chosen.ID)
+		if derr != nil {
+			o.handleIdentifyError(rec, derr)
+			return
+		}
+		details = d
+		matchSource = "auto"
+	}
+	applyTMDBDetails(rec, details, matchSource, rules, rc, cfg.OrganizeRulesVersion)
+	rec.TMDBID = int64(details.ID)
+	rec.TMDBType = details.MediaType
+	rec.TMDBTitle = details.Title
+	rec.TMDBOriginalTitle = details.OriginalTitle
+	rec.TMDBYear = details.Year
+	genresStr, genreIDsStr, countriesStr, lang := formatTMDBDetails(details)
+	rec.TMDBGenres, rec.TMDBGenreIDs, rec.TMDBCountries, rec.TMDBLanguage = genresStr, genreIDsStr, countriesStr, lang
+	rec.PosterPath = details.PosterPath
+	rec.MatchSource = matchSource
+	rec.Category = classifyByTMDB(rules, details.MediaType, details.Genres, details.OriginCountries, details.OriginalLanguage)
+	rec.RulesVersion = cfg.OrganizeRulesVersion
+	o.finalizeOrganized(res, rec, rc, cfg, oldTargetRel)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
 		}
 	}
-	rec.MediaType = tmdbType
-	rec.Title = title
-	rec.OriginalTitle = origTitle
-	rec.Year = year
-	rec.Season = season
-	rec.Episode = episode
-	rec.TMDBID = tmdbID
-	rec.TMDBType = tmdbType
-	rec.TMDBTitle = title
-	rec.TMDBOriginalTitle = origTitle
-	rec.TMDBYear = year
-	rec.TMDBGenres = genresStr
-	rec.TMDBGenreIDs = genreIDsStr
-	rec.TMDBCountries = countriesStr
-	rec.TMDBLanguage = lang
-	rec.PosterPath = poster
-	rec.MatchSource = matchSource
-	rec.RulesVersion = cfg.OrganizeRulesVersion
+	return ""
+}
 
+// localOrganizeInfo derives enough metadata to organize without TMDB.
+func localOrganizeInfo(rc recognizeContext) (mediaType, title string, year, season, episode int, ok bool) {
+	info := rc.Info
+	title = strings.TrimSpace(info.Title)
+	if title == "" {
+		return "", "", 0, 0, 0, false
+	}
+	switch strings.ToLower(strings.TrimSpace(info.MediaType)) {
+	case "movie":
+		mediaType = "movie"
+	case "tv", "anime", "variety":
+		mediaType = "tv"
+	default:
+		if info.Episode > 0 {
+			mediaType = "tv"
+		} else {
+			mediaType = "movie"
+		}
+	}
+	year = info.Year
+	if mediaType == "tv" {
+		season, episode = info.Season, info.Episode
+		if season <= 0 || episode <= 0 {
+			return "", "", 0, 0, 0, false
+		}
+	}
+	return mediaType, title, year, season, episode, true
+}
+
+// applyTMDBDetails copies TMDB details onto rec while preserving season/episode
+// already parsed locally when TMDB is TV.
+func applyTMDBDetails(rec *OrganizeRecord, details meta.Details, matchSource string, rules []OrganizeRule, rc recognizeContext, rulesVersion int64) {
+	rec.MediaType = details.MediaType
+	rec.Title = details.Title
+	rec.OriginalTitle = details.OriginalTitle
+	rec.Year = details.Year
+	if details.MediaType == "movie" {
+		rec.Season, rec.Episode = 0, 0
+	} else if rec.Season <= 0 || rec.Episode <= 0 {
+		rec.Season, rec.Episode = rc.Info.Season, rc.Info.Episode
+	}
+	rec.TMDBID = int64(details.ID)
+	rec.TMDBType = details.MediaType
+	rec.TMDBTitle = details.Title
+	rec.TMDBOriginalTitle = details.OriginalTitle
+	rec.TMDBYear = details.Year
+	genresStr, genreIDsStr, countriesStr, lang := formatTMDBDetails(details)
+	rec.TMDBGenres, rec.TMDBGenreIDs, rec.TMDBCountries, rec.TMDBLanguage = genresStr, genreIDsStr, countriesStr, lang
+	rec.PosterPath = details.PosterPath
+	rec.MatchSource = matchSource
+	rec.Category = classifyByTMDB(rules, details.MediaType, details.Genres, details.OriginCountries, details.OriginalLanguage)
+	rec.RulesVersion = rulesVersion
+	rec.RetryCount = 0
+	rec.NextRetryAt = 0
+}
+
+// processTMDBEnrich completes TMDB metadata in the background for a record
+// that was already organized using local recognition, then relinks if the
+// template path changes. Failures never undo the local-organized file.
+func (o *Organizer) processTMDBEnrich(ctx context.Context, token string) {
+	res, err := o.st.ResourceByToken(token)
+	if err != nil || res == nil || res.Status != "active" || res.STRMPath == "" {
+		o.st.DeleteOrganizeQueue(token)
+		return
+	}
+	rec, err := o.st.OrganizeRecordByToken(token)
+	if err != nil || rec == nil || rec.Status != "organized" || rec.ManualOverride {
+		o.st.DeleteOrganizeQueue(token)
+		return
+	}
+	if rec.TMDBID > 0 && strings.TrimSpace(rec.TMDBTitle) != "" {
+		o.st.DeleteOrganizeQueue(token)
+		return
+	}
+	cfg := o.st.Config()
+	rules, err := loadOrganizeRules(cfg.OrganizeRulesJSON)
+	if err != nil {
+		o.stopTMDBEnrich(rec, "整理分类规则无效: "+err.Error())
+		return
+	}
+	rc := recognizeResourceForStore(o.st, res)
+	hintType := tmdbHintType(rec.MediaType)
+	var details meta.Details
+	matchedSource := "auto"
+	if rec.TMDBID > 0 {
+		d, derr := o.resolveTMDBByID(ctx, int(rec.TMDBID), rec.MediaType)
+		if derr != nil {
+			o.handleTMDBEnrichError(rec, derr)
+			return
+		}
+		details = d
+		if rec.MatchSource == "embedded" || rec.MatchSource == "" {
+			matchedSource = "embedded"
+		}
+	} else {
+		results, serr := o.svc.TMDBSearch(ctx, rec.Title, 0, hintType)
+		if serr != nil {
+			o.handleTMDBEnrichError(rec, serr)
+			return
+		}
+		chosen, found, cerr := chooseTMDBCandidate(results, hintType, rec.Title, rec.Year)
+		if cerr != nil {
+			o.stopTMDBEnrich(rec, "TMDB 未自动匹配，已保留本地整理结果: "+cerr.Error())
+			return
+		}
+		if !found {
+			o.stopTMDBEnrich(rec, "TMDB 未匹配到资源，已保留本地整理结果")
+			return
+		}
+		d, derr := o.svc.TMDBDetails(ctx, chosen.MediaType, chosen.ID)
+		if derr != nil {
+			o.handleTMDBEnrichError(rec, derr)
+			return
+		}
+		details = d
+	}
+	oldTargetRel := rec.TargetRel
+	applyTMDBDetails(rec, details, matchedSource, rules, rc, cfg.OrganizeRulesVersion)
+	if rec.MediaType == "tv" && (rec.Season <= 0 || rec.Episode <= 0) {
+		o.stopTMDBEnrich(rec, "TMDB 匹配为剧集但缺少季/集信息，已保留本地整理结果")
+		return
+	}
+	if !o.finalizeOrganized(res, rec, rc, cfg, oldTargetRel) {
+		o.st.DeleteOrganizeQueue(token)
+		return
+	}
+	o.st.DeleteOrganizeQueue(token)
+}
+
+func (o *Organizer) handleTMDBEnrichError(rec *OrganizeRecord, err error) {
+	if err == nil {
+		return
+	}
+	kind := tmdbErrorKind(err)
+	if kind == "not_found" {
+		o.stopTMDBEnrich(rec, "TMDB 查询不到资源，已保留本地整理结果")
+		return
+	}
+	if rec.RetryCount < 5 {
+		rec.RetryCount++
+		now := time.Now()
+		rec.NextRetryAt = now.Add(o.retryDelay(rec.RetryCount)).Unix()
+		rec.Error = "TMDB 暂时不可用，稍后自动补全: " + err.Error()
+		rec.UpdatedAt = now.Unix()
+		_ = o.st.SaveOrganizeRecord(*rec)
+		o.st.SetOrganizeQueueRetry(rec.Token, rec.NextRetryAt)
+		return
+	}
+	o.stopTMDBEnrich(rec, "TMDB 多次重试失败，已保留本地整理结果: "+err.Error())
+}
+
+func (o *Organizer) stopTMDBEnrich(rec *OrganizeRecord, msg string) {
+	if rec == nil {
+		return
+	}
+	rec.Status = "organized"
+	rec.Error = msg
+	rec.RetryCount = 0
+	rec.NextRetryAt = 0
+	rec.UpdatedAt = time.Now().Unix()
+	_ = o.st.SaveOrganizeRecord(*rec)
+	o.st.DeleteOrganizeQueue(rec.Token)
+}
+
+// finalizeOrganized renders the target path, creates/updates the hardlink and
+// persists the organized record using the metadata already stored in rec.
+func (o *Organizer) finalizeOrganized(res *Resource, rec *OrganizeRecord, rc recognizeContext, cfg Config, oldTargetRel string) bool {
+	tmdbType := rec.MediaType
+	title := rec.Title
+	season, episode, tmdbID := rec.Season, rec.Episode, rec.TMDBID
 	if title == "" {
 		o.markStatus(rec, "needs_confirm", "缺少标题，请手动匹配 TMDB", false)
-		return
+		return false
 	}
 	if tmdbType == "tv" {
 		if season <= 0 || episode <= 0 {
 			o.markStatus(rec, "needs_confirm", "剧集缺少季/集信息，请手动选择季和集", false)
-			return
+			return false
 		}
 	} else if tmdbType != "movie" {
 		o.markStatus(rec, "needs_confirm", "无法确定电影或剧集类型，请手动选择", false)
-		return
+		return false
 	}
-	category := classifyByTMDB(rules, tmdbType, genreList, splitCommaList(countriesStr), lang)
-	rec.Category = category
-
 	info := media.Info{
-		MediaType: tmdbType, Title: title, OriginalTitle: origTitle, Year: year,
+		MediaType: tmdbType, Title: title, OriginalTitle: rec.OriginalTitle, Year: rec.Year,
 		Season: season, Episode: episode, EpisodeEnd: rc.Info.EpisodeEnd,
 		IsSpecial: rc.Info.IsSpecial, Part: rc.Info.Part, Date: rc.Info.Date,
 		Quality: rc.Info.Quality, Resolution: rc.Info.Resolution, Source: rc.Info.Source,
@@ -467,27 +687,26 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	if tmdbType == "tv" {
 		template = cfg.OrganizeTVTemplate
 	}
-	targetRel, err := renderOrganizePath(template, rc.MediaName, info, tmdbID, tmdbType, category, genresStr, countriesStr, lang)
+	targetRel, err := renderOrganizePath(template, rc.MediaName, info, tmdbID, tmdbType, rec.Category, rec.TMDBGenres, rec.TMDBCountries, rec.TMDBLanguage)
 	if err != nil {
 		o.markStatus(rec, "failed", "模板渲染失败: "+err.Error(), false)
-		return
+		return false
 	}
 	if err := validateEmbyPath(tmdbType, targetRel, tmdbType == "tv" && season > 0 && episode > 0); err != nil {
 		o.markStatus(rec, "failed", "Emby 命名校验失败: "+err.Error(), false)
-		return
+		return false
 	}
-
 	sourceFull, err := safeJoinUnder(cfg.STRMDir, res.STRMPath)
 	if err != nil {
 		o.markStatus(rec, "failed", "源 STRM 路径无效: "+err.Error(), false)
-		return
+		return false
 	}
 	srcInfo, err := os.Stat(sourceFull)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if lerr := o.removeOrganizedLink(rec); lerr != nil {
 				o.markStatus(rec, "failed", lerr.Error(), false)
-				return
+				return false
 			}
 			if oldTargetRel != "" {
 				o.markDirty()
@@ -500,47 +719,44 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 			rec.NextRetryAt = 0
 			rec.UpdatedAt = time.Now().Unix()
 			_ = o.st.SaveOrganizeRecord(*rec)
-			o.st.DeleteOrganizeQueue(token)
+			o.st.DeleteOrganizeQueue(rec.Token)
 			o.update(func(s *OrganizeStatus) { s.Skipped++ })
-			return
+			return false
 		}
 		o.markStatus(rec, "failed", "读取源 STRM 失败: "+err.Error(), false)
-		return
+		return false
 	}
-
-	// Resolve collisions with other records or unowned files.
-	targetRel, existingOwned, err := o.resolveTargetPath(token, cfg.OrganizedDir, targetRel, sourceFull, srcInfo, rec)
+	targetRel, existingOwned, err := o.resolveTargetPath(rec.Token, cfg.OrganizedDir, targetRel, sourceFull, srcInfo, rec)
 	if err != nil {
 		o.markStatus(rec, "conflict", err.Error(), false)
-		return
+		return false
 	}
 	targetFull, err := safeJoinUnder(cfg.OrganizedDir, targetRel)
 	if err != nil {
 		o.markStatus(rec, "failed", "整理路径无效: "+err.Error(), false)
-		return
+		return false
 	}
 	if err := os.MkdirAll(filepath.Dir(targetFull), 0o755); err != nil {
 		o.markStatus(rec, "failed", "创建整理目录失败: "+err.Error(), false)
-		return
+		return false
 	}
 	relinked := false
 	if !existingOwned {
-		tmp := targetFull + ".tmp-" + token[:minInt(8, len(token))]
+		tmp := targetFull + ".tmp-" + rec.Token[:minInt(8, len(rec.Token))]
 		_ = os.Remove(tmp)
 		if err := os.Link(sourceFull, tmp); err != nil {
 			o.markStatus(rec, "failed", hardlinkErr(err), false)
-			return
+			return false
 		}
 		if err := os.Rename(tmp, targetFull); err != nil {
 			_ = os.Remove(tmp)
 			o.markStatus(rec, "failed", "移动整理文件失败: "+err.Error(), false)
-			return
+			return false
 		}
 		relinked = rec.TargetRel != "" && rec.TargetRel != targetRel
 	} else {
 		relinked = rec.TargetRel != "" && rec.TargetRel != targetRel
 	}
-	// Remove old target if path changed.
 	if rec.TargetRel != "" && rec.TargetRel != targetRel {
 		oldFull, oerr := safeJoinUnder(cfg.OrganizedDir, rec.TargetRel)
 		if oerr == nil {
@@ -555,13 +771,13 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	newFi, err := os.Stat(targetFull)
 	if err != nil {
 		o.markStatus(rec, "failed", "整理文件创建后不存在", false)
-		return
+		return false
 	}
 	dev, ino := fileIdentity(newFi)
 	sdev, sino := fileIdentity(srcInfo)
 	if !inodeMatches(newFi, sdev, sino) {
 		o.markStatus(rec, "failed", "整理文件未指向源 STRM 硬链接", false)
-		return
+		return false
 	}
 	dir := path.Dir(targetRel)
 	if dir == "." {
@@ -580,18 +796,19 @@ func (o *Organizer) processToken(ctx context.Context, token string) {
 	rec.UpdatedAt = rec.OrganizedAt
 	if err := o.st.SaveOrganizeRecord(*rec); err != nil {
 		o.markStatus(rec, "failed", "保存整理记录失败: "+err.Error(), false)
-		return
+		return false
 	}
 	if oldTargetRel != targetRel || !existingOwned {
 		o.markDirty()
 	}
-	o.st.DeleteOrganizeQueue(token)
+	o.st.DeleteOrganizeQueue(rec.Token)
 	o.update(func(s *OrganizeStatus) {
 		s.Organized++
 		if relinked {
 			s.Relinked++
 		}
 	})
+	return true
 }
 
 func (o *Organizer) handleIdentifyError(rec *OrganizeRecord, err error) {

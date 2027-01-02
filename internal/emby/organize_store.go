@@ -272,6 +272,18 @@ func (s *Store) EnqueueOrganize(token, reason string) {
 		ON CONFLICT(token) DO UPDATE SET reason=excluded.reason,next_retry_at=0,updated_at=excluded.updated_at`, token, reason, now, now)
 }
 
+// EnqueueTMDBEnrich schedules background TMDB metadata completion for a
+// locally organized record. It never blocks the organize pass.
+func (s *Store) EnqueueTMDBEnrich(token string, nextAt int64) {
+	if strings.TrimSpace(token) == "" {
+		return
+	}
+	now := time.Now().Unix()
+	_, _ = s.db.Exec(`INSERT INTO organize_queue(token,reason,next_retry_at,created_at,updated_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(token) DO UPDATE SET reason=excluded.reason,next_retry_at=excluded.next_retry_at,updated_at=excluded.updated_at`,
+		token, organizeReasonTMDBEnrich, nextAt, now, now)
+}
+
 func (s *Store) EnqueueOrganizeTokens(tokens []string, reason string) {
 	for _, t := range tokens {
 		s.EnqueueOrganize(t, reason)
@@ -509,6 +521,25 @@ func (s *Store) OrganizeRecordsPage(q OrganizeListQuery) (*OrganizeListResult, e
 		return nil, err
 	}
 	return &OrganizeListResult{Items: items, Total: total, Page: q.Page, PageSize: q.PageSize}, nil
+}
+
+// OrganizeTokensMatching returns record tokens matching list filters.
+func (s *Store) OrganizeTokensMatching(q OrganizeListQuery) ([]string, error) {
+	where, args := buildOrganizeFilter(q)
+	rows, err := s.db.Query(`SELECT token FROM organize_records WHERE `+where+` ORDER BY updated_at DESC, token ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tokens := []string{}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, t)
+	}
+	return tokens, rows.Err()
 }
 
 // EnqueueMatchingOrganize enqueues all records matching the same filters as the list.
